@@ -4,6 +4,27 @@
 
 단계별 비교는 해당 소스와 실험 조건에서 확인한 기록이다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
 
+## QuerySet 공통화 전 조사
+
+**2026-12-29**. [b5d96130](https://github.com/progresshans/nuages/tree/b5d96130b895065a869b20a1446cc77c18776cb4)과 Django 6.1.4를 대조했다. 아래 수치와 실패는 이 기준의 관측이다. [채택한 규칙](DECISIONS.md#조회와-저장의-공통-규칙), [진행 상태](ROADMAP.md#orm과-마이그레이션), [검수 항목](ORM_CHECKLIST.md)에서 변경 이후를 구별한다.
+
+### 외부 앱에서 발견한 차이
+
+추적 Rust 파일 678개를 구문 분석하고, 기본 SQLite·HTML에 DTO와 CSV를 켠 Rust 문서의 데이터 모듈과 관련 진입점 208개에서 소스가 연결된 멤버 2,111개를 분류했다. 트레이트 구현과 역참조로 보이는 같은 호출을 포함한다. [호출 실험 569개](reference/orm-baseline-calls.csv) 중 282개는 타입 검사를 통과하고 287개는 거절됐다. 다른 인자 수와 의도한 금지 조합이 섞여 있어 지원 비율을 의미하지 않는다. [여섯 소비 프로그램의 격리 SQLite 결과](reference/orm-baseline-observations.csv)는 값과 상태 130건, 예상된 오류와 거절 57건이다. SQL 미측정 칸은 비워 뒀다.
+
+- **코드 생성**. Rust 1.100.1에서 타입을 추론하는 `projection!`의 일부 결과를 `into_iter().map(...).collect()` 또는 `Page::map`, `Page::try_map`, `CursorPage::map`으로 변환하면 타입 검사 이후 코드 생성에서 `fmt::Pointer` 재귀 한도 오류가 발생했다. [명시적 FromQuery와 대조](reference/orm-baseline-result-codegen.csv)했다. Nuages 없는 Rust 대조군에서도 마지막 필드에 출력 연관 타입을 통해 간접적으로 타입을 전달하는 형태로 재현했다. 구체 타입의 무조건 노출은 외부 모델의 비공개 래퍼와 충돌하므로 함께 검사한다. [Cargo의 검사 범위](https://doc.rust-lang.org/cargo/commands/cargo-check.html)
+- **이름**. `#[queryset]`의 사용자 메서드 `count(self) -> Self`가 기존 건수 조회를 가려 모델·기본 조회·권한 조회 호출의 `await`가 깨졌다. 64개 선언·호출 대조군으로 동작을 확인했다. [기존 사용자 선언 6곳](reference/orm-baseline-extensions.csv)은 조사한 기본 이름과 충돌하지 않았다. [Rust 메서드 탐색 순서](https://doc.rust-lang.org/reference/expressions/method-call-expr.html)
+- **조회 형태**. `QueryScope`의 조건·정렬과 이름 있는 조회는 이미 공유한다. `one`은 고정 결과로 선택한 뒤, `get_many`는 권한이 있는 동적 결과에서 제공됐다. 고정 열 선택 뒤의 집계와 임의 열 가림은 구분한다. `limit`이 붙은 읽기를 쓰기와 잠금 입력으로 다시 쓰지 못하는 규칙을 보존한다.
+- **등록 전환**. 원래의 데이터와 이력은 그대로인데 보호 리소스를 붙인 뒤 저장 전용 조회가 SQL 전에 거절됐다. 같은 모델의 두 등록에서 5건과 3건을 읽었다. 등록 이름을 임의로 추측하거나 전역 캐시를 공유할 수 없다. `get_many`는 누락 위치와 중복을 유지한다. Django의 `in_bulk`는 존재하는 키만 매핑한다.
+- **NULL**. 같은 SQLite에서 `NULL, 1, 5, 5, 7, NULL` 중 Django의 `exclude(points=5)`는 4행, Nuages의 `!eq(Some(5))`는 2행을 반환했다. Nuages의 오름차순과 내림차순 기본은 모두 NULL을 뒤에 둔다. Django의 기본 순서는 DB를 따른다. 같은 의미로 비교하려면 NULL 순서를 명시한다. [SQL의 미정 값](https://www.postgresql.org/docs/current/functions-comparison.html) · [Django 정렬](https://docs.djangoproject.com/en/6.1/ref/models/expressions/#using-f-to-sort-null-values)
+- **권한 비용**. 동일한 84행에서 SQL로 표현한 가림, 열별 함수, 전체 행 함수 모두 검색 일치 39건이었다. 건수 한 번의 수신 행은 각각 1·58·58, 검색 3페이지는 8·33·33행이었다. 전체 행 함수가 키를 가릴 수 있으면 커서를 거절했다. [이전 통합 실행](https://github.com/progresshans/nuages/actions/runs/52421588580/job/162164933387)의 200페이지에서는 같은 결과에 21행과 4,573행을 받았다. 기존 위치에서 이어 읽는 커서의 비용을 200페이지로 바로 이동하는 비용으로 해석하지 않는다.
+- **관계와 집계**. Django 질문 20개와 주제의 SQL은 일반 접근 21회, 조인 1회, 미리 읽기 2회였다. Nuages의 별도 소비자는 저장 단일 참조 10건에 1회, 부모 3건과 자식 9건에 2회였다. Shop의 주문 20건 지출표는 기존 서버 비교에서 45회와 6회의 결과가 같았다. Django에서 조건을 만족하는 출석 2건과 발표 3건의 두 관계를 바로 조인하면 6명·80.00, 두 값에 DISTINCT를 적용하면 2명·20.01이었다. 같은 가격이 두 번 있어 독립 집계로 2명·40.00을 확인했다. Nuages에서도 2명·4,000 최소 단위를 확인했다. [Django 복수 집계](https://docs.djangoproject.com/en/6.1/topics/db/aggregation/#combining-multiple-aggregations)
+- **저장과 이력**. 고유 키 경쟁, 저장점에서 취소한 콜백, 일괄 수정의 오래된 버전과 다른 조직의 키·커서를 확인했다. 두 행이 있는 DB에서 NULL 허용 열과 인덱스는 자동 감지, 이름 변경·길이 확대·필수 열은 명시 지시로 적용했다. 다섯 경우 모두 원래 ID, 내용과 최초 이력을 보존했다. Django는 이름 변경을 승인하고 일회성 값을 주는 조건으로 초안을 확인했다. [Django 마이그레이션 연산](https://docs.djangoproject.com/en/6.1/ref/migration-operations/)
+
+### 비교한 설계와 채택 범위
+
+[Django Manager](https://docs.djangoproject.com/en/6.1/topics/db/managers/)의 조건 재사용과 [Diesel](https://docs.diesel.rs/2.3.x/diesel/prelude/trait.QueryDsl.html#method.then_order_by)의 정렬 교체·추가 구분을 유지한다. [SQLAlchemy](https://docs.sqlalchemy.org/en/20/orm/queryguide/relationships.html#select-in-loading), [SeaORM](https://www.sea-ql.org/SeaORM/docs/relation/model-loader/), [EF Core](https://learn.microsoft.com/en-us/ef/core/querying/single-split-queries)의 로딩 전략은 부모 범위, 반환 행·바이트와 스냅샷을 함께 판단하는 데 참고했다. [Prisma](https://www.prisma.io/docs/orm/fundamentals/relations-and-joins)의 관계 연결과 [Drizzle](https://orm.drizzle.team/docs/select#partial-select)의 부분 선택, [Active Record](https://guides.rubyonrails.org/active_record_querying.html#strict-loading)의 불필요한 지연 로딩 진단을 대조했다. Django 외 제품은 문서 비교다. 프레임워크 간 속도 순위나 SQLx 교체 근거로 사용하지 않는다.
+
 ## 서버 수용량과 계정별 실패 정책
 
 [실제 측정](LOAD.md#동시-로그인과-일반-api)에서 서버 입구를 공유하면 로그인과 동시에 들어온 일정 조회와 행사 등록 모두 영향을 받았다. 읽기 자리만 남겼을 때도 행사 등록은 먼저 들어온 로그인 뒤에서 기다렸다. 그래서 한 쓰기 작업이 차지할 수 있는 자리도 선택적으로 줄일 수 있게 했다. 여러 종류의 요청이 동시에 포화될 수 있으므로 배포 환경에서 로그인 성공률, 일반 조회와 다른 쓰기의 지연을 함께 확인한다.

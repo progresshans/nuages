@@ -1,0 +1,7 @@
+path,line,model,trait,methods,same_name,link
+crates/nuages/tests/storage/relations/named.rs,78,Show,ShowQueries,open_shows,,https://github.com/progresshans/nuages/blob/b5d96130b895065a869b20a1446cc77c18776cb4/crates/nuages/tests/storage/relations/named.rs#L78
+crates/nuages/tests/storage/reports/resource.rs,86,Item,ItemQueries,stocked stocked_in,,https://github.com/progresshans/nuages/blob/b5d96130b895065a869b20a1446cc77c18776cb4/crates/nuages/tests/storage/reports/resource.rs#L86
+dev/orchard/v0.6/orchard/src/tickets.rs,74,Ticket,TicketQueries,open_repairs,,https://github.com/progresshans/nuages/blob/b5d96130b895065a869b20a1446cc77c18776cb4/dev/orchard/v0.6/orchard/src/tickets.rs#L74
+dev/orchard/v0.7/orchard/src/tickets.rs,74,Ticket,TicketQueries,open_repairs,,https://github.com/progresshans/nuages/blob/b5d96130b895065a869b20a1446cc77c18776cb4/dev/orchard/v0.7/orchard/src/tickets.rs#L74
+examples/shop/src/orders.rs,93,Purchase,PurchaseQueries,owned_by unacknowledged,,https://github.com/progresshans/nuages/blob/b5d96130b895065a869b20a1446cc77c18776cb4/examples/shop/src/orders.rs#L93
+examples/supply/src/inventory.rs,151,Product,ProductQueries,low_inventory,,https://github.com/progresshans/nuages/blob/b5d96130b895065a869b20a1446cc77c18776cb4/examples/supply/src/inventory.rs#L151

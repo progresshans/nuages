@@ -1,0 +1,188 @@
+suite,mode,case,outcome,result,statements,fetches,rows,changed
+consumer,,outside.scope,expected refusal,"{""error"":""Schema(\""no current application: run this future in Application::scope\"")""}",0,0,0,0
+consumer,,storage.plan_construction,value,true,0,0,0,0
+consumer,,storage.count,value,5,1,1,1,0
+consumer,,storage.get_with_filter,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+consumer,,storage.first,value,"""Ace""",1,1,1,0
+consumer,,storage.one_many,expected refusal,"{""error"":""MultipleObjects""}",1,1,2,0
+consumer,,storage.one_none,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+consumer,,storage.one,value,"""Cow""",1,1,1,0
+consumer,,storage.refine,value,3,1,1,1,0
+consumer,,storage.original,value,5,1,1,1,0
+consumer,,storage.page,value,"[[""Ace"",""Bee""],true]",1,1,3,0
+consumer,,storage.typed.page,value,"[[""Ace"",""Bee""],true]",1,1,3,0
+consumer,,storage.typed.zero,value,0,1,1,0,0
+consumer,,storage.typed.offset,value,3,1,1,3,0
+consumer,,storage.zero,value,0,1,1,0,0
+consumer,,storage.limit.replace,value,3,1,1,3,0
+consumer,,storage.offset.replace,value,3,1,1,3,0
+consumer,,storage.order.replace,value,"[""Ace"",""Bee""]",1,1,2,0
+consumer,,storage.order.then,value,"[""Not public"",""Bee""]",1,1,2,0
+consumer,,storage.related.one,value,"[10,10]",1,1,10,0
+consumer,,storage.related.many,value,"[[""Ace"",3],[""Bee"",3],[""Cow"",3]]",2,2,12,0
+consumer,,storage.related.one_duplicate,expected refusal,"{""error"":""MultipleObjects""}",1,1,2,0
+consumer,,storage.group,value,"[[2,1],[3,1],[5,2],[8,1]]",1,1,4,0
+consumer,,storage.aggregate,value,"[5,23]",1,1,1,0
+consumer,,storage.cursor.next,value,"[""Cow"",""Far""]",1,1,3,0
+consumer,,storage.cursor.changed_filter,expected refusal,"{""error"":""Invalid(\""cursor\"")""}",0,0,0,0
+consumer,,storage.rollback,expected refusal,"{""error"":""Conflict(\""test\"")""}",1,1,1,0
+consumer,,storage.rollback.count,value,0,1,1,1,0
+consumer,,storage.no_cache.initial,value,5,1,1,1,0
+consumer,,storage.no_cache.updated,value,6,1,1,1,0
+consumer,,snapshot.count,value,6,1,1,1,0
+consumer,,snapshot.write,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mount.delta,value,"[false,false,[""nuages.model.restricted""]]",,,,
+consumer,,mounted.direct,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mounted.same_query,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mounted.related_target,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mounted.count,value,5,1,1,1,0
+consumer,,mounted.other_scope,value,3,1,1,1,0
+consumer,,mounted.hidden_key,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+consumer,,mounted.invisible_filter,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mounted.get_many,value,"[""Ace"",null,""Ace"",""Bee""]",1,1,2,0
+consumer,,mounted.page,value,"[[{""id"":""2"",""name"":""Ace"",""stock"":""2""},{""id"":""1"",""name"":""Bee"",""stock"":""5""}],true]",1,1,3,0
+consumer,,mounted.typed.page,value,"[[""Ace"",""Bee""],true]",1,1,3,0
+consumer,,mounted.typed.one_many,expected refusal,"{""error"":""MultipleObjects""}",1,1,2,0
+consumer,,mounted.typed.one_none,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+consumer,,mounted.typed.get,value,"""Ace""",1,1,1,0
+consumer,,mounted.typed.hidden_key,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+consumer,,mounted.typed.hidden_column,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mounted.typed.offset_only,expected refusal,"{""error"":""Invalid(\""set a limit for resource rows\"")""}",0,0,0,0
+consumer,,mounted.typed.over_cap,expected refusal,"{""error"":""Invalid(\""limit exceeds resource page size\"")""}",0,0,0,0
+consumer,,mounted.typed.zero,value,0,1,1,0,0
+consumer,,mounted.typed.allowed,value,"[""Bee"",""Cow""]",1,1,2,0
+consumer,,mounted.hidden_order,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mounted.hidden_aggregate,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+consumer,,mounted.aggregate,value,"[5,22]",1,1,1,0
+consumer,,mounted.group,value,"[[2,1],[3,1],[5,2],[7,1]]",1,1,4,0
+consumer,,mounted.refine,value,3,1,1,1,0
+consumer,,mounted.original,value,5,1,1,1,0
+consumer,,mounted.cursor.next,value,2,1,1,3,0
+consumer,,mounted.cursor.changed_resource,expected refusal,"{""error"":""Invalid(\""cursor\"")""}",0,0,0,0
+consumer,,view.objects,value,"[200,{""has_next"":true,""items"":[{""id"":""2"",""name"":""Ace"",""stock"":""2""},{""id"":""1"",""name"":""Bee"",""stock"":""5""}],""page"":1}]",4,4,8,0
+policies,sql,raw_count,value,68,1,1,1,0
+policies,sql,raw_page,value,"[[1,true],[2,true],[3,false],[4,true],[6,false],[7,true],[8,true]]",1,1,8,0
+policies,sql,fixed,value,"[1,2,3,4,6,7,8]",1,1,8,0
+policies,sql,masked,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,sql,match_count,value,39,1,1,1,0
+policies,sql,match_exists,value,true,1,1,1,0
+policies,sql,match_first,value,1,1,1,1,0
+policies,sql,match_hidden,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+policies,sql,match_many,value,"[1,null,1,null,null,2]",1,1,2,0
+policies,sql,match_page,value,"[32,34,37,38,41,43,44]",1,1,8,0
+policies,sql,match_fixed,value,"[1,2,4,8,11,13,16]",1,1,8,0
+policies,sql,match_aggregate,value,"[39,62]",1,1,1,0
+policies,sql,match_limit,value,"[1,2,4,8]",1,1,4,0
+policies,sql,match_masked,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,sql,same_all_pages,value,"{""cursor_size"":39,""same"":true,""size"":39}",12,12,88,0
+policies,sql,tied_order,value,"{""first"":[4,8,16,32,44,52,64],""same"":true,""size"":39}",12,12,88,0
+policies,sql,http_search,value,"[32,34,37,38,41,43,44]",1,1,8,0
+policies,mask,raw_count,value,68,1,1,1,0
+policies,mask,raw_page,value,"[[1,true],[2,true],[3,false],[4,true],[6,false],[7,true],[8,true]]",1,1,8,0
+policies,mask,fixed,value,"[1,2,3,4,6,7,8]",1,1,8,0
+policies,mask,masked,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,mask,match_count,value,39,1,1,58,0
+policies,mask,match_exists,value,true,1,1,1,0
+policies,mask,match_first,value,1,1,1,1,0
+policies,mask,match_hidden,expected refusal,"{""error"":""NotFound""}",1,1,1,0
+policies,mask,match_many,value,"[1,null,1,null,null,2]",1,1,3,0
+policies,mask,match_page,value,"[32,34,37,38,41,43,44]",2,2,33,0
+policies,mask,match_fixed,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,mask,match_aggregate,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,mask,match_limit,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,mask,match_masked,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,mask,same_all_pages,value,"{""cursor_size"":39,""same"":true,""size"":39}",23,23,315,0
+policies,mask,tied_order,value,"{""first"":[4,8,16,32,44,52,64],""same"":true,""size"":39}",25,25,324,0
+policies,mask,http_search,value,"[32,34,37,38,41,43,44]",2,2,33,0
+policies,full,raw_count,value,68,1,1,1,0
+policies,full,raw_page,value,"[[1,true],[2,true],[3,false],[4,true],[6,false],[7,true],[8,true]]",1,1,8,0
+policies,full,fixed,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,full,masked,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,full,match_count,value,39,1,1,58,0
+policies,full,match_exists,value,true,1,1,1,0
+policies,full,match_first,value,1,1,1,1,0
+policies,full,match_hidden,expected refusal,"{""error"":""NotFound""}",1,1,1,0
+policies,full,match_many,value,"[1,null,1,null,null,2]",1,1,3,0
+policies,full,match_page,value,"[32,34,37,38,41,43,44]",2,2,33,0
+policies,full,match_fixed,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,full,match_aggregate,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,full,match_limit,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,full,match_masked,expected refusal,"{""error"":""Invalid(\""typed resource reads require row-independent field access\"")""}",0,0,0,0
+policies,full,all_numbered_pages,value,39,12,12,229,0
+policies,full,cursor,expected refusal,"{""error"":""Invalid(\""resource cursor needs a stable visible order and key\"")""}",0,0,0,0
+policies,full,cursor_tied,expected refusal,"{""error"":""Invalid(\""resource cursor needs a stable visible order and key\"")""}",0,0,0,0
+policies,full,http_search,value,"[32,34,37,38,41,43,44]",2,2,33,0
+migration,nullable,auto,value,"""draft""",,,,
+migration,nullable,reviewed,value,"[true,true,true]",,,,
+migration,nullable,read_back,value,"[[1,""first"",null],[2,""second"",null]]",,,,
+migration,index,auto,value,"""draft""",,,,
+migration,index,reviewed,value,"[true,true,true]",,,,
+migration,index,read_back,value,"[[1,""first""],[2,""second""]]",,,,
+migration,rename,auto,expected refusal,"{""error"":""Schema(\""renaming, changing or removing columns on desk.Article needs an explicit migration\"")""}",,,,
+migration,rename,reviewed,value,"[true,true,true]",,,,
+migration,rename,read_back,value,"[[1,""first""],[2,""second""]]",,,,
+migration,widen,auto,expected refusal,"{""error"":""Schema(\""renaming, changing or removing columns on desk.Article needs an explicit migration\"")""}",,,,
+migration,widen,reviewed,value,"[true,true,true]",,,,
+migration,widen,read_back,value,"[[1,""first""],[2,""second""]]",,,,
+migration,required,auto,expected refusal,"{""error"":""Schema(\""desk.Article.status needs a value for existing rows. Review with migrations make --dry-run --fill desk.Article status <JSON string>. A model default applies to future inserts.\"")""}",,,,
+migration,required,reviewed,value,"[true,true,true]",,,,
+migration,required,read_back,value,"[[1,""first"",""draft""],[2,""second"",""draft""]]",,,,
+writes,,write.get_create.insert,value,"[5,true]",2,2,1,0
+writes,,write.get_create.replay,value,"[5,false]",1,1,1,0
+writes,,write.update_create.update,value,"[11,false]",2,2,2,0
+writes,,write.unique.unsupported,expected refusal,"{""error"":""Invalid(\""expected a declared unique key including the active scope\"")""}",0,0,0,0
+writes,,write.upsert.ignore,value,1,1,0,0,1
+writes,,write.upsert.update,value,2,1,0,0,2
+writes,,write.upsert.samekey,expected refusal,"{""error"":""Invalid(\""duplicate conflict key\"")""}",0,0,0,0
+writes,,write.after_upsert,value,"[2,16]",1,1,1,0
+writes,,write.failed_savepoint,expected refusal,"{""error"":""Conflict(\""deliberate\"")""}",1,1,1,0
+writes,,write.savepoint_count,value,2,1,1,1,0
+writes,,write.hooks,value,"[1,3]",,,,
+writes,,write.upsert.versioned,expected refusal,"{""error"":""Invalid(\""updating a versioned row requires an expected revision\"")""}",0,0,0,0
+writes,,write.stale_batch,expected refusal,"{""error"":""StaleVersion""}",1,1,2,0
+writes,,write.after_stale,value,"[[10,1],[31,2]]",1,1,2,0
+writes,,write.filtered_delete,expected refusal,"{""error"":""NotFound""}",1,1,1,0
+writes,,write.after_filtered_delete,value,2,1,1,1,0
+writes,,write.current_batch,value,2,2,1,2,2
+writes,,write.after_current,value,"[[12,2],[32,3]]",1,1,2,0
+writes,,scope.none,expected refusal,"{""error"":""Forbidden""}",0,0,0,0
+writes,,scope.north,value,"[2,31]",1,1,1,0
+writes,,scope.south,value,"[2,401]",1,1,1,0
+writes,,scope.north.other,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+writes,,scope.cursor.changed,expected refusal,"{""error"":""Invalid(\""cursor\"")""}",0,0,0,0
+writes,,scope.south.other,expected refusal,"{""error"":""NotFound""}",1,1,0,0
+writes,,write.contended,value,"[true,false,7]",,,,
+advanced,,independent_aggregates,value,"[[""A"",[2,4000]],[""B"",[0,null]]]",1,1,3,0
+advanced,,correlated_positive,value,1,1,1,1,0
+advanced,,correlated_negative,value,4,1,1,1,0
+advanced,,set.union,value,"[0,5,7]",1,1,3,0
+advanced,,set.union_all,value,8,1,1,1,0
+advanced,,set.intersection,value,"[5,7]",1,1,2,0
+advanced,,set.difference,value,[0],1,1,1,0
+advanced,,set.limited_count,value,1,1,1,1,0
+advanced,,set.none,value,false,1,1,0,0
+advanced,,project.distinct,value,"[0,5,7]",1,1,3,0
+advanced,,project.limited,value,"[7,7]",1,1,2,0
+advanced,,window.split.first,value,"[[""D"",0,[3,1]],[""B"",5,[1,1]]]",1,1,3,0
+advanced,,window.split.next,value,"[[""E"",5,[5,2]],[""A"",7,[0,1]]]",1,1,3,0
+advanced,,preview,value,"[2,false]",,,,
+advanced,,explain,value,2,1,1,1,0
+advanced,,malformed_page,expected refusal,"{""error"":""Invalid(\""page\"")""}",0,0,0,0
+advanced,,empty_size,expected refusal,"{""error"":""Invalid(\""page\"")""}",0,0,0,0
+advanced,,stream.bounded,value,3,1,1,3,0
+advanced,,stream.stop,value,"[true,[""A"",""B""]]",1,1,2,0
+advanced,,stream.reuse,expected refusal,"{""error"":""Cancelled""}",0,0,0,0
+advanced,,stream.abort_commit,expected refusal,"{""error"":""Cancelled""}",0,0,0,0
+advanced,,stream.fresh,value,5,1,1,1,0
+nulls,,equal,value,"[3,4]",,,,
+nulls,,negated,value,"[2,5]",,,,
+nulls,,not_equal,value,"[2,5]",,,,
+nulls,,explicit_nulls,value,"[1,2,5,6]",,,,
+nulls,,null,value,"[1,6]",,,,
+nulls,,not_null,value,"[2,3,4,5]",,,,
+nulls,,not_gt,value,"[2,3,4]",,,,
+nulls,,lte_or_null,value,"[1,2,3,4,6]",,,,
+nulls,,asc,value,"[2,3,4,5,1,6]",,,,
+nulls,,desc,value,"[5,3,4,2,1,6]",,,,
+nulls,,all_eight_dynamic_filters_match,value,true,,,,
+nulls,,both_typed_cursor_orders_match,value,true,,,,
