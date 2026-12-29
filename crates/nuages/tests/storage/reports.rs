@@ -110,6 +110,10 @@ async fn previews(
     let hidden = events.refine(Filter::related(Pending::EVENT, Filter::all()));
     assert!(matches!(tx.preview_all(&hidden), Err(Error::Forbidden)));
     assert!(matches!(tx.count(&hidden).await, Err(Error::Forbidden)));
+    assert!(matches!(
+        tx.get_many(&hidden, &[]).await,
+        Err(Error::Forbidden)
+    ));
     // Even an empty result must check the related model's permission.
     let empty = hidden.limit(0);
     assert!(matches!(tx.preview_all(&empty), Err(Error::Forbidden)));
@@ -389,6 +393,16 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     );
     assert_eq!(tx.aggregate(&visible, totals).await?, (0, None, None));
     let third = tx.insert(event("Other")).await?.id;
+    // Reuse the same query on another team's transaction. A valid UUID
+    // from the first team is indistinguishable from a missing key.
+    let (scoped, stats) =
+        nuages::data::measure_queries(tx.get_many(&events, &[jazz, third, blues, third])).await;
+    let ids = scoped?
+        .into_iter()
+        .map(|event| event.map(|row| row.id))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [None, Some(third), None, Some(third)]);
+    assert_eq!((stats.statements, stats.rows_returned), (1, 1));
     tx.insert_many(vec![
         add(third, "A", "9999999999.99", Some(-1), true)?,
         add(third, "B", "0.01", Some(-2), true)?,

@@ -12,9 +12,9 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, CursorKey, CursorPage, Field, Filter, Groups, KeyedPage, Measures, Model, ObjectId,
-        Page, ProjectionWindow, Query, ReadColumns, RecordKey, Relation, SelectedRow,
-        Selection as Columns, Store,
+        Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery, Groups, KeyedPage,
+        Measures, Model, ObjectId, Page, ProjectionWindow, Query, ReadColumns, RecordKey, Relation,
+        SelectedRow, Selection as Columns, Store,
     },
     web::Context,
 };
@@ -171,19 +171,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(item.select(self, columns))
     }
 
-    pub(super) async fn projected_first(
+    pub(super) async fn projected_single(
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
         query: &Query<M>,
         inputs: &Inputs<'_>,
         columns: Option<&[&Field]>,
+        require_one: bool,
     ) -> Result<Option<Value>> {
         if let Some(selection) = self.read_columns(actor, columns) {
-            return Ok(selection
-                .first(conn, query)
-                .await?
-                .map(|row| self.selected_value(row, columns)));
+            let row = if require_one {
+                Some(selection.page(conn, query, 1, 1).await?.exactly_one()?)
+            } else {
+                selection.first(conn, query).await?
+            };
+            return Ok(row.map(|row| self.selected_value(row, columns)));
         }
 
         // Restrict relation work to the selected projection. A row rule may
@@ -200,15 +203,25 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let mut joins = self.username_joins();
         joins.retain(|(field, _)| base.permits(field));
-        let Some((pair, access)) = query
-            .permitted_first(conn, &joins, |row| {
-                let fields = mask::rule::<M, Site>().map(|rule| base.with_row(row, actor, rule));
-                inputs
-                    .permits(row, fields.as_ref().unwrap_or(&base))
-                    .then_some(fields)
-            })
-            .await?
-        else {
+        let admit = |row: &M| {
+            let fields = mask::rule::<M, Site>().map(|rule| base.with_row(row, actor, rule));
+            inputs
+                .permits(row, fields.as_ref().unwrap_or(&base))
+                .then_some(fields)
+        };
+        // The lookahead is a permitted parent, never a raw row. Reject
+        // duplicates before expanding any nested references or pickers.
+        let matched = if require_one {
+            Some(
+                query
+                    .permitted_page(conn, 1, 1, &joins, admit)
+                    .await?
+                    .exactly_one()?,
+            )
+        } else {
+            query.permitted_first(conn, &joins, admit).await?
+        };
+        let Some((pair, access)) = matched else {
             return Ok(None);
         };
         let mut item = Visible::new(pair, Arc::new(access.unwrap_or(base)));
@@ -679,6 +692,16 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         .await
     }
 
+    pub(super) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
+        &self,
+        ids: &[M::Id],
+    ) -> Result<Vec<Option<V>>> {
+        read_on(self.view, self.view.member.as_deref(), true, async |db| {
+            self.prepare(db).await?.project_many(db, ids).await
+        })
+        .await
+    }
+
     /// Get one preview per nested parent on this request's snapshot.
     /// See [crate::ResourceQuery::prefetch].
     pub async fn prefetch<T: Model>(
@@ -711,6 +734,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     pub async fn get(&self, id: M::Id) -> Result<Value> {
         self.read(async |selected, db| selected.get(db, id).await)
             .await
+    }
+
+    /// Require exactly one visible match, retaining this view's projection,
+    /// parent restrictions and any additional predicates.
+    pub async fn one(&self) -> Result<Value> {
+        self.read(async |selected, db| selected.one(db).await).await
     }
 
     /// Return the first visible projection in the current order, or None.

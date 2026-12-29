@@ -14,6 +14,14 @@ impl<M: Model> Query<M> {
         access(Snapshot, async |tx| tx.get(self, id).await).await
     }
 
+    /// Read each distinct key once, using the current transaction or opening
+    /// one snapshot for all batches.
+    /// Results follow the input keys regardless of ordering. Missing or filtered
+    /// keys yield `None`, and duplicate keys receive separate owned rows.
+    pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<M>>> {
+        access(Snapshot, async |tx| tx.get_many(self, ids).await).await
+    }
+
     /// Fail on both an empty result and multiple matching rows.
     pub async fn one(&self) -> Result<M> {
         access(Snapshot, async |tx| tx.one(self).await).await
@@ -206,6 +214,23 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         let id_column = Column::<M, M::Id>::__new(M::field("id")?);
         let query = self.query.refine(id_column.eq(id));
         single(&query).await
+    }
+
+    /// Read a scalar projection for each key, preserving duplicates and gaps.
+    /// The projection may omit the key. Use [Self::page] for related results.
+    pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<V>>>
+    where
+        V: FlatProjection<M>,
+    {
+        access(Snapshot, async |tx| {
+            let query = tx.prepare(&self.query)?;
+            let fields = V::__fields();
+            query
+                .project(fields.columns)
+                .get_many_on(tx.connection_mut(), ids, fields.build)
+                .await
+        })
+        .await
     }
 
     pub async fn first(&self) -> Result<Option<V>> {
