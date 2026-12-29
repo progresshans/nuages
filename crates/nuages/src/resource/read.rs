@@ -1,3 +1,4 @@
+use crate::PageRequest;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -617,7 +618,11 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
 
     /// Return an ordered page with authorized keys for batched child reads.
     /// All parent keys, including individually masked ones, must be visible.
-    pub async fn load_page(&self, number: u32) -> Result<KeyedPage<M, Value>> {
+    pub async fn load_page(
+        &self,
+        number: impl Into<PageRequest> + Send,
+    ) -> Result<KeyedPage<M, Value>> {
+        let number = number.into();
         self.read(async |selected, db| selected.load_page(db, number).await)
             .await
     }
@@ -627,8 +632,9 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     pub async fn project_page<S: Columns<M>>(
         &self,
         columns: S,
-        page: u32,
+        page: impl Into<PageRequest> + Send,
     ) -> Result<Page<S::Output>> {
+        let page = page.into();
         self.read(async |selected, db| selected.project_page(db, columns, page).await)
             .await
     }
@@ -662,7 +668,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     pub(super) async fn groups<K: Columns<M>, A: Measures<M>>(
         &self,
         group: Groups<M, K, (), A>,
-        page: Option<u32>,
+        page: Option<PageRequest>,
     ) -> Result<Page<(K::Output, A::Output)>> {
         self.read(async |selected, db| selected.groups(db, group, page).await)
             .await
@@ -685,9 +691,9 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         &self,
         keys: K,
         measures: A,
-        page: u32,
+        page: impl Into<PageRequest> + Send,
     ) -> Result<Page<(K::Output, A::Output)>> {
-        self.groups(Groups::new((), keys).annotate(measures), Some(page))
+        self.groups(Groups::new((), keys).annotate(measures), Some(page.into()))
             .await
     }
 
@@ -762,7 +768,8 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             .await
     }
 
-    pub async fn page(&self, page: u32) -> Result<Page<Value>> {
+    pub async fn page(&self, page: impl Into<PageRequest> + Send) -> Result<Page<Value>> {
+        let page = page.into();
         self.read(async |selected, db| selected.page(db, page).await)
             .await
     }

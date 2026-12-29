@@ -1,5 +1,6 @@
 //! Previews and reductions for each visible parent. A raw foreign key is
 //! insufficient: the nested projection must authorize that same key.
+use crate::PageRequest;
 use std::{collections::HashMap, sync::Arc};
 
 use super::{ResourceQuery, Selection};
@@ -14,9 +15,12 @@ use serde_json::Value;
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     /// Return an ordered page with authorized keys for batched child reads.
     /// All parent keys, including individually masked ones, must be visible.
-    pub async fn load_page(&mut self, number: u32) -> Result<KeyedPage<M, Value>> {
+    pub async fn load_page(
+        &mut self,
+        number: impl Into<PageRequest> + Send,
+    ) -> Result<KeyedPage<M, Value>> {
         let (db, selection) = self.prepare().await?;
-        selection.load_page(db, number).await
+        selection.load_page(db, number.into()).await
     }
 
     /// Read the first `size` projected matches per parent in batches. The
@@ -55,9 +59,9 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
     pub(in crate::resource) async fn load_page(
         &self,
         db: &mut Conn,
-        number: u32,
+        request: PageRequest,
     ) -> Result<KeyedPage<M, Value>> {
-        let window = crate::data::ListWindow::page(number, self.resource.size)?;
+        let window = request.window(self.resource.size)?;
         let columns = self.columns.as_deref();
         self.resource.require_lookup_key(self.actor, columns)?;
         if let Some(selection) = self.resource.read_columns(self.actor, columns) {

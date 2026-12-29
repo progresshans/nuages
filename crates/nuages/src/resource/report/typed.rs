@@ -1,6 +1,7 @@
 //! Typed reads for a prepared resource. The selection already owns the
 //! actor's row scope, organization and additional local predicates.
 use super::{Field, Policy, ResourceQuery, Selection};
+use crate::PageRequest;
 use crate::{
     Error, Result,
     data::{
@@ -61,11 +62,11 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         &self,
         db: &mut Conn,
         columns: S,
-        page: u32,
+        request: PageRequest,
     ) -> Result<Page<S::Output>> {
-        self.project(columns)?
-            .page_on(db, page, self.resource.size)
-            .await
+        let projection = self.project(columns)?;
+        let window = request.window(self.resource.size)?;
+        projection.page_on(db, window.number, window.size).await
     }
 
     pub(in crate::resource) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
@@ -134,7 +135,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         &self,
         db: &mut Conn,
         group: Groups<M, K, (), A>,
-        page: Option<u32>,
+        page: Option<PageRequest>,
     ) -> Result<Page<(K::Output, A::Output)>> {
         let check = self.check_fields(true)?;
         for field in fields(group.keys)? {
@@ -146,9 +147,10 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         // even when it does not appear in the output tuple.
         group.check_modifiers(check)?;
         match page {
-            Some(number) => {
+            Some(request) => {
+                let window = request.window(self.resource.size)?;
                 group
-                    .page_on(&self.query, db, bound, number, self.resource.size)
+                    .page_on(&self.query, db, bound, window.number, window.size)
                     .await
             }
             None => Ok(Page::exact_range(
@@ -172,10 +174,10 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     pub async fn project_page<S: Columns<M>>(
         &mut self,
         columns: S,
-        page: u32,
+        page: impl Into<PageRequest> + Send,
     ) -> Result<Page<S::Output>> {
         let (db, selected) = self.prepare().await?;
-        selected.project_page(db, columns, page).await
+        selected.project_page(db, columns, page.into()).await
     }
 
     pub(in crate::resource) async fn project_window<S: Columns<M>>(
@@ -220,7 +222,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     pub(in crate::resource) async fn groups<K: Columns<M>, A: Measures<M>>(
         &mut self,
         group: Groups<M, K, (), A>,
-        page: Option<u32>,
+        page: Option<PageRequest>,
     ) -> Result<Page<(K::Output, A::Output)>> {
         let (db, selected) = self.prepare().await?;
         selected.groups(db, group, page).await
@@ -244,9 +246,9 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         &mut self,
         keys: K,
         measures: A,
-        page: u32,
+        page: impl Into<PageRequest> + Send,
     ) -> Result<Page<(K::Output, A::Output)>> {
-        self.groups(Groups::new((), keys).annotate(measures), Some(page))
+        self.groups(Groups::new((), keys).annotate(measures), Some(page.into()))
             .await
     }
 }

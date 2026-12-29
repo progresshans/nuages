@@ -194,6 +194,27 @@ async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<(
         json!([item])
     );
     draft(&mut writer, "1000x완료").await?;
+    let first = writer
+        .get("/api/mine/?size=1")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let second = writer
+        .get("/api/mine/?size=1&page=2")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["title"], "1000x완료");
+    assert_eq!(first["has_next"], true);
+    assert_eq!(second["items"], json!([item]));
+    assert_eq!(second["has_next"], false);
+    for size in ["0", "-1", "11"] {
+        writer
+            .get(&format!("/api/mine/?size={size}"))
+            .await?
+            .expect_status(400);
+    }
     assert_eq!(
         writer.get("/api/articles/?q=%25_").await?.json()?["items"],
         json!([item])
