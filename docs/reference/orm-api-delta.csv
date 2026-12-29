@@ -1,0 +1,112 @@
+qualified,member,member_kind,change,before,after
+nuages::Command,get_many,method,added,,"pub async fn get_many<M: Model>( &mut self, query: &Query<M>, ids: &[M::Id], ) -> Result<Vec<Option<M>>>"
+nuages::Objects,exclude,method,added,,"fn exclude(self, condition: impl Into<Filter<M>>) -> Self
+pub fn exclude(self, condition: impl Into<Filter<M>>) -> Self"
+nuages::Objects,exclude_with,method,added,,"fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,
+pub fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,"
+nuages::Objects,grouped_page,method,signature,"async fn grouped_page<K: Selection<M>, A: Measures<M>>( &mut self, keys: K, measures: A, number: u32, ) -> Result<Page<(K::Output, A::Output)>>
+pub async fn grouped_page<K: Columns<M>, A: Measures<M>>( &self, keys: K, measures: A, page: u32, ) -> Result<Page<(K::Output, A::Output)>>","async fn grouped_page<K: Selection<M>, A: Measures<M>>( &mut self, keys: K, measures: A, number: impl Into<PageRequest> + Send, ) -> Result<Page<(K::Output, A::Output)>>
+pub async fn grouped_page<K: Columns<M>, A: Measures<M>>( &self, keys: K, measures: A, page: impl Into<PageRequest> + Send, ) -> Result<Page<(K::Output, A::Output)>>"
+nuages::Objects,grouped_page_with,method,signature,"fn grouped_page_with<K: Selection<M>, A: Measures<M>>( &mut self, number: u32, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send where M: HasColumns,","fn grouped_page_with<K: Selection<M>, A: Measures<M>>( &mut self, number: impl Into<PageRequest> + Send, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send where M: HasColumns,"
+nuages::Objects,limit,method,added,,"fn limit(self, count: u32) -> ReadRange<M, Self>"
+nuages::Objects,load_page,method,signature,"async fn load_page(&mut self, number: u32) -> Result<KeyedPage<M, Value>>
+pub async fn load_page(&self, number: u32) -> Result<KeyedPage<M, Value>>","async fn load_page( &mut self, number: impl Into<PageRequest> + Send, ) -> Result<KeyedPage<M, Value>>
+pub async fn load_page( &self, number: impl Into<PageRequest> + Send, ) -> Result<KeyedPage<M, Value>>"
+nuages::Objects,offset,method,added,,"fn offset(self, count: u32) -> ReadRange<M, Self>"
+nuages::Objects,one,method,added,,"async fn one(&mut self) -> Result<Value>
+pub async fn one(&self) -> Result<Value>"
+nuages::Objects,page,method,signature,"async fn page(&mut self, number: u32) -> Result<Page<Value>>
+pub async fn page(&self, page: u32) -> Result<Page<Value>>","async fn page( &mut self, number: impl Into<PageRequest> + Send, ) -> Result<Page<Value>>
+pub async fn page( &self, page: impl Into<PageRequest> + Send, ) -> Result<Page<Value>>"
+nuages::Objects,page_as,method,signature,"fn page_as<V: FromQuery<M> + FlatProjection<M>>( &mut self, number: u32, ) -> impl Future<Output = Result<Page<V>>> + Send","fn page_as<V: FromQuery<M> + FlatProjection<M>>( &mut self, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<Page<V>>> + Send"
+nuages::Objects,project_page,method,signature,"async fn project_page<S: Selection<M>>( &mut self, columns: S, number: u32, ) -> Result<Page<S::Output>>
+pub async fn project_page<S: Columns<M>>( &self, columns: S, page: u32, ) -> Result<Page<S::Output>>","async fn project_page<S: Selection<M>>( &mut self, columns: S, number: impl Into<PageRequest> + Send, ) -> Result<Page<S::Output>>
+pub async fn project_page<S: Columns<M>>( &self, columns: S, page: impl Into<PageRequest> + Send, ) -> Result<Page<S::Output>>"
+nuages::Objects,project_page_with,method,signature,"fn project_page_with<S: Selection<M>>( &mut self, number: u32, select: impl FnOnce(&M::Columns) -> S, ) -> impl Future<Output = Result<Page<S::Output>>> + Send where M: HasColumns,","fn project_page_with<S: Selection<M>>( &mut self, number: impl Into<PageRequest> + Send, select: impl FnOnce(&M::Columns) -> S, ) -> impl Future<Output = Result<Page<S::Output>>> + Send where M: HasColumns,"
+nuages::PageRequest,clone,method,added,,fn clone(&self) -> Self
+nuages::PageRequest,eq,method,added,,"fn eq(&self, other: &Self) -> bool"
+nuages::PageRequest,fmt,method,added,,"fn fmt(&self, f: &mut Formatter<'_>) -> Result"
+nuages::PageRequest,from,method,added,,"fn from((number, size): (u32, u32)) -> Self
+fn from(number: u32) -> Self"
+nuages::ReadRange,all,method,added,,pub async fn all(&mut self) -> Result<Vec<Value>>
+nuages::ReadRange,limit,method,added,,"pub fn limit(self, count: u32) -> Self"
+nuages::ReadRange,offset,method,added,,"pub fn offset(self, count: u32) -> Self"
+nuages::ReadScope,grouped_page,tymethod,signature,"fn grouped_page<K: Selection<M>, A: Measures<M>>( &mut self, keys: K, measures: A, number: u32, ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send","fn grouped_page<K: Selection<M>, A: Measures<M>>( &mut self, keys: K, measures: A, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send"
+nuages::ReadScope,grouped_page_with,method,signature,"fn grouped_page_with<K: Selection<M>, A: Measures<M>>( &mut self, number: u32, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send where M: HasColumns,","fn grouped_page_with<K: Selection<M>, A: Measures<M>>( &mut self, number: impl Into<PageRequest> + Send, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send where M: HasColumns,"
+nuages::ReadScope,limit,method,added,,"fn limit(self, count: u32) -> ReadRange<M, Self>"
+nuages::ReadScope,load_page,tymethod,signature,"fn load_page( &mut self, number: u32, ) -> impl Future<Output = Result<KeyedPage<M, Value>>> + Send","fn load_page( &mut self, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<KeyedPage<M, Value>>> + Send"
+nuages::ReadScope,offset,method,added,,"fn offset(self, count: u32) -> ReadRange<M, Self>"
+nuages::ReadScope,one,tymethod,added,,fn one(&mut self) -> impl Future<Output = Result<Value>> + Send
+nuages::ReadScope,page,tymethod,signature,"fn page( &mut self, number: u32, ) -> impl Future<Output = Result<Page<Value>>> + Send","fn page( &mut self, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<Page<Value>>> + Send"
+nuages::ReadScope,page_as,method,signature,"fn page_as<V: FromQuery<M> + FlatProjection<M>>( &mut self, number: u32, ) -> impl Future<Output = Result<Page<V>>> + Send","fn page_as<V: FromQuery<M> + FlatProjection<M>>( &mut self, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<Page<V>>> + Send"
+nuages::ReadScope,project_page,tymethod,signature,"fn project_page<S: Selection<M>>( &mut self, columns: S, number: u32, ) -> impl Future<Output = Result<Page<S::Output>>> + Send","fn project_page<S: Selection<M>>( &mut self, columns: S, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<Page<S::Output>>> + Send"
+nuages::ReadScope,project_page_with,method,signature,"fn project_page_with<S: Selection<M>>( &mut self, number: u32, select: impl FnOnce(&M::Columns) -> S, ) -> impl Future<Output = Result<Page<S::Output>>> + Send where M: HasColumns,","fn project_page_with<S: Selection<M>>( &mut self, number: impl Into<PageRequest> + Send, select: impl FnOnce(&M::Columns) -> S, ) -> impl Future<Output = Result<Page<S::Output>>> + Send where M: HasColumns,"
+nuages::ResourceQuery,exclude,method,added,,"fn exclude(self, condition: impl Into<Filter<M>>) -> Self
+pub fn exclude(self, condition: impl Into<Filter<M>>) -> Self"
+nuages::ResourceQuery,exclude_with,method,added,,"fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,
+pub fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,"
+nuages::ResourceQuery,grouped_page,method,signature,"async fn grouped_page<K: Selection<M>, A: Measures<M>>( &mut self, keys: K, measures: A, number: u32, ) -> Result<Page<(K::Output, A::Output)>>
+pub async fn grouped_page<K: Columns<M>, A: Measures<M>>( &mut self, keys: K, measures: A, page: u32, ) -> Result<Page<(K::Output, A::Output)>>","async fn grouped_page<K: Selection<M>, A: Measures<M>>( &mut self, keys: K, measures: A, number: impl Into<PageRequest> + Send, ) -> Result<Page<(K::Output, A::Output)>>
+pub async fn grouped_page<K: Columns<M>, A: Measures<M>>( &mut self, keys: K, measures: A, page: impl Into<PageRequest> + Send, ) -> Result<Page<(K::Output, A::Output)>>"
+nuages::ResourceQuery,grouped_page_with,method,signature,"fn grouped_page_with<K: Selection<M>, A: Measures<M>>( &mut self, number: u32, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send where M: HasColumns,","fn grouped_page_with<K: Selection<M>, A: Measures<M>>( &mut self, number: impl Into<PageRequest> + Send, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send where M: HasColumns,"
+nuages::ResourceQuery,limit,method,added,,"fn limit(self, count: u32) -> ReadRange<M, Self>"
+nuages::ResourceQuery,load_page,method,signature,"async fn load_page(&mut self, number: u32) -> Result<KeyedPage<M, Value>>
+pub async fn load_page(&mut self, number: u32) -> Result<KeyedPage<M, Value>>","async fn load_page( &mut self, number: impl Into<PageRequest> + Send, ) -> Result<KeyedPage<M, Value>>
+pub async fn load_page( &mut self, number: impl Into<PageRequest> + Send, ) -> Result<KeyedPage<M, Value>>"
+nuages::ResourceQuery,offset,method,added,,"fn offset(self, count: u32) -> ReadRange<M, Self>"
+nuages::ResourceQuery,one,method,added,,"async fn one(&mut self) -> Result<Value>
+pub async fn one(&mut self) -> Result<Value>"
+nuages::ResourceQuery,page,method,signature,"async fn page(&mut self, number: u32) -> Result<Page<Value>>
+pub async fn page(&mut self, number: u32) -> Result<Page<Value>>","async fn page( &mut self, number: impl Into<PageRequest> + Send, ) -> Result<Page<Value>>
+pub async fn page( &mut self, number: impl Into<PageRequest> + Send, ) -> Result<Page<Value>>"
+nuages::ResourceQuery,page_as,method,signature,"fn page_as<V: FromQuery<M> + FlatProjection<M>>( &mut self, number: u32, ) -> impl Future<Output = Result<Page<V>>> + Send","fn page_as<V: FromQuery<M> + FlatProjection<M>>( &mut self, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<Page<V>>> + Send"
+nuages::ResourceQuery,project_page,method,signature,"async fn project_page<S: Selection<M>>( &mut self, columns: S, number: u32, ) -> Result<Page<S::Output>>
+pub async fn project_page<S: Columns<M>>( &mut self, columns: S, page: u32, ) -> Result<Page<S::Output>>","async fn project_page<S: Selection<M>>( &mut self, columns: S, number: impl Into<PageRequest> + Send, ) -> Result<Page<S::Output>>
+pub async fn project_page<S: Columns<M>>( &mut self, columns: S, page: impl Into<PageRequest> + Send, ) -> Result<Page<S::Output>>"
+nuages::ResourceQuery,project_page_with,method,signature,"fn project_page_with<S: Selection<M>>( &mut self, number: u32, select: impl FnOnce(&M::Columns) -> S, ) -> impl Future<Output = Result<Page<S::Output>>> + Send where M: HasColumns,","fn project_page_with<S: Selection<M>>( &mut self, number: impl Into<PageRequest> + Send, select: impl FnOnce(&M::Columns) -> S, ) -> impl Future<Output = Result<Page<S::Output>>> + Send where M: HasColumns,"
+nuages::data::FillKind,clone,method,added,,fn clone(&self) -> Self
+nuages::data::FillKind,eq,method,added,,"fn eq(&self, other: &Self) -> bool"
+nuages::data::FillKind,fmt,method,added,,"fn fmt(&self, f: &mut Formatter<'_>) -> Result"
+nuages::data::FillKind,serialize,method,added,,"fn serialize<__S>(&self, __serializer: __S) -> Result<__S::Ok, __S::Error> where __S: Serializer,"
+nuages::data::Groups,page,method,signature,"pub async fn page( &self, number: u32, size: u32, ) -> Result<Page<(K::Output, A::Output)>>
+pub async fn page(self, number: u32) -> Result<Page<(K::Output, A::Output)>>","pub async fn page( &self, number: u32, size: u32, ) -> Result<Page<(K::Output, A::Output)>>
+pub async fn page( self, number: impl Into<PageRequest> + Send, ) -> Result<Page<(K::Output, A::Output)>>"
+nuages::data::MigrationDecision,clone,method,added,,fn clone(&self) -> Self
+nuages::data::MigrationDecision,eq,method,added,,"fn eq(&self, other: &Self) -> bool"
+nuages::data::MigrationDecision,fmt,method,added,,"fn fmt(&self, f: &mut Formatter<'_>) -> Result"
+nuages::data::MigrationDecision,serialize,method,added,,"fn serialize<__S>(&self, __serializer: __S) -> Result<__S::Ok, __S::Error> where __S: Serializer,"
+nuages::data::MigrationDraft,clone,method,added,,fn clone(&self) -> Self
+nuages::data::MigrationDraft,eq,method,added,,"fn eq(&self, other: &Self) -> bool"
+nuages::data::MigrationDraft,fmt,method,added,,"fn fmt(&self, f: &mut Formatter<'_>) -> Result"
+nuages::data::MigrationDraft,serialize,method,added,,"fn serialize<__S>(&self, __serializer: __S) -> Result<__S::Ok, __S::Error> where __S: Serializer,"
+nuages::data::Migrations,review_app_draft,method,added,,"pub fn review_app_draft(&self, spec: &AppMigration) -> Result<MigrationDraft>"
+nuages::data::Migrations,review_draft,method,added,,pub fn review_draft(&self) -> Result<MigrationDraft>
+nuages::data::Model,exclude,method,added,,"fn exclude<P>( predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P, ) -> Query<Self> where Self: HasColumns, P: Into<Filter<Self>>,"
+nuages::data::Model,exclude_with,method,added,,"fn exclude_with<P>( predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P, ) -> Query<Self> where Self: HasColumns, P: Into<Filter<Self>>,"
+nuages::data::Model,filter_with,method,added,,"fn filter_with<P>( predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P, ) -> Query<Self> where Self: HasColumns, P: Into<Filter<Self>>,"
+nuages::data::Model,get_many,method,added,,"fn get_many( ids: &[Self::Id], ) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send"
+nuages::data::Model,get_or_create,method,added,,"fn get_or_create( key: impl IntoIterator<Item = Assignment<Self>> + Send, defaults: impl IntoIterator<Item = Assignment<Self>> + Send, ) -> impl Future<Output = Result<(Self, bool)>> + Send"
+nuages::data::Model,update_or_create,method,added,,"fn update_or_create( key: impl IntoIterator<Item = Assignment<Self>> + Send, values: impl IntoIterator<Item = Assignment<Self>> + Send, ) -> impl Future<Output = Result<(Self, bool)>> + Send"
+nuages::data::Query,aggregate_with,method,added,,"pub fn aggregate_with<A: Measures<M>>( &self, select: impl FnOnce(&M::Columns) -> A, ) -> impl Future<Output = Result<A::Output>> + Send where M: HasColumns,"
+nuages::data::Query,exclude,method,added,,"fn exclude(self, condition: impl Into<Filter<M>>) -> Self
+pub fn exclude(self, condition: impl Into<Filter<M>>) -> Self"
+nuages::data::Query,exclude_with,method,added,,"fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,
+pub fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,"
+nuages::data::Query,get_many,method,added,,"pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<M>>>"
+nuages::data::Query,grouped,method,added,,"pub async fn grouped<K: Projected<M>, A: Measures<M>>( &self, keys: K, measures: A, ) -> Result<Vec<(K::Output, A::Output)>>"
+nuages::data::Query,grouped_page,method,added,,"pub async fn grouped_page<K: Projected<M>, A: Measures<M>>( &self, keys: K, measures: A, number: u32, size: u32, ) -> Result<Page<(K::Output, A::Output)>>"
+nuages::data::Query,grouped_page_with,method,added,,"pub fn grouped_page_with<K: Projected<M>, A: Measures<M>>( &self, number: u32, size: u32, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send where M: HasColumns,"
+nuages::data::Query,grouped_with,method,added,,"pub fn grouped_with<K: Projected<M>, A: Measures<M>>( &self, select: impl FnOnce(&M::Columns) -> (K, A), ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send where M: HasColumns,"
+nuages::data::Query,project_page,method,added,,"pub async fn project_page<S: Projected<M>>( &self, columns: S, number: u32, size: u32, ) -> Result<Page<S::Output>>"
+nuages::data::Query,project_page_with,method,added,,"pub fn project_page_with<S: Projected<M>>( &self, number: u32, size: u32, select: impl FnOnce(&M::Columns) -> S, ) -> impl Future<Output = Result<Page<S::Output>>> + Send where M: HasColumns,"
+nuages::data::QueryScope,exclude,method,added,,"fn exclude(self, condition: impl Into<Filter<M>>) -> Self"
+nuages::data::QueryScope,exclude_with,method,added,,"fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,"
+nuages::data::Selected,exclude,method,added,,"fn exclude(self, condition: impl Into<Filter<M>>) -> Self"
+nuages::data::Selected,exclude_with,method,added,,"fn exclude_with<P>( self, predicate: impl FnOnce(&<M as HasColumns>::Columns) -> P, ) -> Self where M: HasColumns, P: Into<Filter<M>>,"
+nuages::data::Selected,get_many,method,added,,"pub async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<V>>>
+pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<V>>> where V: FlatProjection<M>,"
+nuages::data::Selected,page,method,signature,"pub async fn page(&self, number: u32, size: u32) -> Result<Page<V>>
+pub fn page( &mut self, number: u32, ) -> impl Future<Output = Result<Page<V>>> + Send","pub async fn page(&self, number: u32, size: u32) -> Result<Page<V>>
+pub fn page( &mut self, number: impl Into<PageRequest> + Send, ) -> impl Future<Output = Result<Page<V>>> + Send"
+nuages::data::Transaction,get_many,method,added,,"pub async fn get_many<M: Model>( &mut self, query: &Query<M>, ids: &[M::Id], ) -> Result<Vec<Option<M>>>"
+nuages::data::Window,load_page,method,added,,"pub async fn load_page<'t>( self, tx: &'t mut Transaction, number: u32, size: u32, ) -> Result<RelatedPage<'t, 'q, M, Ranked<K::Output, S::Output>>>"

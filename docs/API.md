@@ -690,15 +690,20 @@ use nuages::prelude::*;
 
 pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
     let me = ctx.require_user()?;
-    let author = me.key_for::<User>().ok_or(Error::Forbidden)?;
+    let requested = PageRequest {
+        number: ctx.page()?,
+        size: ctx.query::<u32>("size")?,
+    };
     let page = ctx
         .objects()
-        .filter_with(|a| a.author.belongs_to(author))
-        .page(ctx.page()?)
+        .filter(Article::AUTHOR.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
+        .page(requested)
         .await?;
     ctx.json(page)
 }
 ```
+
+[Board에서 등록할 때](../examples/board/src/lib.rs) `Route::list("mine", "/api/mine/", views::mine).query(QueryParam::integer("size"))`로 앱이 선택한 입력을 선언한다. `/api/mine/?page=2&size=5`는 내 글을 다섯 건씩 나눈 두 번째 페이지다. 크기를 받지 않는 화면은 그대로 `.page(ctx.page()?)`를 쓴다. [등록한 기본값과 상한](MODELS.md#등록한-크기-안에서-페이지-선택하기)
 
 [직접 만든 뷰](../examples/board/src/views.rs)에는 등록한 리소스의 `ListView<Article>`이 전달된다. `Route::list`는 기본적으로 로그인한 사용자의 GET 요청을 받는다. `ctx.objects()`는 등록한 정책과 추가 제한을 적용하고, 위 코드는 여기에 작성자 조건을 더한다. `page`와 `ctx.get`이 허용된 필드만 골라 반환한다. `ctx.json`은 인자로 받은 값을 직렬화하므로 직접 만든 응답에는 앱이 허용한 정보만 넣어야 한다. 같은 대상을 `ctx.get`으로 다시 읽을 때는 해당 요청에서만 결과를 재사용한다.
 
@@ -732,6 +737,8 @@ let (urgent, count, first) = ctx.read(async |db| {
 let next = first.next_number();
 ```
 
+- `one()`은 일치하는 행이 정확히 하나여야 하는 조회다. `first()`는 없을 수 있는 첫 항목을 읽는다. `get_many(&ids)`는 키 순서대로 누락 자리를 남긴다. [모델과 권한 조회 비교](MODELS.md#여러-키를-한-번에-조회하기)
+- `page(1)`은 다음 페이지가 있는지 확인한다. `offset(2).limit(3).all()`은 허용된 두 행을 지나 세 행까지만 요청한다. 보이는 필드가 행마다 달라질 수 있는 JSON과 고정 결과 모두 [실행 전에 크기를 확인](MODELS.md#권한이-적용된-정확한-범위)한다.
 - `get(id)`는 필터까지 일치하는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수, `exists()`는 보이는 결과가 있는지를 반환한다. 페이지의 각 행은 권한이 적용된 값이다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
 - `ResourceQuery`는 트랜잭션을 가변으로 빌린다. 같은 조건으로 여러 번 읽을 때는 `let mut`에 담는다. `refine`은 부모를 잠시 빌려 조건을 추가하고 끝나면 부모를 다시 쓸 수 있다. 조회마다 같은 트랜잭션의 범위를 확인한다. 결과를 캐시하거나 다른 조직으로 바꾸지 않는다.
 - `order_by`는 호출할 때마다 정렬을 교체한다. `then_by`는 현재 명시한 기준 뒤에 동점 기준을 덧붙인다. 명시한 기준이 없으면 두 메서드 모두 새 정렬을 시작한다. `clear_ordering()`으로 등록된 기본 순서를 복원한다. 필터와 명시한 정렬 열은 공개된 열이어야 하며, 추가 정렬 열을 특정 행에서 가리면 그 행은 건수와 페이지에서도 제외한다. HTTP에서 요청자가 지정하는 `sort`는 관리자와 일반 목록에 각각 선언한 허용 목록을 따른다.

@@ -1,0 +1,13 @@
+revision,engine,mode,batch,sql,restored,committed,latency_us
+e0bbda53,sqlite,bulk_ignore,3,2,2,3,423
+e0bbda53,sqlite,bulk_update,3,2,2,3,323
+e0bbda53,pg17,bulk_ignore,3,2,2,3,1315
+e0bbda53,pg17,bulk_update,3,2,2,3,1408
+e0bbda53,mysql84,bulk_ignore,3,8,2,3,4421
+e0bbda53,mysql84,bulk_update,3,10,2,3,4400
+e4d01029,sqlite,bulk_ignore,3,2,2,3,539
+e4d01029,sqlite,bulk_update,3,2,2,3,663
+e4d01029,pg17,bulk_ignore,3,2,2,3,2874
+e4d01029,pg17,bulk_update,3,2,2,3,2170
+e4d01029,mysql84,bulk_ignore,3,8,2,3,5279
+e4d01029,mysql84,bulk_update,3,10,2,3,6714

@@ -1,0 +1,7 @@
+engine,version,stage,blocker,resumed,affected_history,preserved_on_failure,irreversible_refused,original_unchanged
+sqlite,3.45.1,Repair upgrade,sqlite writer,"1,1,0","6,7,8",True,True,True
+sqlite,3.45.1,P66 transition,sqlite writer,"1,0",8,True,True,True
+pg,17.12,Repair upgrade,postgres table lock,"1,1,0","6,7,8",True,True,True
+pg,17.12,P66 transition,postgres table lock,"1,0",8,True,True,True
+mysql,8.4.13,Repair upgrade,mysql migration lock,"1,1,0","6,7,8",True,True,True
+mysql,8.4.13,P66 transition,mysql migration lock,"1,0",8,True,True,True
