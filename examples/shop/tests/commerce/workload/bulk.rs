@@ -101,7 +101,7 @@ fn report(engine: &str, mode: OnConflict, outcome: &Outcome, samples: &[Sample])
     let operation = operation(mode);
     let conflicts = outcome.updated + outcome.ignored;
     println!(
-        "shop engine={engine} operation={operation} size={PRODUCTS} conflicts={conflicts} n={n} inserted={} updated={} ignored={} statements_min={} statements_median={} statements_max={} fetches_median={} returned_median={} affected_median={} latency_median_us={}",
+        "shop engine={engine} operation={operation} size={PRODUCTS} conflicts={conflicts} n={n} inserted={} updated={} ignored={} statements_min={} statements_median={} statements_max={} fetches_median={} returned_median={} affected_median={} binds_median={} largest_statement_binds={} latency_median_us={}",
         outcome.inserted,
         outcome.updated,
         outcome.ignored,
@@ -111,6 +111,12 @@ fn report(engine: &str, mode: OnConflict, outcome: &Outcome, samples: &[Sample])
         median(|s| s.stats.fetches.into()),
         median(|s| s.stats.rows_returned.into()),
         median(|s| s.stats.rows_affected.into()),
+        median(|s| s.stats.bind_count.into()),
+        samples
+            .iter()
+            .map(|s| s.stats.max_bind_count)
+            .max()
+            .unwrap(),
         median(|s| s.micros),
     );
 }

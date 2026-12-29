@@ -263,8 +263,9 @@ impl Statement {
             let Self { text, values, .. } = self;
             macro_rules! read {
                 ($c:expr, $text:expr, $row:ident) => {{
+                    let binds = values.len();
                     let stmt = bound!($text, values);
-                    let stats = StatementStats::fetch();
+                    let stats = StatementStats::fetch(binds);
                     let mut rows = stmt.fetch($c.inner());
                     let mut count = 0_u64;
                     while let Some(row) = rows.try_next().await? {
@@ -375,10 +376,11 @@ async fn execute_on(
 ) -> Result<(Outcome, Vec<Row>)> {
     macro_rules! send {
         ($c:expr,$text:expr,$row:ident,|$r:ident|$id:expr) => {{
+            let binds = values.len();
             let stmt = bound!($text, values);
             let stats = match &mode {
-                Fetch::Execute => StatementStats::execute(),
-                _ => StatementStats::fetch(),
+                Fetch::Execute => StatementStats::execute(binds),
+                _ => StatementStats::fetch(binds),
             };
             let rows: Vec<Row> = match mode {
                 Fetch::Execute => {
