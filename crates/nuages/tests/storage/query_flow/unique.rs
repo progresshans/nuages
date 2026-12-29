@@ -6,6 +6,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+mod imports;
+
 #[derive(Model)]
 #[model(name = "stock.Depot", table = "stock_depot")]
 struct Depot {
@@ -50,6 +52,7 @@ struct Audited {
 pub(super) fn register(app: App) -> App {
     app.model::<Depot>()
         .model::<Bin>()
+        .model::<imports::Stock>()
         .model::<Label>()
         .model::<Audited>()
 }
@@ -149,6 +152,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     model_writes(app).await?;
     scoped_writes(app, first.id, second.id).await?;
     batch(app, first.id).await?;
+    imports::exercise(app, first.id, second.id).await?;
     concurrent(app).await
 }
 
@@ -337,11 +341,12 @@ async fn batch(app: &Application, depot: UuidKey<Depot>) -> Result<()> {
     );
 
     // The first shape starts a separate SQL group. A later collision on
-    // another key must undo that insert too, even if the error is caught.
+    // another key must undo the insertion and any earlier update.
     for mode in [OnConflict::Update, OnConflict::Ignore] {
         assert!(matches!(
             tx.insert_many_on_conflict(
                 vec![
+                    row("A", 61),
                     row("E", 60),
                     vec![
                         d.code.set("F".into()),
@@ -354,7 +359,11 @@ async fn batch(app: &Application, depot: UuidKey<Depot>) -> Result<()> {
             .await,
             Err(Error::Duplicate)
         ));
-        assert!(!tx.exists(&Depot::filter(|d| d.code.eq("E".into()))).await?);
+        let missing = Depot::filter(|d| d.code.is_in(["E".into(), "F".into()]));
+        assert!(!tx.exists(&missing).await?);
+        let original = tx.get(&Depot::query(), depot).await?;
+        assert_eq!((original.code.as_str(), original.units), ("A", 40));
+        assert_eq!(original.alternate.as_deref(), Some("north"));
     }
     for invalid in [vec![row("X", 1), row("X", 2)], vec![vec![d.units.set(0)]]] {
         assert!(matches!(
