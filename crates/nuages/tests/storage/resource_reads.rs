@@ -338,7 +338,11 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     ));
     // Only the output is masked here. The second record stays in the
     // slice and must not disclose its key or stock.
-    let mut range = tx.resource::<Item>(items)?.limit(1).offset(1);
+    let mut range = tx
+        .resource::<Item>(items)?
+        .order_by(Item::TITLE.asc())
+        .limit(1)
+        .offset(1);
     let (selected, stats) = nuages::data::measure_queries(range.all()).await;
     let selected = selected?;
     assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
