@@ -307,6 +307,7 @@ impl<V: 'static> Route<V> {
             #[cfg(feature = "i18n")]
             translation_scope: None,
             operation_id: None,
+            write_alias: None,
             list_query: None,
             resource_key: None,
             format,

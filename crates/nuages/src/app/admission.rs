@@ -2,10 +2,11 @@
 //! session acquisition or body buffering. A read reserve also leaves room at
 //! the entrance, even when every waiting place is occupied by writes.
 use super::{App, Project};
-use crate::{Error, Metrics, Result};
+use crate::{Error, Metrics, Result, web::Endpoint};
 use axum::http::Method;
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::Duration,
 };
@@ -30,6 +31,7 @@ pub(crate) struct AdmissionSettings {
     pub(crate) active: Option<u32>,
     pub(crate) queued: u32,
     pub(crate) read_reserve: u32,
+    pub(crate) write_reserve: u32,
     pub(crate) wait_timeout: Duration,
 }
 
@@ -39,6 +41,7 @@ impl Default for AdmissionSettings {
             active: None,
             queued: 0,
             read_reserve: 0,
+            write_reserve: 0,
             wait_timeout: Duration::from_secs(30),
         }
     }
@@ -65,6 +68,17 @@ impl App {
         self
     }
 
+    /// Leave room for other submissions when a single write operation is busy.
+    /// With four active places, one read reserve and one write reserve, the
+    /// same operation may occupy two active places plus the shared backlog.
+    /// Other operations can still compete with each other for the remaining
+    /// capacity. No per-operation limits are installed by default.
+    #[must_use]
+    pub fn request_write_reserve(mut self, slots: u32) -> Self {
+        self.admission.write_reserve = slots;
+        self
+    }
+
     /// Limit waiting from HTTP dispatch to admission and starting queued
     /// work like a password check. Defaults to 30 seconds. This does not
     /// abort a running write or bound the transfer of a response body.
@@ -87,9 +101,9 @@ impl AdmissionSettings {
             return Err(Error::Invalid("invalid request wait timeout"));
         }
         match self.active {
-            Some(active) if active <= self.read_reserve => Err(Error::Invalid(
-                "request capacity must exceed the read reserve",
-            )),
+            Some(active) if active.saturating_sub(self.read_reserve) <= self.write_reserve => Err(
+                Error::Invalid("request capacity must exceed the combined reserves"),
+            ),
             Some(active)
                 if active
                     .checked_add(self.queued)
@@ -97,15 +111,28 @@ impl AdmissionSettings {
             {
                 Err(Error::Invalid("request capacity is too large"))
             }
-            None if self.read_reserve != 0 => {
-                Err(Error::Invalid("a read reserve requires request capacity"))
+            None if self.read_reserve != 0 || self.write_reserve != 0 => {
+                Err(Error::Invalid("reserves require request capacity"))
             }
             _ => Ok(()),
         }
     }
 
-    pub(super) fn open(self) -> Admission {
+    pub(super) fn open(self, endpoints: &[Endpoint]) -> Admission {
+        let mut operations = BTreeMap::new();
+        if let Some(active) = self.active.filter(|_| self.write_reserve != 0) {
+            let create = || Lane::new(active - self.read_reserve - self.write_reserve, self.queued);
+            // Empty names cannot be registered. Share one lane among OPTIONS
+            // and unmatched writes, regardless of the URL or method supplied.
+            operations.insert(String::new(), create());
+            for ep in endpoints.iter().filter(|ep| is_write(&ep.method)) {
+                operations
+                    .entry(ep.write_action().to_owned())
+                    .or_insert_with(create);
+            }
+        }
         Admission {
+            operations,
             timeout: self.wait_timeout,
             all: self.active.map(|n| Lane::new(n, self.queued)),
             writes: self
@@ -176,7 +203,12 @@ impl Lane {
     }
 }
 
+fn is_write(method: &Method) -> bool {
+    method != Method::GET && method != Method::HEAD
+}
+
 pub(crate) struct Admission {
+    operations: BTreeMap<String, Lane>,
     timeout: Duration,
     all: Option<Lane>,
     writes: Option<Lane>,
@@ -199,10 +231,8 @@ impl Drop for Waiting<'_> {
 #[must_use]
 pub(crate) struct Admitted<'a> {
     counts: &'a RequestCounters,
-    _active: Option<SemaphorePermit<'a>>,
-    _write: Option<SemaphorePermit<'a>>,
-    _total: Option<SemaphorePermit<'a>>,
-    _write_total: Option<SemaphorePermit<'a>>,
+    _active: [Option<SemaphorePermit<'a>>; 3],
+    _total: [Option<SemaphorePermit<'a>>; 3],
 }
 
 impl Drop for Admitted<'_> {
@@ -222,6 +252,7 @@ impl Admission {
     pub(crate) async fn enter<'a>(
         &'a self,
         method: &Method,
+        operation: Option<&str>,
         metrics: &'a Metrics,
     ) -> Result<Admitted<'a>> {
         let counts = metrics.requests();
@@ -231,37 +262,42 @@ impl Admission {
             counts.timed_out.fetch_add(1, Relaxed);
             return Err(Error::Unavailable);
         }
-        let writes = self
-            .writes
-            .as_ref()
-            .filter(|_| method != Method::GET && method != Method::HEAD);
-        let full = |_| {
-            counts.rejected.fetch_add(1, Relaxed);
-            Error::Unavailable
-        };
-        // No await before taking a place. Never hold an active permit while
-        // waiting for a method-specific permit. Reads can use the whole pool.
-        let write_total = writes
-            .map(|lane| lane.total.try_acquire())
-            .transpose()
-            .map_err(full)?;
-        let total = self
-            .all
-            .as_ref()
-            .map(|lane| lane.total.try_acquire())
-            .transpose()
-            .map_err(full)?;
-        // The no-count policy has no queue and requires no timer allocation.
+        // The no-count policy needs no per-operation lookup or timer.
         if self.all.is_none() {
             counts.admitted.fetch_add(1, Relaxed);
             counts.active.fetch_add(1, Relaxed);
             return Ok(Admitted {
                 counts,
-                _active: None,
-                _write: None,
-                _total: total,
-                _write_total: write_total,
+                _active: [None, None, None],
+                _total: [None, None, None],
             });
+        }
+        let write = is_write(method);
+        let operation = if write && !self.operations.is_empty() {
+            Some(
+                self.operations
+                    .get(operation.unwrap_or_default())
+                    .ok_or(Error::Internal)?,
+            )
+        } else {
+            None
+        };
+        // Narrowest first. A hot operation cannot take another write's
+        // active place while it waits for its own. The outer lane bounds
+        // all accepted work, including waiters inside narrower lanes.
+        let lanes = [
+            operation,
+            self.writes.as_ref().filter(|_| write),
+            self.all.as_ref(),
+        ];
+        let mut total = [None, None, None];
+        for (permit, lane) in total.iter_mut().zip(lanes) {
+            if let Some(lane) = lane {
+                *permit = Some(lane.total.try_acquire().map_err(|_| {
+                    counts.rejected.fetch_add(1, Relaxed);
+                    Error::Unavailable
+                })?);
+            }
         }
         counts.waiting.fetch_add(1, Relaxed);
         let mut pending = Waiting {
@@ -269,20 +305,18 @@ impl Admission {
             finished: false,
         };
         let acquired = timeout_at(deadline, async {
-            let write = match writes {
-                Some(lane) => Some(lane.active.acquire().await.map_err(|_| Error::Internal)?),
-                None => None,
-            };
-            let active = match &self.all {
-                Some(lane) => Some(lane.active.acquire().await.map_err(|_| Error::Internal)?),
-                None => None,
-            };
-            Ok::<_, Error>((write, active))
+            let mut active = [None, None, None];
+            for (permit, lane) in active.iter_mut().zip(lanes) {
+                if let Some(lane) = lane {
+                    *permit = Some(lane.active.acquire().await.map_err(|_| Error::Internal)?);
+                }
+            }
+            Ok::<_, Error>(active)
         })
         .await;
         pending.finished = true;
         let now = Instant::now();
-        let (write, active) = match acquired {
+        let active = match acquired {
             Ok(permits) if now < deadline => permits?,
             _ => {
                 counts.timed_out.fetch_add(1, Relaxed);
@@ -297,9 +331,7 @@ impl Admission {
         Ok(Admitted {
             counts,
             _active: active,
-            _write: write,
             _total: total,
-            _write_total: write_total,
         })
     }
 }
