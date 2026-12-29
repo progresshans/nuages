@@ -107,18 +107,27 @@ fn record_links(links: &Project) -> Result<std::path::PathBuf> {
     Ok(file)
 }
 
+fn catalog_cli(root: &Path, database: Option<&str>) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_books"));
+    command
+        .current_dir(root)
+        .env_remove("DATABASE_URL")
+        .env_remove("NUAGES_ORIGIN")
+        .env("BOOKS_MIGRATION_STAGE", "catalog")
+        .arg("migrations");
+    if let Some(url) = database {
+        command.env("DATABASE_URL", url);
+    }
+    command
+}
+
 fn record_removal(root: &Path, links: &Project, current: &Project) -> Result<()> {
     links.migrations().make_data(RECONCILE, 1)?.unwrap();
     // The ordinary diff must never infer a destructive operation.
     assert!(current.migrations().make().is_err());
     let cli = |dry_run| -> Result<Vec<u8>> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_books"));
-        command
-            .current_dir(root)
-            .env_remove("DATABASE_URL")
-            .env_remove("NUAGES_ORIGIN")
-            .env("BOOKS_MIGRATION_STAGE", "catalog")
-            .args(["migrations", "make"]);
+        let mut command = catalog_cli(root, None);
+        command.arg("make");
         if dry_run {
             command.arg("--dry-run");
         }
@@ -337,27 +346,121 @@ async fn verify(app: &Application, password: &str, saved: Value, credit: &Value)
     reading::loans(app, &mut staff, reader, outsider).await
 }
 
+// Trusted maintenance snapshots over the disposable installation only.
+// Keep these independent of both the Historical callbacks and the public
+// resource policy. No external native column mapping is involved here.
+async fn publisher_text(site: &Project) -> Result<Vec<(i64, Option<String>)>> {
+    site.read_sql("SELECT id, publisher FROM library_book ORDER BY id")
+        .fetch(|row| Ok((row.get("id")?, row.get("publisher")?)))
+        .await
+}
+
+#[derive(PartialEq)]
+struct LinkedBook {
+    id: i64,
+    owner: i64,
+    title: String,
+    published_on: Option<Date>,
+    version: Revision,
+    press_id: Option<i64>,
+    press_name: Option<String>,
+}
+
+async fn linked_books(site: &Project) -> Result<Vec<LinkedBook>> {
+    site.read_sql(
+        "SELECT b.id, b.owner_id, b.title, b.published_on, b.version, b.press_id, p.name AS press_name
+         FROM library_book b LEFT JOIN library_publisher p ON p.id = b.press_id ORDER BY b.id",
+    )
+    .fetch(|row| Ok(LinkedBook {
+        id: row.get("id")?,
+        owner: row.get("owner_id")?,
+        title: row.get("title")?,
+        published_on: row.get("published_on")?,
+        version: row.get("version")?,
+        press_id: row.get("press_id")?,
+        press_name: row.get("press_name")?,
+    }))
+    .await
+}
+
 async fn exercise(database: Option<&str>) -> Result<()> {
+    use nuages::data::MigrationState::{Applied, Pending};
+
     let root = tempfile::tempdir()?;
     let password = UuidKey::<()>::new_v4()?.to_string();
     let old = project(previous::app(), root.path(), database)?;
     let saved = seed(&old, &password).await?;
+    let source = publisher_text(&old).await?;
+    assert_eq!(source.len(), 6);
     let initial = root.path().join("migrations/000001.json");
     let original = fs::read(&initial)?;
     let links = project(books_app::publisher_links(), root.path(), database)?;
     let split = record_links(&links)?;
     let split_bytes = fs::read(&split)?;
     assert!(links.migration_command("plan").await?.contains(STEP));
-    links.migration_command("apply").await?;
-    let current = project(books_app::catalog(), root.path(), database)?;
+    // Author the full chain first. The executable running the split has
+    // already removed publisher from its current Book declaration.
+    let catalog = || project(books_app::catalog(), root.path(), database);
+    let current = catalog()?;
     record_removal(root.path(), &links, &current)?;
+    let split_status = catalog_cli(root.path(), database)
+        .args(["apply", "--target", "3"])
+        .output()?
+        .status;
+    assert!(
+        split_status.success(),
+        "catalog split exited with {split_status}"
+    );
+    let checkpoint = current.migration_status().await?;
+    assert!(
+        checkpoint
+            .entries
+            .iter()
+            .map(|entry| entry.state)
+            .eq([Applied, Applied, Applied, Pending, Pending])
+    );
+    assert!(current.start().await.is_err());
+    assert!(publisher_text(&current).await? == source);
+    let linked = linked_books(&current).await?;
+    assert_eq!(linked.len(), source.len());
+    for (book, (id, original)) in linked.iter().zip(&source) {
+        let expected = original
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        assert_eq!(book.id, *id);
+        assert!(
+            book.press_id.is_some() == expected.is_some() && book.press_name.as_deref() == expected
+        );
+    }
+    drop(current);
+
+    // Resume at the recorded boundary. Reconciliation must still see the
+    // original physical column and its FK before removal in the same run.
+    let current = catalog()?;
     assert!(current.migration_command("plan").await?.contains(RECONCILE));
     current.migration_command("apply").await?;
     assert_eq!(fs::read(split)?, split_bytes);
     current.migration_command("apply").await?;
+    let applied = current.migration_status().await?;
+    assert!(applied.entries.iter().all(|entry| entry.state == Applied));
+    assert_eq!(applied.entries.len(), checkpoint.entries.len());
+    for (before, after) in checkpoint.entries.iter().zip(&applied.entries) {
+        assert_eq!(before.id, after.id);
+        assert_eq!(before.checksum, after.checksum);
+    }
+    assert!(linked_books(&current).await? == linked);
     assert!(current.migration_command("revert").await.is_err());
     assert_eq!(fs::read(&initial)?, original);
     let (merged, credit) = branches::record_branches(root.path(), database, &password).await?;
+    assert!(
+        merged
+            .migration_status()
+            .await?
+            .entries
+            .starts_with(&applied.entries)
+    );
+    assert!(linked_books(&merged).await? == linked);
     let app = merged.start().await?;
     verify(&app, &password, saved, &credit).await?;
     app.close().await;
