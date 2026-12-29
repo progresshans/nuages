@@ -647,6 +647,33 @@ pub trait Model: Entity + Sized {
         }
     }
 
+    /// Find a direct-storage model by a declared unique key, or insert it
+    /// with the supplied defaults. Returns `(row, created)`. An existing row
+    /// keeps its values. Supply all key columns except the active organization.
+    /// This requires a writable transaction even when the row already exists.
+    /// See [Transaction::get_or_create] for conflict handling.
+    fn get_or_create(
+        key: impl IntoIterator<Item = Assignment<Self>> + Send,
+        defaults: impl IntoIterator<Item = Assignment<Self>> + Send,
+    ) -> impl Future<Output = Result<(Self, bool)>> + Send {
+        current::access(crate::db::TxMode::Write, async move |tx| {
+            tx.get_or_create(key, defaults).await
+        })
+    }
+
+    /// Insert the key and values or update only the supplied non-key fields
+    /// of the matching row. Returns `(row, created)`. As with
+    /// [Transaction::update_or_create], versioned models require an explicit
+    /// [Self::update] with the expected revision.
+    fn update_or_create(
+        key: impl IntoIterator<Item = Assignment<Self>> + Send,
+        values: impl IntoIterator<Item = Assignment<Self>> + Send,
+    ) -> impl Future<Output = Result<(Self, bool)>> + Send {
+        current::access(crate::db::TxMode::Write, async move |tx| {
+            tx.update_or_create(key, values).await
+        })
+    }
+
     fn field(name: &str) -> Result<&'static Field> {
         Self::FIELDS
             .iter()

@@ -848,7 +848,7 @@ pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
 
 ### 고유 키로 생성과 갱신 구분하기
 
-조회와 저장을 분리하면 두 요청이 모두 행이 없다고 판단할 수 있다. [고유 키 연산](../crates/nuages/src/data/transaction/unique.rs)은 모델에 선언한 고유 제약을 사용한다. 아래 코드는 `use nuages::prelude::*;`로 시작한다. 앱에 등록한 저장 전용 모델과 쓰기 트랜잭션 `tx`를 사용한다. 조직, 접근 정책과 감사가 필요한 리소스는 기존 서비스와 [쓰기 처리기](API.md#p10-자동-처리를-교체하는-경계)를 거친다.
+조회와 저장을 분리하면 두 요청이 모두 행이 없다고 판단할 수 있다. [고유 키 연산](../crates/nuages/src/data/transaction/unique.rs)은 모델에 선언한 고유 제약을 사용한다. 아래 코드는 `use nuages::prelude::*;`로 시작하고 앱에 등록한 저장 전용 모델을 사용한다. 접근 정책과 감사가 필요한 리소스는 기존 서비스와 [쓰기 처리기](API.md#p10-자동-처리를-교체하는-경계)를 거친다.
 
 ```rust
 #[derive(Model)]
@@ -870,14 +870,22 @@ struct Count {
 }
 ```
 
+[현재 앱](#현재-앱과-트랜잭션-고르기)에서 모델 이름으로 호출하면 각 작업이 자체 쓰기 트랜잭션을 사용한다. 이미 열린 `atomic`, `tx.run`, `cmd.run` 안에서는 같은 연결과 조직 범위를 유지한다. 기존 행도 잠그므로 읽기 전용 스냅샷에서는 두 메서드 모두 거절한다.
+
 ```rust
 let b = Bin::cols();
-let (bin, created) = tx.get_or_create(
+let (bin, created) = Bin::get_or_create(
     [b.code.set("A".into())], [b.units.set(12)],
 ).await?;
-let (other, inserted) = tx.update_or_create(
+let (other, inserted) = Bin::update_or_create(
     [b.code.set("B".into())], [b.units.set(8)],
 ).await?;
+```
+
+[Shop 배송 담당자 등록](../examples/shop/src/delivery.rs)은 조직을 선택한 명령의 `cmd.run`에서 회원을 찾거나 생성하고, 권한 검사까지 성공해야 확정한다. 재시도 콜백처럼 쓰기 트랜잭션 `tx`를 빌려 쓰는 경우에는 `tx.get_or_create(key, defaults)`와 `tx.update_or_create(key, values)`를 호출한다. 다음은 같은 트랜잭션에서 여러 행을 삽입하는 예다.
+
+```rust
+let b = Bin::cols();
 let inserted_rows = tx.insert_many_on_conflict(
     vec![
         vec![b.code.set("A".into()), b.units.set(15)],

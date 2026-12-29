@@ -25,6 +25,7 @@ pub(super) async fn seed(app: &Application, org: Key<Organization>) -> Result<Ke
     let seed = delivery::seed_carrier(app, "carrier").await?;
     assert_eq!(seed["organization_id"], json!(org));
     assert_eq!(seed["operator_id"], json!(Key::<User>::new(operator)?));
+    assert_eq!(delivery::seed_carrier(app, "carrier").await?, seed);
     Key::<User>::new(operator)
 }
 
