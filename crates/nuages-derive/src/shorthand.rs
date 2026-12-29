@@ -1,14 +1,32 @@
 //! A short declaration for a named read. The compiler resolves the field
 //! types in the model's crate. FromQuery owns all query code generation.
 use super::projection::{descriptor, read_schema};
-use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
+use proc_macro2::{TokenStream, TokenTree};
+use quote::{format_ident, quote, quote_spanned};
 use std::collections::BTreeSet;
 use syn::{
-    Attribute, Error, Field, Ident, Path, Result, Token, Type, Visibility, braced,
+    Attribute, Error, Field, Ident, Meta, Path, Result, Token, Type, Visibility, braced,
+    ext::IdentExt,
     parse::{Parse, ParseStream, Parser},
     punctuated::Punctuated,
 };
+
+// A type parameter can shadow an application type even when it was
+// introduced by a macro. Account for aliases and nested type arguments.
+fn value_parameter(types: TokenStream) -> Ident {
+    fn contains(types: TokenStream, name: &Ident) -> bool {
+        types.into_iter().any(|token| match token {
+            TokenTree::Ident(ident) => ident.unraw() == *name,
+            TokenTree::Group(group) => contains(group.stream(), name),
+            _ => false,
+        })
+    }
+    let mut name = format_ident!("__NuagesValue");
+    while contains(types.clone(), &name) {
+        name = format_ident!("{name}_");
+    }
+    name
+}
 
 /// Keep slots on the existing anonymous column set so model imports, aliases
 /// and fields from a different crate all work. Projected::Output is the same
@@ -20,16 +38,18 @@ pub(super) fn slots(
     columns: &Ident,
     fields: &[(&Ident, Type, usize)],
 ) -> TokenStream {
+    let types = fields.iter().map(|(_, ty, _)| ty);
+    let parameter = value_parameter(quote!(#model #(#types)*));
     let names = fields.iter().map(|(name, _, index)| {
         quote! { #[doc(hidden)] pub const #name: usize = #index; }
     });
     let values = fields.iter().map(|(_, ty, index)| {
         quote! {
-            impl<__NuagesValue> #rt::ProjectionSlot<#index> for #columns
+            impl<#parameter> #rt::ProjectionSlot<#index> for #columns
             where
-                #rt::Column<#model, #ty>: #rt::Projected<#model, Output = __NuagesValue>,
+                #rt::Column<#model, #ty>: #rt::Projected<#model, Output = #parameter>,
             {
-                type Value = __NuagesValue;
+                type Value = #parameter;
             }
         }
     });
@@ -124,6 +144,8 @@ impl Projection {
         let rt = super::runtime(None)?;
         let mut shared = Vec::new();
         let columns = quote!(<#model as #rt::HasColumns>::Columns);
+        let types = fields.iter().filter_map(|field| field.relation.as_ref());
+        let parameter = value_parameter(quote!(#name #model #(#types)*));
         let mut names = BTreeSet::new();
         let mut members = Vec::new();
         for Member {
@@ -176,6 +198,7 @@ impl Projection {
                 shared.push(source.clone());
             }
             let related = options.one.is_some() || options.many.is_some();
+            let mut slot = None;
             field.ty = match relation {
                 Some(ty) if related => ty,
                 Some(ty) => {
@@ -193,22 +216,75 @@ impl Projection {
                 None if options.display => syn::parse_quote!(::std::string::String),
                 None => {
                     let key = options.column.as_ref().unwrap_or(&source);
+                    let index = quote_spanned! {key.span()=> { <#columns>::#key } };
+                    slot = Some(quote!(#columns: #rt::ProjectionSlot<#index, Value = #parameter>));
                     syn::parse2(quote_spanned! {key.span()=>
-                        <#columns as #rt::ProjectionSlot<{ <#columns>::#key }>>::Value
+                        <#columns as #rt::ProjectionSlot<#index>>::Value
                     })?
                 }
             };
-            members.push(field);
+            members.push((field, slot));
         }
         let sharing = sharing.expand(&rt, &name, &model, &shared, &attributes);
-        Ok(quote! {
-            #[derive(#rt::FromQuery)]
+        let declaration = quote! {
+            #[derive(#rt::__NuagesProjection)]
             #[from_query(#model)]
             #(#attributes)*
-            #vis struct #name { #(#members,)* }
-            #sharing
-        })
+            #vis struct #name
+        };
+        // rustc 1.100.1 can recurse during codegen for an owned Vec iterator
+        // when the struct tail is the slot's associated type. Give that
+        // field a parameter pinned to the exact same slot. The equality
+        // also infers the type in struct literals, including `.into()`.
+        let mut declarations = TokenStream::new();
+        let mut fallback = TokenStream::new();
+        while let Some((mut last, slot)) = members.pop() {
+            let conditions = last
+                .attrs
+                .iter()
+                .filter_map(|a| condition(&a.meta).transpose())
+                .collect::<Result<Vec<_>>>()?;
+            let enabled = (!conditions.is_empty()).then(|| quote!(#[cfg(all(#(#conditions),*))]));
+            let generics = slot.map(|bound| {
+                let value = std::mem::replace(&mut last.ty, syn::parse_quote!(#parameter));
+                quote!(<#parameter = <#value as #rt::ProjectionDefault>::Value> where #bound)
+            });
+            let preceding = members.iter().map(|(field, _)| field);
+            declarations.extend(quote! {
+                #fallback #enabled #declaration #generics { #(#preceding,)* #last, }
+            });
+            if conditions.is_empty() {
+                break;
+            }
+            // A conditional field may leave the preceding field last.
+            fallback.extend(quote!(#[cfg(not(all(#(#conditions),*)))]));
+            if members.is_empty() {
+                declarations.extend(quote!(#fallback #declaration {}));
+            }
+        }
+        Ok(quote!(#declarations #sharing))
     }
+}
+
+fn condition(meta: &Meta) -> Result<Option<TokenStream>> {
+    let direct = meta.path().is_ident("cfg");
+    if !direct && !meta.path().is_ident("cfg_attr") {
+        return Ok(None);
+    }
+    meta.require_list()?.parse_args_with(|input: ParseStream| {
+        let test: syn::Expr = input.parse()?;
+        if direct {
+            input.parse::<Option<Token![,]>>()?;
+            return Ok(Some(quote!(#test)));
+        }
+        input.parse::<Token![,]>()?;
+        let nested = input
+            .parse_terminated(Meta::parse, Token![,])?
+            .iter()
+            .filter_map(|arg| condition(arg).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        Ok((!nested.is_empty()).then(|| quote!(any(not(#test), all(#(#nested),*)))))
+    })
 }
 
 #[derive(Default)]

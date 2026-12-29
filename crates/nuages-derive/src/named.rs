@@ -135,6 +135,16 @@ fn query(rt: &Tokens, model: &Path, factory: &Option<Path>) -> Tokens {
 }
 
 pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            input.generics,
+            "use a concrete projection type",
+        ));
+    }
+    expand_projection(input)
+}
+
+pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
     let name = &input.ident;
     let Data::Struct(data) = &input.data else {
         return Err(Error::new_spanned(
@@ -145,12 +155,6 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
     let Fields::Named(fields) = &data.fields else {
         return Err(Error::new_spanned(name, "FromQuery requires named fields"));
     };
-    if !input.generics.params.is_empty() {
-        return Err(Error::new_spanned(
-            input.generics,
-            "use a concrete projection type",
-        ));
-    }
     let mut models = Vec::new();
     for attr in input
         .attrs

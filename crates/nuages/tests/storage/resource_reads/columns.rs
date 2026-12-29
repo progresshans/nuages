@@ -1,4 +1,4 @@
-use cloud::data::{Column, Entity, Key, Model, Ref};
+use cloud::data::{Column, Entity, Key, Model, Page, Ref};
 use nuages as cloud;
 
 mod catalog {
@@ -73,27 +73,42 @@ fn metadata_construction_defaults_to_storage_only_while_derived_fields_keep_thei
 
 #[test]
 fn shorthand_uses_the_declared_model_even_after_an_import_alias() {
-    use catalog::Folder as Source;
-    cloud::data::projection! {
-        #[derive(serde::Serialize)]
-        Card for Source { id, title as label }
+    use catalog::Folder as __NuagesValue;
+    macro_rules! card {
+        ($source:ident) => {
+            cloud::data::projection! {
+                #[derive(serde::Serialize)]
+                Card for $source {
+                    id, title as label,
+                    #[cfg_attr(true, cfg(false))]
+                    disabled_column,
+                }
+            }
+        };
     }
+    card!(__NuagesValue);
     let card = Card {
-        id: Key::<Source>::new(7).unwrap(),
+        id: Key::<__NuagesValue>::new(7).unwrap(),
         label: "Plans".into(),
     };
     assert_eq!(
-        serde_json::to_value(card).unwrap(),
+        serde_json::to_value(&card).unwrap(),
         serde_json::json!({"id":"7","label":"Plans"})
     );
+    let labels = vec![card]
+        .into_iter()
+        .map(|item| item.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Plans"]);
 }
 
+// A public model can use a domain type private to the model crate.
 #[derive(cloud::data::ModelField, Debug, PartialEq)]
-struct Units(i64);
+pub(crate) struct Units(i64);
 
 #[derive(Model)]
 #[model(name = "catalog.Stock", table = "catalog_stock", crate = "cloud")]
-struct Stock {
+pub struct Stock {
     id: cloud::UuidKey<Self>,
     amount: Option<Units>,
 }
@@ -108,7 +123,15 @@ fn inferred_slots_preserve_uuid_nullable_and_domain_types() {
         available: Some(Units(3)),
     };
     assert_eq!(card.id, id);
-    assert_eq!(card.available, Some(Units(3)));
+    let page = Page {
+        items: vec![card],
+        page: 1,
+        has_next: false,
+    };
+    let units = page
+        .try_map(|card| card.available.ok_or("missing units"))
+        .unwrap();
+    assert_eq!(units.items, [Units(3)]);
 }
 
 #[cfg(feature = "dto")]

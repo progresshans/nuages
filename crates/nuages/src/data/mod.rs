@@ -61,7 +61,9 @@ pub use migration::{
 };
 pub use named::FromQuery;
 #[doc(hidden)]
-pub use named::{BatchResult, FlatProjection, ProjectionFields, ProjectionSlot};
+pub use named::{BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionSlot};
+#[doc(hidden)]
+pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 pub use query::{
