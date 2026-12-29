@@ -224,7 +224,7 @@ async fn other_active<'a>(
         // The streaming body remains with the outer future. Only the
         // checked host result and HTTP method are needed across this wait.
         host?;
-        let slot = state.admission.enter(&method, &state.metrics).await?;
+        let slot = state.admission.enter(&method, None, &state.metrics).await?;
         chain.enter(slot, &RequestHeaders::default()).await
     }
     .await;
@@ -364,7 +364,10 @@ async fn handle_active<'a>(
             .filter(|c| c.conditional)
             .map(|_| super::conditional::Condition::capture(req.headers()));
         let headers = RequestHeaders::capture(ep, req.headers())?;
-        let slot = state.admission.enter(&method, &state.metrics).await?;
+        let slot = state
+            .admission
+            .enter(&method, Some(ep.write_action()), &state.metrics)
+            .await?;
         chain.enter(slot, &headers).await?;
         let mut prepared = prepare(state, ep, req, id, &mut language, origin).await?;
         prepared.0.headers = headers;
