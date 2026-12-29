@@ -1,5 +1,5 @@
 use super::{FillKind, MigrationChange, MigrationDecision as Decision, Migrations, Result};
-use crate::data::{Key, Model, Upgrade};
+use crate::data::{Entity, Key, Model, Upgrade};
 use std::fs;
 
 #[derive(Model)]

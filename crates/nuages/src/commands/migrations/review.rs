@@ -56,7 +56,7 @@ pub(super) fn render(draft: &MigrationDraft, app: bool) -> String {
                 from_table,
                 to_table,
             } => format!(
-                "--rename-model {from} {to}  (tables {from_table} to {to}, record separately)"
+                "--rename-model {from} {to}  (tables {from_table} to {to_table}, record separately)"
             ),
             MigrationDecision::RenameColumn { model, from, to } => {
                 format!("--rename {model} {from} {to}  (preserve existing values)")

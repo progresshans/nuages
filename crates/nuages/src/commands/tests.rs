@@ -479,6 +479,9 @@ fn model_rename_cli_previews_the_logical_and_physical_mapping() -> Result<()> {
         .model::<Item>()
         .make()?;
     let current = crate::data::Migrations::new(path.path()).model::<Product>();
+    let review = make_migration(&current, &["--dry-run", "--review"])?;
+    assert!(review.contains("--rename-model catalog.Item catalog.Product"));
+    assert!(review.contains("catalog_item to products"));
     let args = [
         "--rename-model",
         "catalog.Item",
