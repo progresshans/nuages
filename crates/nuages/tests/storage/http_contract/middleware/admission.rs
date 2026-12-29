@@ -383,6 +383,12 @@ async fn html_and_json_sign_in_share_one_submission_limit() -> Result<()> {
     let paused = gate.clone();
     let app = App::new("Accounts")
         .accounts(Accounts::username())
+        .route(
+            Route::page("home", "/", |_: Context| async {
+                Response::html(200, "Home".into())
+            })
+            .public(),
+        )
         .request_capacity(2, 0)
         .request_write_reserve(1)
         .middleware(Middleware::new(move |request| {
@@ -401,6 +407,7 @@ async fn html_and_json_sign_in_share_one_submission_limit() -> Result<()> {
     app.auth()?.create_user("reader", &password).await?;
     let credentials = [("username", "reader"), ("password", password.as_str())];
     let mut browser = app.client();
+    browser.get("/auth/login/").await?.expect_status(200);
     browser.csrf().await?;
     let mut api = app.client();
     let request = json!({"username":"reader","password":password});
