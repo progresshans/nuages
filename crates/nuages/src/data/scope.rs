@@ -31,6 +31,50 @@ use super::{Filter, Model, Order, OrderTerms, Query};
 /// let limited = Product::scarce(2).desc(|p| p.stock);
 /// ```
 ///
+/// Built-in names are reserved because a by-value method can hide a
+/// borrowed read, even on a generic [crate::ReadScope]. The declaration
+/// itself is rejected before a caller can accidentally change the query.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Item", table = "item")]
+/// struct Item { id: Key<Self> }
+/// #[queryset(Item)]
+/// impl ItemQueries {
+///     fn count(self) -> Self { self }
+/// }
+/// ```
+///
+/// Fields and free functions may still use these names. A helper generic
+/// over [QueryScope] can preserve the source and its existing conditions.
+///
+/// ```
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Item", table = "item")]
+/// struct Item { id: Key<Self>, count: i64, select: bool }
+///
+/// fn count<Q: QueryScope<Item>>(items: Q, minimum: i64) -> Q {
+///     items.filter(Item::COUNT.gte(minimum))
+/// }
+///
+/// #[queryset(Item)]
+/// impl ItemQueries {
+/// #   #[cfg(any())]
+/// #   pub fn count(self) -> Self { self }
+///     pub fn with_count(self, minimum: i64) -> Self {
+///         count(self, minimum)
+///     }
+/// }
+///
+/// let items = Item::filter(|i| i.select).with_count(3);
+/// let ordered = Item::with_count(5).desc(|i| i.count);
+/// async fn total(items: impl ReadScope<Item>) -> Result<i64> {
+///     items.with_count(3).count().await
+/// }
+/// ```
+///
 /// A named query must work on the caller's source. It cannot replace
 /// a resource or an already filtered branch with a new storage query.
 ///
