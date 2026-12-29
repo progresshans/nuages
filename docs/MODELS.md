@@ -1486,6 +1486,19 @@ let matched = tx.update_where(&available, vec![
 
 #### 그룹 집계
 
+[현재 앱](#현재-앱과-트랜잭션-고르기)에서는 조회에 `aggregate`, `grouped`, `grouped_page`, `project_page`를 바로 호출한다. 각 메서드의 `_with` 형태는 열 묶음을 받아 지표나 결과를 한 번 정한다. 아래 예는 조직을 이미 선택한 스냅샷 `tx`에서 공개된 발표의 매출과 평점별 건수를 읽는다.
+
+```rust
+let talks = Talk::filter(|t| t.visible);
+let (totals, groups) = tx.run(async {
+    let totals = talks.aggregate_with(|t| (t.id.count(), t.price.sum())).await?;
+    let groups = talks.grouped_page_with(1, 20, |t| (t.rating, t.id.count())).await?;
+    Ok((totals, groups))
+}).await?;
+```
+
+그룹을 모두 읽으려면 `talks.grouped_with(|t| (t.rating, t.id.count())).await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `project_page_with(번호, 크기, |n| (n.id, n.status))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
+
 [행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
 
 ```rust
