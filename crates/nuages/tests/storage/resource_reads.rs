@@ -336,8 +336,15 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         tx.resource::<Item>(items)?.get(ids[2]).await,
         Err(Error::NotFound)
     ));
-    // Only the output is masked here. The second record stays in the
-    // slice and must not disclose its key or stock.
+    // With no row-dependent sort input SQL can skip the first row.
+    let (plain, stats) =
+        nuages::data::measure_queries(tx.resource::<Item>(items)?.limit(1).offset(1).all()).await;
+    assert_eq!(plain?, [viewed["items"][0].clone()]);
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
+
+    // The title is an explicit input to an arbitrary Rust policy. Both
+    // candidates must be checked to skip the first visible row. Masked
+    // output columns are omitted from the second one.
     let mut range = tx
         .resource::<Item>(items)?
         .order_by(Item::TITLE.asc())
@@ -345,7 +352,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         .offset(1);
     let (selected, stats) = nuages::data::measure_queries(range.all()).await;
     let selected = selected?;
-    assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 2));
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0]["title"], "Private stock");
     assert!(selected[0].get("id").is_none() && selected[0].get("stock").is_none());
