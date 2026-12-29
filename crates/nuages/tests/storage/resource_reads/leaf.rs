@@ -35,6 +35,63 @@ impl Policy for Entry {
     }
 }
 
+projection!(Headline for Entry { title });
+
+async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Result<()> {
+    let chosen = (3, 1);
+    let page = scope.page(chosen).await?;
+    assert_eq!((page.page, page.has_next), (3, true));
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0]["title"], "c");
+    assert_eq!(scope.load_page(chosen).await?.keys(), &[third]);
+    assert_eq!(
+        scope.project_page_with(chosen, |e| e.title).await?.items,
+        ["c"]
+    );
+    assert_eq!(scope.page_as::<Headline>(chosen).await?.items[0].title, "c");
+    let mut fixed = scope.refine(Filter::all()).select::<Headline>();
+    assert_eq!(fixed.page(chosen).await?.items[0].title, "c");
+    assert!(matches!(fixed.page((1, 3)).await, Err(Error::Invalid(_))));
+    drop(fixed);
+    let groups = scope
+        .grouped_page_with(chosen, |e| (e.title, e.id.count()))
+        .await?;
+    assert_eq!(groups.items, [("c".to_owned(), 1)]);
+
+    let (validation, stats) = measure_queries(async {
+        for bad in [(0, 1), (1, 0), (1, 3)] {
+            assert!(matches!(scope.page(bad).await, Err(Error::Invalid(_))));
+            assert!(matches!(scope.load_page(bad).await, Err(Error::Invalid(_))));
+            assert!(matches!(
+                scope.project_page(Entry::TITLE, bad).await,
+                Err(Error::Invalid(_))
+            ));
+            assert!(matches!(
+                scope
+                    .grouped_page(Entry::TITLE, Entry::ID.count(), bad)
+                    .await,
+                Err(Error::Invalid(_))
+            ));
+        }
+        let request = PageRequest {
+            number: 1,
+            size: Some(3),
+        };
+        scope
+            .refine(Filter::all())
+            .group_by(Entry::TITLE)
+            .annotate(Entry::ID.count())
+            .page(request)
+            .await
+    })
+    .await;
+    assert!(matches!(validation, Err(Error::Invalid(_))));
+    assert_eq!(stats.statements, 0);
+    // A smaller page does not persist or change the registered maximum.
+    assert_eq!(scope.page(1).await?.items.len(), 2);
+    Ok(())
+}
+
 schema!(Caption for Label, fields(title, note), read_only);
 
 #[tokio::test]
@@ -97,6 +154,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
         .await?;
     let mut tx = app.snapshot().await?;
     let mut entries = tx.resource::<Entry>("leaf.entries")?;
+    same_window(entries.refine(Filter::all()), ids[3]).await?;
     let visible = json!({"text":"reuse", "note":null});
     for (number, expected) in [
         (1, vec![("a", &visible), ("b", &Value::Null)]),

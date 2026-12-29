@@ -613,6 +613,12 @@ report.commit().await?;
 - [직렬 조회와 대조](../crates/nuages/tests/storage/reports/resource.rs)한 예시에서 서로 다른 상품 4건, 중복 1건과 없는 키 1건은 `get`을 각각 호출하면 SQL 6회·반환 5행, `get_many`로는 SQL 1회·반환 4행이다. 조직·부모 확인이나 [중첩 읽기](../crates/nuages/tests/storage/nested_reads.rs)의 추가 조회는 별도로 센다.
 - 여러 SQL의 결과가 같은 시점을 반영해야 하면 스냅샷을 사용한다. `view.objects()`에서는 해당 요청의 스냅샷을 사용한다. SQL 묶음 크기와 별개로 모든 결과를 메모리에 보관하므로 긴 전체 목록은 페이지나 `stream`으로 읽는다.
 
+#### 등록한 크기 안에서 페이지 선택하기
+
+저장 모델의 `query.page(2, 5)`는 5건씩 두 번째 페이지를 요청한다. 권한이 있는 리소스는 `items.page(2)`로 등록한 기본 크기를 쓰고, `items.page((2, 5))`로 이번 조회에서만 더 작은 단위를 지정할 수 있다. 키와 함께 읽는 `load_page`, 열이나 고정 타입을 선택한 페이지, 그룹 결과에도 같은 인자를 쓴다. 커서는 기존 정렬과 범위에 묶인 별도 호출이다.
+
+`PageRequest { number, size }`로도 전달할 수 있다. [Board의 내 글](../examples/board/src/views.rs)은 `/api/mine/?page=2&size=5`를 이 값으로 변환한다. 이 앱이 정한 최대 크기는 10이다. 크기를 생략하면 10건이 기준이고, 0이나 10을 넘는 수를 보내면 400으로 응답한다. 요청한 페이지 크기로 건너뛸 항목 수를 계산한다. [일반 목록과 보고서 비교](../crates/nuages/tests/storage/resource_reads/leaf.rs)
+
 #### 권한이 적용된 정확한 범위
 
 목록의 다음 페이지 유무가 필요하면 `items.page(1).await?`를 사용한다. 이미 표시할 범위가 정해졌다면 `items.offset(5).limit(3).all().await?`로 앞의 다섯 행을 건너뛰고 세 행까지 받는다. `ctx.objects()`와 트랜잭션의 리소스 조회에서 모두 쓸 수 있다. `ReadScope`는 프렐류드에 들어 있다.

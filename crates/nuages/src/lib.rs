@@ -72,9 +72,9 @@ pub use app::TestApp;
 pub use app::{AccessPlan, App, Application, Check, GrantRename, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::{
-    Action, Admin, Editorial, FieldAccess, FieldMask, FieldOptions, ListView, Objects, Permission,
-    Policy, ReadRange, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved,
-    Schema, WriteView,
+    Action, Admin, Editorial, FieldAccess, FieldMask, FieldOptions, ListView, Objects, PageRequest,
+    Permission, Policy, ReadRange, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess,
+    Saved, Schema, WriteView,
 };
 pub use resource::{AdminFields, ChildWrites, DisplayInputs, RelationView};
 pub use web::{
@@ -100,9 +100,9 @@ pub mod prelude {
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,
-        LockMode, Middleware, PageLinks, Permission, Policy, QueryParam, ReadScope, RequestInfo,
-        Resource, ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess,
-        User, UtcDateTime,
+        LockMode, Middleware, PageLinks, PageRequest, Permission, Policy, QueryParam, ReadScope,
+        RequestInfo, Resource, ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route,
+        RowAccess, User, UtcDateTime,
     };
     pub use crate::{AppModule, Check, HeaderParam, NamedRoute, RouteParams};
     #[cfg(feature = "files")]

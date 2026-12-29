@@ -28,7 +28,7 @@ fn posts() -> Resource<Article> {
         .name("board.articles")
         .operation_prefix("articles")
         .default_api()
-        .view(Route::list("mine", "/api/mine/", views::mine))
+        .view(Route::list("mine", "/api/mine/", views::mine).query(QueryParam::integer("size")))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
         .order_by(Article::ID.desc())

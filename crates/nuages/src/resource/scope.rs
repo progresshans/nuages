@@ -12,6 +12,40 @@ use crate::{
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Numbered reads on registered resources accept a one-based page number
+/// or a `(number, size)` pair. The resource's page size is both the default
+/// and the maximum. An invalid size fails instead of truncating results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageRequest {
+    pub number: u32,
+    pub size: Option<u32>,
+}
+
+impl From<u32> for PageRequest {
+    fn from(number: u32) -> Self {
+        Self { number, size: None }
+    }
+}
+
+impl From<(u32, u32)> for PageRequest {
+    fn from((number, size): (u32, u32)) -> Self {
+        Self {
+            number,
+            size: Some(size),
+        }
+    }
+}
+
+impl PageRequest {
+    pub(super) fn window(self, maximum: u32) -> Result<crate::data::ListWindow> {
+        let size = self.size.unwrap_or(maximum);
+        if size > maximum {
+            return Err(crate::Error::Invalid("limit exceeds resource page size"));
+        }
+        crate::data::ListWindow::page(self.number, size)
+    }
+}
+
 mod sealed {
     pub trait Source {
         fn read_range(
@@ -109,14 +143,20 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     }
 
     /// Read a page of projected JSON, including per-record field policies.
-    fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<Value>>> + Send;
+    /// Pass the one-based page number, or `(number, size)` to request a
+    /// smaller page. The same [PageRequest] is accepted for typed pages,
+    /// keyed pages and grouped results.
+    fn page(
+        &mut self,
+        number: impl Into<PageRequest> + Send,
+    ) -> impl Future<Output = Result<Page<Value>>> + Send;
 
     /// Retain each public parent key for batched [KeyedPage::prefetch] or
     /// [KeyedPage::prefetch_with]. An omitted or individually masked parent
     /// key forbids this operation. Ordinary projected pages remain available.
     fn load_page(
         &mut self,
-        number: u32,
+        number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<KeyedPage<M, Value>>> + Send;
 
     /// Continue from a signed position. Every sort key, including the
@@ -148,7 +188,7 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     fn project_page<S: Selection<M>>(
         &mut self,
         columns: S,
-        number: u32,
+        number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
 
     /// Select a fixed, visible result while preserving this source's authorization,
@@ -191,7 +231,7 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
         after: Option<&str>,
     ) -> impl Future<Output = Result<CursorPage<S::Output>>> + Send;
 
-    /// Select named, visible scalar columns and keep the resource page size.
+    /// Select named, visible scalar columns within the registered page size.
     /// Use a [`FromQuery`](trait@FromQuery) struct without joined or prefetched relations.
     /// The ordinary typed projection checks every column before any value
     /// reaches the result constructor. Use [Self::page] for dynamic masks
@@ -212,7 +252,7 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     /// ```
     fn page_as<V: FromQuery<M> + FlatProjection<M>>(
         &mut self,
-        number: u32,
+        number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<Page<V>>> + Send {
         // Never call FromQuery::__page here. Its raw query path has no
         // resource projection, namespace or actor-specific field mask.
@@ -240,7 +280,7 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     fn __groups<K: Selection<M>, A: Measures<M>>(
         &mut self,
         group: Groups<M, K, (), A>,
-        number: Option<u32>,
+        number: Option<PageRequest>,
     ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
 
     /// Return all groups in the typed keys' order.
@@ -250,18 +290,18 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
         measures: A,
     ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send;
 
-    /// Page groups after aggregation using the registered page size.
+    /// Page groups after aggregation at the default or a smaller size.
     fn grouped_page<K: Selection<M>, A: Measures<M>>(
         &mut self,
         keys: K,
         measures: A,
-        number: u32,
+        number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
 
     /// Choose a page's typed columns once from the model's column handles.
     fn project_page_with<S: Selection<M>>(
         &mut self,
-        number: u32,
+        number: impl Into<PageRequest> + Send,
         select: impl FnOnce(&M::Columns) -> S,
     ) -> impl Future<Output = Result<Page<S::Output>>> + Send
     where
@@ -296,7 +336,7 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     /// Return the group keys and measures from one column selector.
     fn grouped_page_with<K: Selection<M>, A: Measures<M>>(
         &mut self,
-        number: u32,
+        number: impl Into<PageRequest> + Send,
         select: impl FnOnce(&M::Columns) -> (K, A),
     ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send
     where
@@ -318,8 +358,11 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
         self.query.refine(condition.into()).select::<V>()
     }
 
-    /// Return the resource's registered page size and retain its lookahead.
-    pub fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<V>>> + Send {
+    /// Read a numbered page at the default or a smaller size, with lookahead.
+    pub fn page(
+        &mut self,
+        number: impl Into<PageRequest> + Send,
+    ) -> impl Future<Output = Result<Page<V>>> + Send {
         self.query.page_as::<V>(number)
     }
 
@@ -400,10 +443,13 @@ impl<M: Model, K: Selection<M>, Q: ReadScope<M>, A: Measures<M>> Groups<M, K, Q,
         Ok(source.__groups(groups, None).await?.items)
     }
 
-    /// Limit the final groups to the resource's configured page size.
-    pub async fn page(self, number: u32) -> Result<Page<(K::Output, A::Output)>> {
+    /// Page final groups within the resource's configured maximum.
+    pub async fn page(
+        self,
+        number: impl Into<PageRequest> + Send,
+    ) -> Result<Page<(K::Output, A::Output)>> {
         let (mut source, groups) = self.split();
-        source.__groups(groups, Some(number)).await
+        source.__groups(groups, Some(number.into())).await
     }
 }
 
@@ -452,10 +498,13 @@ macro_rules! source {
             async fn exists(&mut self) -> Result<bool> {
                 $source::exists(self).await
             }
-            async fn page(&mut self, number: u32) -> Result<Page<Value>> {
+            async fn page(&mut self, number: impl Into<PageRequest> + Send) -> Result<Page<Value>> {
                 $source::page(self, number).await
             }
-            async fn load_page(&mut self, number: u32) -> Result<KeyedPage<M, Value>> {
+            async fn load_page(
+                &mut self,
+                number: impl Into<PageRequest> + Send,
+            ) -> Result<KeyedPage<M, Value>> {
                 $source::load_page(self, number).await
             }
             async fn cursor_page(
@@ -484,7 +533,7 @@ macro_rules! source {
             async fn project_page<S: Selection<M>>(
                 &mut self,
                 columns: S,
-                number: u32,
+                number: impl Into<PageRequest> + Send,
             ) -> Result<Page<S::Output>> {
                 $source::project_page(self, columns, number).await
             }
@@ -509,7 +558,7 @@ macro_rules! source {
             async fn __groups<K: Selection<M>, A: Measures<M>>(
                 &mut self,
                 group: Groups<M, K, (), A>,
-                number: Option<u32>,
+                number: Option<PageRequest>,
             ) -> Result<Page<(K::Output, A::Output)>> {
                 $source::groups(self, group, number).await
             }
@@ -524,7 +573,7 @@ macro_rules! source {
                 &mut self,
                 keys: K,
                 measures: A,
-                number: u32,
+                number: impl Into<PageRequest> + Send,
             ) -> Result<Page<(K::Output, A::Output)>> {
                 $source::grouped_page(self, keys, measures, number).await
             }

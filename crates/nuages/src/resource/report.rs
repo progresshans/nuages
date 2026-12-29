@@ -1,6 +1,7 @@
 //! Read a mounted resource on the caller's connection. This does not construct
 //! an HTTP request and never hands a caller the unprojected model.
 use super::{Field, Filter, Order, Policy, Query, Resource, listing::Inputs};
+use crate::PageRequest;
 use crate::{
     Error, Result,
     auth::Actor,
@@ -189,9 +190,10 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 
     /// Read a numbered page without consuming the selection.
-    pub async fn page(&mut self, number: u32) -> Result<Page<Value>> {
+    /// Pass `2` for the registered size or `(2, 5)` for five items per page.
+    pub async fn page(&mut self, number: impl Into<PageRequest> + Send) -> Result<Page<Value>> {
         let (db, selected) = self.prepare().await?;
-        selected.page(db, number).await
+        selected.page(db, number.into()).await
     }
 
     /// Count matches using the same policy inputs as the page.
@@ -384,12 +386,9 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         Ok(self.visible_window(db, window).await?.items)
     }
 
-    pub(super) async fn page(&self, db: &mut Conn, number: u32) -> Result<Page<Value>> {
-        self.visible_window(
-            db,
-            crate::data::ListWindow::page(number, self.resource.size)?,
-        )
-        .await
+    pub(super) async fn page(&self, db: &mut Conn, request: PageRequest) -> Result<Page<Value>> {
+        self.visible_window(db, request.window(self.resource.size)?)
+            .await
     }
 
     async fn visible_window(
