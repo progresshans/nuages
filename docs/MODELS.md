@@ -827,6 +827,8 @@ pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
 | --- | --- |
 | `statements` | 프레임워크가 드라이버에 전달한 시도 횟수다. 오류와 재시도를 포함한다. |
 | `fetches` | 위 문장 중 결과 행을 요청한 횟수다. 빈 조회, 스트림, `RETURNING` 쓰기도 포함한다. |
+| `bind_count` | 드라이버에 보낸 모든 시도의 매개변수 개수를 더한다. 같은 값도 다른 위치에 다시 바인딩하면 따로 센다. |
+| `max_bind_count` | 한 문장에 사용한 최대 매개변수 개수다. 전체 입력이 커져도 묶음 크기가 적절히 유지되는지 본다. 두 값 모두 매개변수의 내용이나 바이트 수를 수집하지 않는다. |
 | `rows_returned` | 모델 변환·정책 판정·다음 페이지 확인 행 제거 전 받은 행 수다. `COUNT(*)`가 0을 돌려줘도 결과 행은 하나다. |
 | `rows_affected` | 결과 행을 요청하지 않은 실행에서 드라이버가 보고한 값이다. 읽기나 나중에 롤백한 쓰기도 영향을 줄 수 있어 커밋된 변경 건수로 사용하지 않는다. |
 
@@ -1483,6 +1485,19 @@ let matched = tx.update_where(&available, vec![
 - [하위 폴더를 조건으로 부모 변경하기](../crates/nuages/tests/storage/expr_update.rs)처럼 변경 대상과 관계 필터의 테이블이 같을 수 있다. 이때 SQLite와 MySQL은 한 SQL 문장 안에서 조건을 만족하는 부모 키를 먼저 구한다. NULL 참조는 제외하므로 자식이 없는 행을 고르는 부정 조건도 유지된다. 여러 문장으로 나뉜 대량 변경은 각 문장이 실행될 때 조건을 다시 평가한다.
 
 #### 그룹 집계
+
+[현재 앱](#현재-앱과-트랜잭션-고르기)에서는 조회에 `aggregate`, `grouped`, `grouped_page`, `project_page`를 바로 호출한다. 각 메서드의 `_with` 형태는 열 묶음을 받아 지표나 결과를 한 번 정한다. 아래 예는 조직을 이미 선택한 스냅샷 `tx`에서 공개된 발표의 매출과 평점별 건수를 읽는다.
+
+```rust
+let talks = Talk::filter(|t| t.visible);
+let (totals, groups) = tx.run(async {
+    let totals = talks.aggregate_with(|t| (t.id.count(), t.price.sum())).await?;
+    let groups = talks.grouped_page_with(1, 20, |t| (t.rating, t.id.count())).await?;
+    Ok((totals, groups))
+}).await?;
+```
+
+그룹을 모두 읽으려면 `talks.grouped_with(|t| (t.rating, t.id.count())).await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `project_page_with(번호, 크기, |n| (n.id, n.status))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
 
 [행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
 

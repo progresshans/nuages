@@ -208,8 +208,10 @@ def shop(engine, lines):
             # An INSERT without RETURNING may have zero fetches. Affected
             # rows describe driver work, independently of the verified result.
             require(0 < low <= sql <= high and fetches <= sql)
+            binds, largest = (count(int(data[k])) for k in ("binds_median", "largest_statement_binds"))
+            require(binds > 0 and largest > 0)
             writes.append([op, f"{conflicts}/{size}", n, inserted, updated, ignored,
-                           f"{low}/{sql}/{high}", fetches, rows, affected, elapsed])
+                           f"{low}/{sql}/{high}", fetches, rows, affected, binds, largest, elapsed])
             continue
         key = op, size
         require(key in expected)
@@ -223,7 +225,7 @@ def shop(engine, lines):
         table(["Request", "Size", "SQL", "Fetches", "Rows", "Changed", "Bytes", "p50 µs"], results),
         "Product batches. Stored results were verified before each sample was rolled back.",
         table(["Mode", "Conflicts", "N", "Inserted", "Updated", "Ignored", "SQL min/p50/max",
-               "Fetches", "Returned", "Affected", "p50 µs"], writes),
+               "Fetches", "Returned", "Affected", "Binds p50", "Max binds/SQL", "p50 µs"], writes),
         "Independent unique key rejected. The surrounding transaction committed after both failures.",
         table(["Mode", "Batch", "SQL", "Restored rows", "After commit", "µs"], rejected),
     ])

@@ -2,8 +2,8 @@
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
     Assignment, BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection,
-    FromQuery, Measures, Model, Order, OrderTerms, Page, ProjectionWindow, Query, QueryScope,
-    QuerySource, Result, Revision, current::access,
+    FromQuery, HasColumns, Measures, Model, Order, OrderTerms, Page, Projected, ProjectionWindow,
+    Query, QueryScope, QuerySource, Result, Revision, current::access,
 };
 use crate::db::TxMode::{Snapshot, Write};
 use std::marker::PhantomData;
@@ -66,6 +66,95 @@ impl<M: Model> Query<M> {
 
     pub async fn aggregate<A: Measures<M>>(&self, values: A) -> Result<A::Output> {
         access(Snapshot, async move |tx| tx.aggregate(self, values).await).await
+    }
+
+    /// Choose measures once from this model's columns. Per-measure filters
+    /// apply within the source's existing predicates and organization.
+    pub fn aggregate_with<A: Measures<M>>(
+        &self,
+        select: impl FnOnce(&M::Columns) -> A,
+    ) -> impl Future<Output = Result<A::Output>> + Send
+    where
+        M: HasColumns,
+    {
+        self.aggregate(select(M::cols()))
+    }
+
+    /// Read a page of typed columns or expressions on the current connection.
+    /// For an explicit transaction use [Self::project] and its page method.
+    pub async fn project_page<S: Projected<M>>(
+        &self,
+        columns: S,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<S::Output>> {
+        access(Snapshot, async move |tx| {
+            self.project(columns).page(tx, number, size).await
+        })
+        .await
+    }
+
+    /// Choose this page's columns once, keeping the query's current order.
+    pub fn project_page_with<S: Projected<M>>(
+        &self,
+        number: u32,
+        size: u32,
+        select: impl FnOnce(&M::Columns) -> S,
+    ) -> impl Future<Output = Result<Page<S::Output>>> + Send
+    where
+        M: HasColumns,
+    {
+        self.project_page(select(M::cols()), number, size)
+    }
+
+    /// Read all groups in key order. Use [Self::group_by] for HAVING,
+    /// custom group ordering or per-partition limits.
+    pub async fn grouped<K: Projected<M>, A: Measures<M>>(
+        &self,
+        keys: K,
+        measures: A,
+    ) -> Result<Vec<(K::Output, A::Output)>> {
+        self.group_by(keys).annotate(measures).all().await
+    }
+
+    /// Choose the grouping keys and measures in one selector.
+    pub fn grouped_with<K: Projected<M>, A: Measures<M>>(
+        &self,
+        select: impl FnOnce(&M::Columns) -> (K, A),
+    ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send
+    where
+        M: HasColumns,
+    {
+        let (keys, measures) = select(M::cols());
+        self.grouped(keys, measures)
+    }
+
+    /// Page the reduced groups, including one lookahead group.
+    pub async fn grouped_page<K: Projected<M>, A: Measures<M>>(
+        &self,
+        keys: K,
+        measures: A,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<(K::Output, A::Output)>> {
+        self.group_by(keys)
+            .annotate(measures)
+            .page(number, size)
+            .await
+    }
+
+    /// Choose grouping keys and measures for a page on the active transaction.
+    pub fn grouped_page_with<K: Projected<M>, A: Measures<M>>(
+        &self,
+        number: u32,
+        size: u32,
+        select: impl FnOnce(&M::Columns) -> (K, A),
+    ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send
+    where
+        M: HasColumns,
+    {
+        let (keys, measures) = select(M::cols());
+        self.grouped_page(keys, measures, number, size)
     }
 
     /// Keep this query's predicates and ordering when choosing a named result.

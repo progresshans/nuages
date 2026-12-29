@@ -1,6 +1,105 @@
 //! The public report path runs against all three database adapters.
-use super::{Event, Pending, Talk, Usd};
-use nuages::prelude::*;
+use super::{Attendance, Event, Pending, Talk, Team, Usd};
+use nuages::{data::assert_queries, prelude::*};
+
+pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
+    let talks = Talk::filter(|t| t.visible).asc(|t| t.title);
+    let t = Talk::cols();
+    let metrics = || {
+        (
+            t.id.count(),
+            t.price.sum().filter(t.rating.gte(5)),
+            t.rating.count(),
+        )
+    };
+    // A model selector never supplies the missing organization itself.
+    assert!(matches!(
+        assert_queries(0, app.scope(talks.aggregate_with(|t| t.id.count()))).await,
+        Err(Error::Forbidden)
+    ));
+    let mut tx = app.snapshot().await?;
+    tx.scope(team)?;
+    let totals = tx.aggregate(&talks, metrics()).await?;
+    let groups = tx.grouped(talks.group_by(t.rating), metrics()).await?;
+    let columns = || (t.title, t.rating, t.title.length().named("letters"));
+    let expected = talks.project(columns()).page(&mut tx, 1, 2).await?;
+    assert_eq!(totals, (4, Some("39.98".parse()?), 3));
+    assert_eq!(
+        groups,
+        [
+            (Some(4), (1, None, 1)),
+            (Some(5), (2, Some("39.98".parse()?), 2)),
+            (None, (1, None, 0)),
+        ]
+    );
+    tx.run(async {
+        let calls = std::cell::Cell::new(0);
+        let total = talks.aggregate_with(|t| {
+            calls.set(calls.get() + 1);
+            (
+                t.id.count(),
+                t.price.sum().filter(t.rating.gte(5)),
+                t.rating.count(),
+            )
+        });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(assert_queries(1, total).await?, totals);
+        assert_eq!(calls.get(), 1);
+        let by_rating = talks.grouped_with(|t| (t.rating, metrics()));
+        assert_eq!(assert_queries(1, by_rating).await?, groups);
+        let first = talks
+            .grouped_page_with(1, 2, |t| (t.rating, metrics()))
+            .await?;
+        let last = talks.grouped_page(t.rating, metrics(), 2, 2).await?;
+        assert_eq!(first.items, groups[..2]);
+        assert_eq!(last.items, groups[2..]);
+        assert!(first.has_next && !last.has_next);
+        // Storage projections support expressions as well as simple columns.
+        let page = talks.project_page_with(1, 2, |t| {
+            (t.title, t.rating, t.title.length().named("letters"))
+        });
+        assert_eq!(assert_queries(1, page).await?, expected);
+        assert_eq!(talks.project_page(columns(), 1, 2).await?, expected);
+        let computed = talks
+            .grouped_with(|t| (t.rating.expr().coalesce(0), t.id.count()))
+            .await?;
+        assert_eq!(computed, [(0, 1), (4, 1), (5, 2)]);
+        let empty = talks
+            .refine(Filter::none())
+            .aggregate_with(|t| (t.id.count(), t.rating.sum()))
+            .await?;
+        assert_eq!(empty, (0, None));
+        assert_queries(0, async {
+            assert!(matches!(
+                talks
+                    .aggregate_with(|t| t.id.count().filter(t.cost.gt(0)))
+                    .await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                talks.grouped_with(|t| (t.cost, t.id.count())).await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                talks.project_page_with(1, 2, |t| t.cost).await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                talks.project_page_with(0, 1, |t| t.title).await,
+                Err(Error::Invalid("page"))
+            ));
+            assert!(matches!(
+                talks
+                    .grouped_page_with(1, 0, |t| (t.rating, t.id.count()))
+                    .await,
+                Err(Error::Invalid("page"))
+            ));
+        })
+        .await;
+        Ok(())
+    })
+    .await
+}
 
 pub(super) async fn exercise(
     tx: &mut Transaction,
@@ -11,6 +110,35 @@ pub(super) async fn exercise(
 ) -> Result<()> {
     computed(tx, visible, events, jazz).await?;
     computed_keys(tx, visible, jazz, blues).await?;
+    // Filter each collection independently. Repeated amounts still count
+    // twice, and both an all-NULL rating and an empty relation keep the parent.
+    let visits = Attendance::query();
+    let annotated = assert_queries(
+        1,
+        tx.annotate_page(
+            events.project(Event::TITLE),
+            (
+                visits.related_measure(
+                    Attendance::EVENT,
+                    Attendance::ID
+                        .count()
+                        .filter(Attendance::CHECKED_IN.eq(true)),
+                ),
+                visible.related_measure(Talk::EVENT, Talk::PRICE.sum().filter(Talk::RATING.gte(5))),
+            ),
+            1,
+            3,
+        ),
+    )
+    .await?;
+    assert_eq!(
+        annotated.items,
+        [
+            ("Blues".to_owned(), (0, None)),
+            ("Festival".to_owned(), (2, Some("39.98".parse()?))),
+            ("Later".to_owned(), (0, None)),
+        ]
+    );
     let rated = Talk::RATING.is_not_null();
     let high = Talk::PRICE.sum().filter(Talk::RATING.gte(5)).named("high");
     let (sum, mean, distinct, prices, empty, count) = tx
