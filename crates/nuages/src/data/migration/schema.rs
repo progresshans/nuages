@@ -760,31 +760,7 @@ impl Schema {
         for (name, after) in &self.models {
             if let Some(before) = old.models.get(name) {
                 for col in &after.columns[before.columns.len()..] {
-                    if self.scope_pair(after, col)?.is_some() {
-                        return Err(Error::Schema(format!(
-                            "adding a composite foreign key on {name}.{} requires an explicit migration",
-                            col.name
-                        )));
-                    }
-                    if let Some(error) = super::upgrade::missing_fill(name, after, col) {
-                        return Err(error);
-                    }
-                    if !col.nullable
-                        || col.unique
-                        || col.default.is_some()
-                        || col.literal_default.is_some()
-                        || col.kind.is_key()
-                        || col.kind == Kind::Revision
-                    {
-                        return Err(Error::Schema(format!(
-                            "only nullable additions without a default or unique constraint are supported ({name}.{})",
-                            col.name
-                        )));
-                    }
-                    steps.push(Change::AddColumn {
-                        model: name.clone(),
-                        column: col.name.clone(),
-                    });
+                    steps.push(self.addition(name, after, col)?);
                 }
             } else {
                 steps.push(Change::CreateTable {
@@ -810,6 +786,34 @@ impl Schema {
             ));
         }
         Ok(steps)
+    }
+
+    pub(super) fn addition(&self, name: &str, after: &Table, col: &Column) -> Result<Change> {
+        if self.scope_pair(after, col)?.is_some() {
+            return Err(Error::Schema(format!(
+                "adding a composite foreign key on {name}.{} requires an explicit migration",
+                col.name
+            )));
+        }
+        if let Some(error) = super::upgrade::missing_fill(name, after, col) {
+            return Err(error);
+        }
+        if !col.nullable
+            || col.unique
+            || col.default.is_some()
+            || col.literal_default.is_some()
+            || col.kind.is_key()
+            || col.kind == Kind::Revision
+        {
+            return Err(Error::Schema(format!(
+                "only nullable additions without a default or unique constraint are supported ({name}.{})",
+                col.name
+            )));
+        }
+        Ok(Change::AddColumn {
+            model: name.into(),
+            column: col.name.clone(),
+        })
     }
 
     /// SQLite v1 spelling is part of the on-disk format, even in a build

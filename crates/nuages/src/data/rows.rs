@@ -1,8 +1,47 @@
-//! Final bounds apply only to ordered model reads. In particular, never
+//! Positional reads and ordered ranges have different result shapes. Never
 //! coerce a limited query back to an unlimited write or aggregate target.
 use super::{Model, Query};
 use crate::db::{Dialect, Statement};
-use std::{marker::PhantomData, ops::Deref};
+use std::{collections::HashMap, hash::Hash, marker::PhantomData, ops::Deref};
+
+/// Positional lookups read each distinct key once, even across SQL batches.
+/// Keep one slot inline so a non-repeated key needs no extra allocation.
+pub(crate) struct KeyedRows<K, V> {
+    positions: HashMap<K, (usize, Vec<usize>)>,
+    pub(crate) items: Vec<Option<V>>,
+}
+
+pub(crate) fn keyed_rows<K: Copy + Eq + Hash, V>(ids: &[K]) -> (Vec<K>, KeyedRows<K, V>) {
+    let mut keys = Vec::new();
+    let mut positions = HashMap::new();
+    for (index, &id) in ids.iter().enumerate() {
+        match positions.entry(id) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                keys.push(id);
+                slot.insert((index, Vec::new()));
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => slot.get_mut().1.push(index),
+        }
+    }
+    let items = ids.iter().map(|_| None).collect();
+    (keys, KeyedRows { positions, items })
+}
+
+impl<K: Eq + Hash, V> KeyedRows<K, V> {
+    pub(crate) fn insert(
+        &mut self,
+        id: K,
+        value: V,
+        repeat: impl Fn(&V) -> crate::Result<V>,
+    ) -> crate::Result<()> {
+        let (first, others) = self.positions.get(&id).ok_or(crate::Error::Storage)?;
+        for &position in others {
+            self.items[position] = Some(repeat(&value)?);
+        }
+        self.items[*first] = Some(value);
+        Ok(())
+    }
+}
 
 /// A read-only range over a model query. Use [super::Transaction::all],
 /// [super::Transaction::stream] or [super::Transaction::preview_all].

@@ -58,6 +58,15 @@ pub(super) async fn check(
     // Reading the same organization as another active buyer does not grant
     // access to that buyer's expenses. The other organization has no own rows.
     let original = buyer.get(&path).await?.expect_status(200).json()?;
+    let empty = buyer
+        .get(&format!("{path}?page=999"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(
+        empty,
+        json!({"totals":original["totals"], "items":[], "page":999, "has_next":false})
+    );
     let history = buyer
         .get(&format!("/api/organizations/{}/orders/", f.org))
         .await?

@@ -14,7 +14,11 @@ mod spending;
 mod upgrade;
 mod workload;
 
-use nuages::{Client, prelude::*};
+use nuages::{
+    Client,
+    data::{FillKind, MigrationDecision},
+    prelude::*,
+};
 use shop_app::{catalog, models::*};
 
 const ORIGIN: &str = "http://127.0.0.1:8000";
@@ -120,6 +124,11 @@ async fn exercise(database: Option<&str>) -> Result<()> {
         assert_eq!(original["paths"][path], expanded["paths"][path]);
     }
     // Only this fixture's old contract guarantees one item per link.
+    let draft = project.migrations().review_draft()?;
+    assert!(draft.blocker.is_some());
+    assert!(matches!(draft.decisions.as_slice(),
+        [MigrationDecision::Fill { model, field, kind: FillKind::Integer, minimum: Some(1), has_default: false, .. }]
+        if model == "shop.Line" && field == "quantity"));
     assert!(project.migrations().preview().is_err());
     project
         .migrations()

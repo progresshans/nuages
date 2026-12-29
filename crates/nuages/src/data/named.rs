@@ -8,6 +8,18 @@ pub trait ProjectionSlot<const SLOT: usize> {
     type Value;
 }
 
+// Keep normalization of the inferred default separate from the slot
+// equality on the struct. A direct default makes rustc 1.100.1 recurse
+// while checking FromQuery's opaque future for that struct.
+#[doc(hidden)]
+pub trait ProjectionDefault {
+    type Value;
+}
+
+impl<T> ProjectionDefault for T {
+    type Value = T;
+}
+
 /// A typed read result. Use `projection!` to infer the Rust types of selected
 /// columns. The macro uses the model's column set, including nullable and
 /// custom field types. Aliasing a field only changes its result name.
@@ -20,8 +32,20 @@ pub trait ProjectionSlot<const SLOT: usize> {
 /// projection!(Card for Item { id, name as title, note });
 /// # async fn example(tx: &mut Transaction) -> Result<()> {
 /// let cards = Item::query().page_as::<Card>(tx, 1, 20).await?;
+/// let titles = cards.map(|card| card.title);
 /// # Ok(())
 /// # }
+/// ```
+///
+/// A struct literal cannot change an inferred field's type.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item { id: Key<Self>, title: String }
+/// projection!(Card for Item { title });
+/// let _ = Card { title: false };
 /// ```
 ///
 /// Opt into reusing the same readable fields on a resource and in the

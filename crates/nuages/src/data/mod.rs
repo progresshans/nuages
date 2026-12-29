@@ -49,10 +49,10 @@ pub(crate) use migration::catalog;
 pub use migration::{
     AppMergeReview, AppMigration, Backfill, BackfillPlan, BackfillProgress, BackfillResume,
     BackfillStatus, BackfillStep, BranchPoint, BranchStep, ColumnChange, ConditionalUnique,
-    ConstraintPlan, ForeignConstraint, MergeReview, MigrationChange, MigrationGraph, MigrationId,
-    MigrationImpact, MigrationNode, MigrationPoint, MigrationPreview, MigrationRecord,
-    MigrationRecovery, MigrationRisk, MigrationState, MigrationStatus, Migrations,
-    ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
+    ConstraintPlan, FillKind, ForeignConstraint, MergeReview, MigrationChange, MigrationDecision,
+    MigrationDraft, MigrationGraph, MigrationId, MigrationImpact, MigrationNode, MigrationPoint,
+    MigrationPreview, MigrationRecord, MigrationRecovery, MigrationRisk, MigrationState,
+    MigrationStatus, Migrations, ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
@@ -61,7 +61,9 @@ pub use migration::{
 };
 pub use named::FromQuery;
 #[doc(hidden)]
-pub use named::{BatchResult, FlatProjection, ProjectionFields, ProjectionSlot};
+pub use named::{BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionSlot};
+#[doc(hidden)]
+pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 pub use query::{
@@ -77,7 +79,7 @@ pub use query::{ScalarSubquery, Subquery};
 #[doc(hidden)]
 pub use rows::ProjectionWindow;
 pub use rows::{BoundedRows, ModelRows};
-pub(crate) use rows::{Bounds, ProjectionSpan};
+pub(crate) use rows::{Bounds, ProjectionSpan, keyed_rows};
 pub use scope::{QueryScope, QuerySet};
 pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
@@ -608,6 +610,12 @@ pub trait Model: Entity + Sized {
         async move { Self::query().get(id).await }
     }
 
+    /// Look up a batch of keys in input order. Repeats keep their positions
+    /// and missing keys yield `None`. See [Query::get_many] for filtered reads.
+    fn get_many(ids: &[Self::Id]) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send {
+        async move { Self::query().get_many(ids).await }
+    }
+
     /// Read the entire model. Prefer a page, limit or stream for large tables.
     fn all() -> impl Future<Output = Result<Vec<Self>>> + Send {
         async { Self::query().all().await }
@@ -645,6 +653,33 @@ pub trait Model: Entity + Sized {
             })
             .await
         }
+    }
+
+    /// Find a direct-storage model by a declared unique key, or insert it
+    /// with the supplied defaults. Returns `(row, created)`. An existing row
+    /// keeps its values. Supply all key columns except the active organization.
+    /// This requires a writable transaction even when the row already exists.
+    /// See [Transaction::get_or_create] for conflict handling.
+    fn get_or_create(
+        key: impl IntoIterator<Item = Assignment<Self>> + Send,
+        defaults: impl IntoIterator<Item = Assignment<Self>> + Send,
+    ) -> impl Future<Output = Result<(Self, bool)>> + Send {
+        current::access(crate::db::TxMode::Write, async move |tx| {
+            tx.get_or_create(key, defaults).await
+        })
+    }
+
+    /// Insert the key and values or update only the supplied non-key fields
+    /// of the matching row. Returns `(row, created)`. As with
+    /// [Transaction::update_or_create], versioned models require an explicit
+    /// [Self::update] with the expected revision.
+    fn update_or_create(
+        key: impl IntoIterator<Item = Assignment<Self>> + Send,
+        values: impl IntoIterator<Item = Assignment<Self>> + Send,
+    ) -> impl Future<Output = Result<(Self, bool)>> + Send {
+        current::access(crate::db::TxMode::Write, async move |tx| {
+            tx.update_or_create(key, values).await
+        })
     }
 
     fn field(name: &str) -> Result<&'static Field> {

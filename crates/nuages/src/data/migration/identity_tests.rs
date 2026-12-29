@@ -68,6 +68,13 @@ fn identity_requires_an_exact_mapping_and_unchanged_definitions() -> Result<()> 
     let current = history::<Entry, Sale>(path);
     assert!(current.preview().is_err());
     assert!(
+        !history::<Changed, ChangedSale>(path)
+            .review_draft()?
+            .decisions
+            .iter()
+            .any(|decision| matches!(decision, super::MigrationDecision::RenameModel { .. }))
+    );
+    assert!(
         current
             .preview_with(&[Upgrade::rename_model::<Entry>("stock.Unknown")])
             .is_err()
@@ -95,6 +102,17 @@ fn identity_requires_an_exact_mapping_and_unchanged_definitions() -> Result<()> 
 }
 
 fn record<From: Model, To: Model>(current: &Migrations) -> Result<()> {
+    let draft = current.review_draft()?;
+    assert!(draft.blocker.is_some() && draft.automatic.is_empty());
+    assert_eq!(
+        draft.decisions,
+        [super::MigrationDecision::RenameModel {
+            from: From::NAME.into(),
+            to: To::NAME.into(),
+            from_table: From::TABLE.into(),
+            to_table: To::TABLE.into(),
+        }]
+    );
     let edit = [Upgrade::rename_model::<To>(From::NAME)];
     let preview = current.preview_with(&edit)?.unwrap();
     assert_eq!(preview.version, 6);

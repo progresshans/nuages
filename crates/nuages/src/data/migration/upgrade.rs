@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Change, Migration, Migrations, Model, Schema, Table,
+    Change, FillKind, Migration, Migrations, Model, Schema, Table,
     schema::{Column, ident},
 };
 use crate::{Error, Result, data::Kind};
@@ -168,8 +168,12 @@ impl Upgrade {
     /// Increase or remove the length limit of an unindexed text field.
     /// The old and new limits are read from the two schema snapshots.
     pub fn widen<M: Model>(field: &str) -> Self {
+        Self::widen_on(M::NAME, field)
+    }
+
+    fn widen_on(model: &str, field: &str) -> Self {
         Self {
-            model: M::NAME.into(),
+            model: model.into(),
             action: Action::Column(Edit::Widen {
                 field: field.into(),
             }),
@@ -335,6 +339,10 @@ impl Migrations {
         Ok(Upgrade::drop_column_on(self.registered_name(model)?, field))
     }
 
+    pub(crate) fn widen(&self, model: &str, field: &str) -> Result<Upgrade> {
+        Ok(Upgrade::widen_on(self.registered_name(model)?, field))
+    }
+
     pub(crate) fn nullability(&self, model: &str, field: &str, nullable: bool) -> Result<Upgrade> {
         let name = self.registered_name(model)?;
         let schema = self.schema()?;
@@ -412,7 +420,29 @@ fn invalid(model: &str, reason: &str) -> Error {
 // Only suggest a literal where the ordinary column transformation can
 // accept it. A default on the model applies to future inserts separately.
 pub(super) fn missing_fill(model: &str, table: &Table, column: &Column) -> Option<Error> {
+    if column.native
+        && !column.nullable
+        && !table
+            .indexes
+            .iter()
+            .flatten()
+            .any(|key| key == &column.name)
+    {
+        return Some(invalid(
+            model,
+            "add a nullable native column, convert values and enforce nullability separately",
+        ));
+    }
+    let kind = fill_kind(table, column)?.literal();
+    let name = &column.name;
+    Some(Error::Schema(format!(
+        "{model}.{name} needs a value for existing rows. Review with migrations make --dry-run --fill {model} {name} <{kind}>. A model default applies to future inserts."
+    )))
+}
+
+pub(super) fn fill_kind(table: &Table, column: &Column) -> Option<FillKind> {
     if column.nullable
+        || column.native
         || table
             .indexes
             .iter()
@@ -421,22 +451,12 @@ pub(super) fn missing_fill(model: &str, table: &Table, column: &Column) -> Optio
     {
         return None;
     }
-    if column.native {
-        return Some(invalid(
-            model,
-            "add a nullable native column, convert values and enforce nullability separately",
-        ));
+    match non_key(table, &column.name).ok()?.kind {
+        Kind::Text => Some(FillKind::Text),
+        Kind::Integer => Some(FillKind::Integer),
+        Kind::Bool => Some(FillKind::Boolean),
+        _ => None,
     }
-    let kind = match non_key(table, &column.name).ok()?.kind {
-        Kind::Text => "JSON string",
-        Kind::Integer => "signed 64-bit integer",
-        Kind::Bool => "true or false",
-        _ => return None,
-    };
-    let name = &column.name;
-    Some(Error::Schema(format!(
-        "{model}.{name} needs a value for existing rows. Review with migrations make --dry-run --fill {model} {name} <{kind}>. A model default applies to future inserts."
-    )))
 }
 
 fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column> {
@@ -836,6 +856,35 @@ pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Res
             .any(|c| matches!(c, Change::Transform { .. })))
 }
 
+fn validate_dependencies(model: &str, old: &Table, edit: &Edit) -> Result<()> {
+    let modified = match edit {
+        Edit::Rename { from, .. } => from,
+        _ => edit.destination(),
+    };
+    if old.conditional_uses(modified) {
+        return Err(invalid(
+            model,
+            "remove conditional unique indexes on the affected field before changing it",
+        ));
+    }
+    if old.checks.iter().any(|check| check.uses(modified)) {
+        return Err(invalid(
+            model,
+            &format!(
+                "remove the CHECK using {modified} in a separate migration before changing this column"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+// Test the same single-column rules as an explicit v3 upgrade. The full
+// comparison and any interactions between edits still belong to compile.
+pub(super) fn candidate(model: &str, old: &Table, new: &Table, edit: Edit) -> Result<Table> {
+    validate_dependencies(model, old, &edit)?;
+    transform(model, old, new, &[edit])
+}
+
 fn compile<'a>(
     before: &Schema,
     after: &mut Schema,
@@ -863,24 +912,7 @@ fn compile<'a>(
             .get(model)
             .ok_or_else(|| invalid(model, "model is not registered"))?;
         for edit in &edits {
-            let modified = match edit {
-                Edit::Rename { from, .. } => from,
-                _ => edit.destination(),
-            };
-            if old.conditional_uses(modified) {
-                return Err(invalid(
-                    model,
-                    "remove conditional unique indexes on the affected field before changing it",
-                ));
-            }
-            if old.checks.iter().any(|check| check.uses(modified)) {
-                return Err(invalid(
-                    model,
-                    &format!(
-                        "remove the CHECK using {modified} in a separate migration before changing this column"
-                    ),
-                ));
-            }
+            validate_dependencies(model, old, edit)?;
         }
         let mapped = match edits.as_slice() {
             _ if account => super::account::transform(before, old, new, &edits)?,

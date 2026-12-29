@@ -87,6 +87,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     .await;
     write?;
     counts(stats, 1, 0, 4);
+    assert_eq!((stats.bind_count, stats.max_bind_count), (4, 4));
     assert_eq!(stats.fetches, 0);
 
     let mut tx = app.snapshot().await?;
@@ -114,6 +115,31 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     read?;
     counts(stats, 5, 5, 0);
     assert_eq!(stats.fetches, 5);
+
+    // Include the actual page bounds, count repeated slots, and never
+    // count previews. A stream with no matching rows is still dispatched.
+    let mut tx = app.snapshot().await?;
+    let small = Part::filter(|p| p.code.gt(99));
+    let wide = Part::query().filter(Part::CODE.is_in([1, 2, 3, 4]));
+    let (work, outer) = measure_queries(async {
+        let page_binds = tx.preview_page(&wide, 1, 3)?.bind_count as u64;
+        let stream_binds = tx.preview_all(&small)?.bind_count as u64;
+        let (page, inner) = measure_queries(tx.page(&wide, 1, 3)).await;
+        assert!(page?.has_next);
+        assert_eq!(
+            (inner.bind_count, inner.max_bind_count),
+            (page_binds, page_binds)
+        );
+        assert_eq!(tx.stream(&small, |_| async { Ok(()) }).await?, 0);
+        Ok::<_, Error>((page_binds, stream_binds))
+    })
+    .await;
+    let (page_binds, stream_binds) = work?;
+    assert!(page_binds > stream_binds && stream_binds > 0);
+    counts(outer, 2, 4, 0);
+    assert_eq!(outer.bind_count, page_binds + stream_binds);
+    assert_eq!(outer.max_bind_count, page_binds);
+    tx.commit().await?;
 
     // Concurrent branches on one runtime thread have independent scopes.
     let mut left = app.snapshot().await?;
@@ -155,6 +181,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     let (duplicate, stats) = measure_queries(assert_queries(1, tx.insert_many(entries()))).await;
     assert!(matches!(duplicate, Err(Error::Duplicate)));
     counts(stats, 1, 0, 0);
+    assert_eq!((stats.bind_count, stats.max_bind_count), (4, 4));
     assert_eq!(stats.fetches, 0);
     tx.rollback().await?;
 

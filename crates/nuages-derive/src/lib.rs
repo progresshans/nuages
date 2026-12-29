@@ -39,9 +39,21 @@ pub fn derive_from_query(input: TokenStream) -> TokenStream {
         .into()
 }
 
+// Run after cfg has selected the fields, just like an explicit FromQuery.
+// Only the shorthand supplies the type parameter pinned to a model slot.
+#[doc(hidden)]
+#[proc_macro_derive(__NuagesProjection, attributes(from_query))]
+pub fn derive_projection(input: TokenStream) -> TokenStream {
+    named::expand_projection(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
 /// Declare a named result whose scalar types come from the source model.
 ///
 /// Use `projection!(Card for Product { id, name as label, price });`.
+/// Refer to the result as `Card`. An inferred final field can introduce a
+/// defaulted type parameter fixed to the model column's exact Rust type.
 /// Attributes such as `#[derive(serde::Serialize)]` may precede the name.
 /// For an explicitly typed relation, use the same `#[from_query(...)]`
 /// field attribute and `Option<View>` or `Vec<View>` as with `FromQuery`.

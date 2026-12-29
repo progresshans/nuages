@@ -79,10 +79,12 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 Ok(())
             })
             .await?;
-            assert_eq!(visible.page(1, 2).await?.next_number(), Some(2));
+            let page = visible.page(1, 2).await?.map(|card| card.code);
+            assert_eq!(page.next_number(), Some(2));
+            assert_eq!(page.items, ["third", "second"]);
             let cards = assert_queries(1, visible.all()).await?;
             assert_eq!(
-                cards.iter().map(|c| c.code.as_str()).collect::<Vec<_>>(),
+                cards.into_iter().map(|card| card.code).collect::<Vec<_>>(),
                 ["third", "second", "first"]
             );
             let limited = visible.clone().offset(1).limit(1);
@@ -93,8 +95,11 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             assert!(limited.limit(0).all().await?.is_empty());
             assert_eq!(visible.clone().offset(2).all().await?.len(), 1);
             let key = CursorKey::new([5; 32]);
-            let start = visible.cursor_page(&key, None, 2).await?;
-            assert_eq!(start.items[1].code, "second");
+            let start = visible
+                .cursor_page(&key, None, 2)
+                .await?
+                .map(|card| card.code);
+            assert_eq!(start.items, page.items);
             let last = visible.cursor_page(&key, start.next.as_deref(), 2).await?;
             assert_eq!(last.items[0].id, first.id);
             assert!(last.next.is_none());

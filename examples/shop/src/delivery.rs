@@ -35,11 +35,12 @@ pub async fn seed_carrier(app: &Application, username: &str) -> Result<serde_jso
         .lock_one(&Organization::filter(|o| o.slug.eq("demo".into())))
         .await?;
     cmd.scope(org.id)?;
-    let (member, _) = cmd
-        .get_or_create([Membership::USER.set(Ref::new(user))], [])
-        .await?;
-    check_operator(&member)?;
-    cmd.commit().await?;
+    cmd.run(async {
+        let (member, _) =
+            Membership::get_or_create([Membership::USER.set(Ref::new(user))], []).await?;
+        check_operator(&member)
+    })
+    .await?;
     Ok(serde_json::json!({"organization_id": org.id, "operator_id": user}))
 }
 
@@ -310,10 +311,8 @@ async fn history(ctx: Context) -> Result<Page<Notice>> {
         .get(&Purchase::owned_by(member.user), ctx.path_key("id")?)
         .await?;
     let notices = DeliveryNotice::filter(|r| r.purchase.belongs_to(order.id)).desc(|r| r.id);
-    let rows = cmd.page(&notices, ctx.page()?, PAGE_SIZE).await?;
-    cmd.commit().await?;
-    Ok(rows.map(|row| Notice {
-        id: row.id,
-        status: row.status,
-    }))
+    let rows = cmd
+        .run(notices.project_page_with(ctx.page()?, PAGE_SIZE, |n| (n.id, n.status)))
+        .await?;
+    Ok(rows.map(|(id, status)| Notice { id, status }))
 }

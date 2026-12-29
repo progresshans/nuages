@@ -1,6 +1,10 @@
 //! Direct storage identities, independent of the engine's default handling
 //! of duplicate rows and transaction-aborting statement failures.
 use nuages::prelude::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 #[derive(Model)]
 #[model(name = "stock.Depot", table = "stock_depot")]
@@ -142,8 +146,138 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         Err(Error::Forbidden)
     ));
     read.rollback().await?;
+    model_writes(app).await?;
+    scoped_writes(app, first.id, second.id).await?;
     batch(app, first.id).await?;
     concurrent(app).await
+}
+
+async fn model_writes(app: &Application) -> Result<()> {
+    let d = Depot::cols();
+    let key = || [d.code.set("model".into())];
+    let occupied = || [d.alternate.set(Some("north".into()))];
+    assert!(matches!(
+        Depot::get_or_create(key(), []).await,
+        Err(Error::Schema(_))
+    ));
+    let (first, inserted) = app.scope(Depot::get_or_create(key(), [])).await?;
+    assert!(inserted);
+    assert_eq!(first.units, 12);
+    let (same, inserted) = app
+        .scope(Depot::get_or_create(key(), [d.units.set(20)]))
+        .await?;
+    assert!(!inserted);
+    assert_eq!((same.id, same.units), (first.id, 12));
+
+    // A standalone conflict rolls back. A later conflict inside an atomic
+    // block also undoes earlier successful calls on that connection.
+    let failed = app.scope(Depot::update_or_create(key(), occupied())).await;
+    assert!(matches!(failed, Err(Error::Duplicate)));
+    let failed = app
+        .scope(atomic(async {
+            let (changed, inserted) = Depot::update_or_create(key(), [d.units.set(44)]).await?;
+            assert!(!inserted);
+            assert_eq!((changed.id, changed.units), (first.id, 44));
+            Depot::get_or_create([d.code.set("collision".into())], occupied()).await?;
+            Ok(())
+        }))
+        .await;
+    assert!(matches!(failed, Err(Error::Duplicate)));
+    let stored = app.scope(Depot::get(first.id)).await?;
+    assert_eq!((stored.units, stored.alternate), (12, None));
+
+    let read = app.snapshot().await?;
+    assert!(matches!(
+        read.run(Depot::get_or_create(key(), [])).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        app.scope(Audited::get_or_create([Audited::CODE.set(2)], []))
+            .await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        app.scope(Label::update_or_create(
+            [Label::CODE.set(1)],
+            [Label::ACTIVE.set(false)]
+        ))
+        .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        app.scope(Bin::get_or_create(
+            [Bin::AISLE.set(7), Bin::SLOT.set(3)],
+            [Bin::UNITS.set(1)]
+        ))
+        .await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+async fn scoped_writes(
+    app: &Application,
+    depot: UuidKey<Depot>,
+    other: UuidKey<Depot>,
+) -> Result<()> {
+    let key = || [Bin::AISLE.set(7), Bin::SLOT.set(3)];
+    let commits = Arc::new(AtomicUsize::new(0));
+    let track = |tx: &mut Transaction| {
+        let committed = commits.clone();
+        tx.after_commit(move || {
+            committed.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let mut tx = app.transaction().await?;
+    tx.scope(depot)?;
+    track(&mut tx)?;
+    let failed = tx
+        .run(async {
+            let (updated, inserted) = Bin::update_or_create(key(), [Bin::UNITS.set(11)]).await?;
+            assert!(!inserted);
+            assert_eq!((updated.depot.id(), updated.units), (depot, 11));
+            Bin::get_or_create(key(), [Bin::DEPOT.set(UuidRef::new(other))]).await?;
+            Ok(())
+        })
+        .await;
+    assert!(matches!(failed, Err(Error::Forbidden)));
+    assert_eq!(commits.load(Ordering::SeqCst), 0);
+
+    let mut tx = app.transaction().await?;
+    tx.scope(depot)?;
+    track(&mut tx)?;
+    tx.run(async {
+        let (stored, inserted) = Bin::get_or_create(key(), [Bin::UNITS.set(1)]).await?;
+        assert!(!inserted);
+        assert_eq!((stored.depot.id(), stored.units), (depot, 4));
+        let (new, inserted) =
+            Bin::update_or_create([Bin::SLOT.set(5), Bin::AISLE.set(7)], [Bin::UNITS.set(8)])
+                .await?;
+        assert!(inserted);
+        assert_eq!((new.depot.id(), new.units), (depot, 8));
+        assert_eq!(commits.load(Ordering::SeqCst), 0);
+        Ok(())
+    })
+    .await?;
+    assert_eq!(commits.load(Ordering::SeqCst), 1);
+
+    // The explicit retry runner must preserve a different unique constraint
+    // violation. It neither replays the callback nor fires its commit hook.
+    let mut attempts = 0;
+    let result = app
+        .retry_transaction(TransactionRetry::max_retries(2), async |tx| {
+            attempts += 1;
+            track(tx)?;
+            tx.get_or_create(
+                [Depot::CODE.set("collision".into())],
+                [Depot::ALTERNATE.set(Some("north".into()))],
+            )
+            .await
+        })
+        .await;
+    assert!(matches!(result, Err(Error::Duplicate)));
+    assert_eq!((attempts, commits.load(Ordering::SeqCst)), (1, 1));
+    Ok(())
 }
 
 async fn concurrent(app: &Application) -> Result<()> {
@@ -153,12 +287,7 @@ async fn concurrent(app: &Application) -> Result<()> {
     assert!(created);
     // Leave a creator uncommitted while another connection tries the same
     // identity. SQLite waits at BEGIN IMMEDIATE, servers at the UNIQUE check.
-    let other = async {
-        let mut tx = app.transaction().await?;
-        let result = tx.get_or_create(key(), [Depot::UNITS.set(30)]).await?;
-        tx.commit().await?;
-        Ok::<_, Error>(result)
-    };
+    let other = app.scope(Depot::get_or_create(key(), [Depot::UNITS.set(30)]));
     let mut other = std::pin::pin!(other);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(40), &mut other)
