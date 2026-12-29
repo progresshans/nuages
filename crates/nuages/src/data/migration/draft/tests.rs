@@ -1,5 +1,5 @@
 use super::{FillKind, MigrationChange, MigrationDecision as Decision, Migrations, Result};
-use crate::data::{Entity, Key, Model, Upgrade};
+use crate::data::{AppMigration, Entity, Key, Model, Upgrade};
 use std::fs;
 
 #[derive(Model)]
@@ -136,6 +136,168 @@ fn similar_models_are_options_and_never_automatic_creations_or_drops() -> Result
         [Decision::Manual { field: None, .. }]
     ));
     assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_new_label_with_changed_columns_cannot_recreate_an_existing_table() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "notes.Memo", table = "review_note")]
+    struct Memo {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+        note: Option<String>,
+    }
+    #[derive(Model)]
+    #[model(name = "notes.Archive", table = "review_archive")]
+    struct Archive {
+        id: Key<Self>,
+        active: bool,
+    }
+    let root = tempfile::tempdir()?;
+    let base = || Migrations::new(root.path());
+    let first = base().model::<Original>().make()?.unwrap();
+    let bytes = fs::read(&first)?;
+    let next = base().model::<Memo>().model::<Archive>();
+    let draft = next.review_draft()?;
+    assert!(draft.blocker.is_some());
+    assert_eq!(
+        draft.automatic,
+        [MigrationChange::CreateTable {
+            model: Archive::NAME.into(),
+            table: Archive::TABLE.into(),
+        }]
+    );
+    for label in [Original::NAME, Memo::NAME] {
+        assert!(draft.decisions.iter().any(|d| matches!(
+            d, Decision::Manual { model, field: None, .. } if model == label
+        )));
+    }
+    assert!(
+        !draft
+            .decisions
+            .iter()
+            .any(|d| matches!(d, Decision::RenameModel { .. }))
+    );
+    assert!(next.make().is_err());
+    assert_eq!(fs::read(first)?, bytes);
+    assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn app_review_distinguishes_label_only_renames_from_case_collisions() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "notes.Memo", table = "review_note")]
+    struct Memo {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+    }
+    #[derive(Model)]
+    #[model(name = "notes.Memo", table = "REVIEW_NOTE")]
+    struct CaseOnly {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+    }
+    let root = tempfile::tempdir()?;
+    let base = || Migrations::new(root.path());
+    let original = base().model::<Original>();
+    let path = original
+        .make_app(&AppMigration::new("notes", "initial"))?
+        .unwrap();
+    let bytes = fs::read(&path)?;
+    let graph = original.graph()?;
+    let spec = AppMigration::new("notes", "rename");
+    let exact = base().model::<Memo>().review_app_draft(&spec)?;
+    assert!(exact.automatic.is_empty());
+    assert!(
+        matches!(exact.decisions.as_slice(), [Decision::RenameModel { from, to, .. }]
+        if from == Original::NAME && to == Memo::NAME)
+    );
+    let next = base().model::<CaseOnly>();
+    let draft = next.review_app_draft(&spec)?;
+    assert!(draft.blocker.is_some() && draft.automatic.is_empty());
+    assert!(draft.decisions.iter().any(|d| matches!(
+        d, Decision::Manual { model, .. } if model == CaseOnly::NAME
+    )));
+    assert!(
+        !draft
+            .decisions
+            .iter()
+            .any(|d| matches!(d, Decision::RenameModel { .. }))
+    );
+    assert!(next.preview_app(&spec).is_err());
+    assert_eq!(fs::read(&path)?, bytes);
+    assert_eq!(fs::read_dir(path.parent().unwrap())?.count(), 1);
+    assert_eq!(next.graph()?.nodes[0].checksum, graph.nodes[0].checksum);
+    Ok(())
+}
+
+#[test]
+fn retired_module_objects_are_not_free_rename_or_creation_targets() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "notes.Memo", table = "review_archive")]
+    struct Memo {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+    }
+    let root = tempfile::tempdir()?;
+    let base = || Migrations::new(root.path());
+    base()
+        .model::<Original>()
+        .module(
+            "legacy",
+            "CREATE TABLE review_archive (id INTEGER PRIMARY KEY, private_column TEXT)",
+        )
+        .make()?;
+    let draft = base().model::<Memo>().review_draft()?;
+    // The shape matches Original, but the target is occupied by the module.
+    assert!(draft.automatic.is_empty());
+    assert!(draft.decisions.iter().any(|d| matches!(
+        d, Decision::Manual { model, .. } if model == Memo::NAME
+    )));
+    assert!(
+        !draft
+            .decisions
+            .iter()
+            .any(|d| matches!(d, Decision::RenameModel { .. }))
+    );
+    assert!(!serde_json::to_string(&draft)?.contains("private_column"));
+    Ok(())
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn a_nullable_column_with_changed_case_is_not_an_automatic_addition() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "notes.Note", table = "review_note", index(code))]
+    struct Previous {
+        id: Key<Self>,
+        code: Option<i64>,
+    }
+    #[derive(Model)]
+    #[model(name = "notes.Note", table = "review_note", index(Code))]
+    struct Current {
+        id: Key<Self>,
+        Code: Option<i64>,
+    }
+    let root = tempfile::tempdir()?;
+    let base = || Migrations::new(root.path());
+    base().model::<Previous>().make()?;
+    let next = base().model::<Current>();
+    let draft = next.review_draft()?;
+    assert!(draft.blocker.is_some() && draft.automatic.is_empty());
+    assert!(draft.decisions.iter().any(|d| matches!(
+        d, Decision::Manual { field: Some(name), .. } if name == "Code"
+    )));
+    assert!(
+        next.preview_with(&[Upgrade::rename::<Current>("code", "Code")])
+            .is_err()
+    );
     Ok(())
 }
 
