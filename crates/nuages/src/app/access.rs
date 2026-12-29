@@ -116,6 +116,11 @@ impl Project {
             }
             let hint = if m.reports.is_empty() {
                 "Use an authorized command or mount a named resource."
+            } else if m
+                .policy_site
+                .is_some_and(|(site, _)| site != TypeId::of::<()>())
+            {
+                "Read with transaction.resource_for::<Model, Site>(name) using the mounted policy type. Use an authorized command for writes."
             } else {
                 "Select a report with transaction.resource for reads and an authorized command for writes."
             };
