@@ -346,7 +346,11 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         .or(Article::AUTHOR.belongs_to(a));
     let visible = Query::new(scope.clone()).order_by(Article::ID.desc());
     let joined = visible
-        .page_with(&mut db, 1, 1, &[(Article::AUTHOR.field(), "username")])
+        .page_with(
+            &mut db,
+            super::ListWindow::page(1, 1)?,
+            &[(Article::AUTHOR.field(), "username")],
+        )
         .await?;
     assert!(joined.has_next);
     assert_eq!(joined.items[0].0.id, public.id);

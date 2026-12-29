@@ -200,7 +200,12 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 query = query.filter(Filter::contains(self.label, term)?);
             }
             let rows = query
-                .permitted_page(db, page, self.resource.size, &[], caption)
+                .permitted_page(
+                    db,
+                    crate::data::ListWindow::page(page, self.resource.size)?,
+                    &[],
+                    caption,
+                )
                 .await?;
             let mut items = rows
                 .items

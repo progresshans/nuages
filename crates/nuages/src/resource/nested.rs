@@ -13,7 +13,9 @@ use crate::{
     Error, Result,
     app::Registry,
     auth::Actor,
-    data::{Column, Field, JoinedLeaf, Model, ObjectId, Query, RecordKey, Relation, Store},
+    data::{
+        Column, Field, JoinedLeaf, ListWindow, Model, ObjectId, Query, RecordKey, Relation, Store,
+    },
     db::Conn,
     spec::Fields,
 };
@@ -242,7 +244,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let selected = query.clone().filter(id.is_in(batch.iter().copied()));
             if let Some(selection) = &selection {
                 let page = selection
-                    .page(conn, &selected, 1, batch.len() as u32)
+                    .page(conn, &selected, ListWindow::exact(batch.len() as u32, 0))
                     .await?;
                 for row in page.items {
                     if matches!(access, KeyAccess::Lookup { .. })
@@ -255,7 +257,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 continue;
             }
             let mut rows = self
-                .raw_rows(conn, actor, &selected, 1, batch.len() as u32)
+                .raw_rows(
+                    conn,
+                    actor,
+                    &selected,
+                    ListWindow::exact(batch.len() as u32, 0),
+                )
                 .await?
                 .items;
             if let KeyAccess::Lookup { inputs, .. } = access {

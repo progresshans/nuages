@@ -13,7 +13,37 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 mod sealed {
-    pub trait Source {}
+    pub trait Source {
+        fn read_range(
+            &mut self,
+            limit: Option<u32>,
+            offset: Option<u32>,
+        ) -> impl Future<Output = crate::Result<Vec<serde_json::Value>>> + Send;
+    }
+}
+
+/// A final range over a visible resource. Apply ordering and filters before
+/// setting the range. This has neither a write path nor an unbounded count.
+#[must_use]
+pub struct ReadRange<M, Q>(BoundedRows<M, Q>);
+
+impl<M: Model, Q: ReadScope<M>> ReadRange<M, Q> {
+    /// Set or replace the maximum, retaining the offset.
+    pub fn limit(self, count: u32) -> Self {
+        Self(self.0.limit(count))
+    }
+
+    /// Skip visible rows, replacing any previous offset.
+    pub fn offset(self, count: u32) -> Self {
+        Self(self.0.offset(count))
+    }
+
+    /// Return the visible slice without a next-page probe. A limit is
+    /// required, at most the registered page size. Zero selects no rows.
+    pub async fn all(&mut self) -> Result<Vec<Value>> {
+        let bounds = self.0.bounds;
+        self.0.query.read_range(bounds.limit, bounds.offset).await
+    }
 }
 
 /// Shared reads on [Objects] and [ResourceQuery]. A report receives the
@@ -65,6 +95,18 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
 
     /// Check for a visible match, respecting row-specific filters.
     fn exists(&mut self) -> impl Future<Output = Result<bool>> + Send;
+
+    /// Keep up to `count` visible rows. An explicit limit, no greater
+    /// than this resource's page size, is required before calling `all`.
+    fn limit(self, count: u32) -> ReadRange<M, Self> {
+        ReadRange(BoundedRows::new(self).limit(count))
+    }
+
+    /// Skip the first `count` visible rows after applying row-level access.
+    /// Combine with [Self::limit] to read an exact range.
+    fn offset(self, count: u32) -> ReadRange<M, Self> {
+        ReadRange(BoundedRows::new(self).offset(count))
+    }
 
     /// Read a page of projected JSON, including per-record field policies.
     fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<Value>>> + Send;
@@ -369,7 +411,15 @@ impl<M: Model, K: Selection<M>, Q: ReadScope<M>, A: Measures<M>> Groups<M, K, Q,
 // parent checks and membership refresh, then uses the same typed reader.
 macro_rules! source {
     ($source:ident) => {
-        impl<M: Policy<Site>, Site: 'static> sealed::Source for $source<'_, M, Site> {}
+        impl<M: Policy<Site>, Site: 'static> sealed::Source for $source<'_, M, Site> {
+            async fn read_range(
+                &mut self,
+                limit: Option<u32>,
+                offset: Option<u32>,
+            ) -> Result<Vec<Value>> {
+                $source::visible_rows(self, Bounds { limit, offset }).await
+            }
+        }
         impl<M: Policy<Site>, Site: 'static> QuerySource<M> for $source<'_, M, Site> {}
         impl<M: Policy<Site>, Site: 'static> QueryScope<M> for $source<'_, M, Site> {
             crate::data::scope_methods!(M);

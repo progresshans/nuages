@@ -57,12 +57,11 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         db: &mut Conn,
         number: u32,
     ) -> Result<KeyedPage<M, Value>> {
+        let window = crate::data::ListWindow::page(number, self.resource.size)?;
         let columns = self.columns.as_deref();
         self.resource.require_lookup_key(self.actor, columns)?;
         if let Some(selection) = self.resource.read_columns(self.actor, columns) {
-            let rows = selection
-                .page(db, &self.query, number, self.resource.size)
-                .await?;
+            let rows = selection.page(db, &self.query, window).await?;
             return Ok(KeyedPage::new(
                 rows.map(|row| (row.key, self.resource.selected_value(row, columns))),
             ));
@@ -70,7 +69,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         let key = M::field("id")?;
         let rows = self
             .resource
-            .listed(db, self.actor, &self.query, &self.inputs, number)
+            .listed(db, self.actor, &self.query, &self.inputs, window)
             .await?;
         let keyed = rows.try_map(|row| {
             if !row.access.permits(key) {

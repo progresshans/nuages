@@ -73,8 +73,8 @@ pub use app::{AccessPlan, App, Application, Check, GrantRename, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::{
     Action, Admin, Editorial, FieldAccess, FieldMask, FieldOptions, ListView, Objects, Permission,
-    Policy, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema,
-    WriteView,
+    Policy, ReadRange, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved,
+    Schema, WriteView,
 };
 pub use resource::{AdminFields, ChildWrites, DisplayInputs, RelationView};
 pub use web::{

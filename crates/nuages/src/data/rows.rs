@@ -133,6 +133,16 @@ impl ProjectionWindow {
 }
 
 impl Bounds {
+    pub(crate) fn resource_limit(self, maximum: u32) -> crate::Result<u32> {
+        let size = self
+            .limit
+            .ok_or(crate::Error::Invalid("set a limit for resource rows"))?;
+        if size > maximum {
+            return Err(crate::Error::Invalid("limit exceeds resource page size"));
+        }
+        Ok(size)
+    }
+
     pub(super) fn apply(self, sql: &mut Statement, dialect: Dialect) {
         if let Some(limit) = self.limit {
             sql.push(" LIMIT ").push_bind(i64::from(limit));
