@@ -194,8 +194,8 @@ pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
                 .active
                 .map_or_else(|| "unset".to_owned(), |n| n.to_string());
             output.push(format!(
-                "HTTP request admission (active={active}, queued={}, read_reserve={}, wait_timeout={:?}).",
-                admission.queued, admission.read_reserve, admission.wait_timeout,
+                "HTTP request admission (active={active}, queued={}, read_reserve={}, write_reserve={}, wait_timeout={:?}).",
+                admission.queued, admission.read_reserve, admission.write_reserve, admission.wait_timeout,
             ));
         }
         if let Some(capacity) = password_capacity {
