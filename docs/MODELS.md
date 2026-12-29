@@ -1361,7 +1361,7 @@ for ((name, category), tag_names) in rows.items {
 - `load_page`는 직접 선택한 열이나 결합한 계획으로 한 페이지를 읽는다. 묶음 조회에는 부모 키를 사용하므로 공개 선택 가능한 기본 키가 필요하다. `prefetch(자식의_부모열, 자식_열선택)` 또는 `prefetch_through`를 이어서 호출하면 각각 현재 결과와 정렬된 자식 목록을 묶는다. 대상이 없으면 빈 벡터다. 관계마다 부모 조건과 조직 제한을 다시 확인하고 바인딩 한도에 맞춰 키를 나눈다. `into_page()`는 추가 I/O 없이 번호, 순서와 다음 페이지 여부를 보존한다.
 - 이 API는 직접 저장이 허용된 모델에 쓴다. 여러 SQL에서 같은 시점의 데이터를 보려면 [읽기 스냅샷](DATABASES.md#p9-트랜잭션과-취소)을 사용한다. [세 DB용 검사](../crates/nuages/tests/storage/relations.rs)는 1·20·905개 부모의 관계 결과와 쿼리 수를 기존 명시적 방법과 비교한다.
 
-[Shop 지출 보고서](../examples/shop/src/spending.rs)는 순위를 계산해 얻은 주문 키로 주문 항목의 수량과 현재 상품 정보를 함께 읽는다. `orders`의 구매자와 조직 조건은 각 묶음에서 다시 검사한다.
+[Shop 지출 보고서](../examples/shop/src/spending.rs)는 통화별로 주문 금액 순위를 매긴 뒤 `load_page`로 현재 페이지의 키를 보관한다. 다음 페이지를 확인하려고 읽은 주문은 항목 조회에서 제외한다. `orders`의 구매자와 조직 조건은 각 묶음에서 다시 검사한다.
 
 ```rust
 projection! {
@@ -1372,9 +1372,17 @@ projection! {
     }
 }
 
+let orders = Purchase::owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
 let lines = Line::select::<SpendingLine>().asc(|line| line.product);
-let purchases = cmd.prefetch(&orders, &ids, Line::PURCHASE, &lines).await?;
+let purchases = orders
+    .project((Purchase::ID, Purchase::TOTAL_MINOR, Purchase::BUYER_ACKNOWLEDGED))
+    .partition_by(Purchase::CURRENCY, Ranking::Rank)
+    .load_page(cmd, page, PAGE_SIZE).await?
+    .prefetch(Line::PURCHASE, &lines).await?
+    .into_page();
 ```
+
+`purchases.items`의 각 항목은 순위 행과 주문 항목 목록의 쌍이다. 순위의 동점 처리와 `top` 제한을 먼저 적용하고 페이지를 나눈다. 현재 페이지가 비어 있으면 자식 조회 SQL을 실행하지 않는다. [동점·빈 관계와 SQL 횟수 검사](../crates/nuages/tests/storage/reports/windows.rs)
 
 저장 모델의 `prefetch`와 `prefetch_through`는 이름 붙인 결과의 참조나 `select_related`로 만든 계획도 받을 수 있다. 주문 항목마다 상품을 조회하지 않고 한 묶음의 SQL에서 상품을 LEFT JOIN한다. 상품이 대상 조건에서 빠지면 항목의 수량은 유지되고 `product`는 `None`이다. 직접 전달한 키만으로는 접근할 수 없다. 부모와 자식, 중간 모델과 추가 조인 대상의 직접 조회 권한과 조직 조건을 각각 확인한다. 자식의 조인과 필터에 쓰이는 매개변수를 제외하고 남은 범위에서 부모 키를 나눈다. [단일·다대다 경로와 NULL 검사](../crates/nuages/tests/storage/relations/named.rs) · [1·20·905개 부모의 SQL 수](../crates/nuages/tests/storage/relations.rs)
 

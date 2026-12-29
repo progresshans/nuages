@@ -1,4 +1,5 @@
 use super::*;
+use nuages::data::{assert_queries, measure_queries};
 
 pub(super) async fn exercise(
     tx: &mut Transaction,
@@ -6,6 +7,7 @@ pub(super) async fn exercise(
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {
+    ranked_collections(tx, expensive).await?;
     let t = Talk::cols();
     let festival = expensive.refine(t.event.belongs_to(jazz));
     let history = festival.project(t.title).window_by(
@@ -135,6 +137,100 @@ pub(super) async fn exercise(
             .page(tx, 1, 1)
             .await,
         Err(Error::Invalid(_))
+    ));
+    Ok(())
+}
+
+async fn ranked_collections(tx: &mut Transaction, talks: &Query<Talk>) -> Result<()> {
+    let events = Event::filter(|e| e.published).asc(|e| e.title);
+    let top = || {
+        events
+            .project(Event::TITLE)
+            .partition_by(Event::PUBLISHED, Ranking::Rank)
+            .top(2)
+    };
+    // The UUID is not a requested column. Only Blues belongs to this page,
+    // so Festival's three visible talks must not be read for the lookahead.
+    let first = assert_queries(1, top().load_page(tx, 1, 1)).await?;
+    let (loaded, stats) =
+        measure_queries(first.prefetch(Talk::EVENT, talks.project(Talk::TITLE))).await;
+    let first = loaded?.into_page();
+    assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+    assert_eq!(
+        (first.page, first.has_next, first.items.len()),
+        (1, true, 1)
+    );
+    let (row, titles) = &first.items[0];
+    assert_eq!((row.value.as_str(), row.rank), ("Blues", 1));
+    assert_eq!(titles, &["Late"]);
+    let last = top()
+        .load_page(tx, 2, 1)
+        .await?
+        .prefetch(Talk::EVENT, talks.project(Talk::TITLE))
+        .await?
+        .into_page();
+    assert_eq!((last.page, last.has_next, last.items.len()), (2, false, 1));
+    let (row, titles) = &last.items[0];
+    assert_eq!((row.value.as_str(), row.rank), ("Festival", 2));
+    assert_eq!(titles, &["Waltz", "Swing", "Quartet"]);
+
+    // A tied rank spans two pages. Keep the original key order and repeated
+    // equal prices, and attach an empty collection to the childless parent.
+    let peers = events.clone().order_by(Event::PUBLISHED.desc());
+    let tied = || {
+        peers
+            .project(Event::TITLE)
+            .partition_by(Event::PUBLISHED, Ranking::Rank)
+            .top(1)
+    };
+    for number in [1, 2] {
+        let expected = tx.ranked_page(tied(), number, 2).await?;
+        let parents = assert_queries(1, tied().load_page(tx, number, 2)).await?;
+        let attached = assert_queries(1, parents.prefetch(Talk::EVENT, talks.project(Talk::PRICE)))
+            .await?
+            .into_page();
+        assert_eq!(attached.page, number);
+        assert_eq!(attached.has_next, number == 1);
+        let original = attached.map(|(event, prices)| {
+            assert_eq!(event.rank, 1);
+            let amounts = prices
+                .into_iter()
+                .map(|price| price.scaled())
+                .collect::<Vec<_>>();
+            match event.value.as_str() {
+                "Blues" => assert_eq!(amounts, [999]),
+                "Festival" => assert_eq!(amounts, [1999, 1999, 2]),
+                "Later" => assert!(amounts.is_empty()),
+                _ => panic!("unexpected event"),
+            }
+            event
+        });
+        assert_eq!(original, expected);
+    }
+
+    let empty = top().load_page(tx, 3, 1).await?;
+    let page = assert_queries(0, empty.prefetch(Talk::EVENT, talks.project(Talk::TITLE)))
+        .await?
+        .into_page();
+    assert!(page.items.is_empty() && !page.has_next);
+    // Empty pages still validate child access before the no-SQL shortcut.
+    let empty = top().load_page(tx, 3, 1).await?;
+    let pending = Pending::query();
+    assert!(matches!(
+        assert_queries(
+            0,
+            empty.prefetch(Pending::EVENT, pending.project(Pending::ID))
+        )
+        .await,
+        Err(Error::Forbidden)
+    ));
+    let restricted = events.refine(Filter::related(Pending::EVENT, Filter::all()));
+    let forbidden = restricted
+        .project(Event::TITLE)
+        .partition_by(Event::PUBLISHED, Ranking::Rank);
+    assert!(matches!(
+        assert_queries(0, forbidden.load_page(tx, 1, 1)).await,
+        Err(Error::Forbidden)
     ));
     Ok(())
 }

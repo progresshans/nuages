@@ -1,7 +1,8 @@
 //! Rank within a filtered partition before applying a top-N limit or page.
 use super::{
-    Conn, Dialect, Expr, Field, Filter, Joined, Kind, Model, ObjectId, Page, Projection, Query,
-    Row, Selection, SortDirection, Sql, db, decode_join, decode_page, ident, paging, relations,
+    Column, Conn, Dialect, Expr, Field, Filter, Joined, Kind, Model, ObjectId, Page, Projection,
+    Query, RelatedPage, Row, Selection, SortDirection, Sql, Store, db, decode_join, decode_page,
+    ident, paging, relations,
 };
 use crate::{Error, Result, data::Transaction};
 
@@ -26,6 +27,8 @@ pub struct Window<'q, M, S, K> {
 impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
     /// Partitions appear in key order. Ordering an individual partition
     /// column explicitly selects its direction and NULL placement.
+    /// Pass the plan to [Transaction::ranked_page] or call
+    /// `.load_page(tx, number, size)` to attach collections to ranked rows.
     pub fn partition_by<K: Selection<M>>(self, keys: K, ranking: Ranking) -> Window<'q, M, S, K> {
         Window {
             projection: self,
@@ -51,6 +54,31 @@ pub struct Ranked<K, V> {
     pub rank: i64,
 }
 
+impl<'q, M: Model, S: Selection<M>, K: Selection<M>> Window<'q, M, S, K> {
+    /// Load a ranked page for [RelatedPage::prefetch] or
+    /// [RelatedPage::prefetch_through] on this transaction. Ranking and
+    /// any top limit apply before pagination. Only the returned parents
+    /// participate in the batch, even when a tie continues on the next page.
+    /// The model's primary key must be selectable.
+    pub async fn load_page<'t>(
+        self,
+        tx: &'t mut Transaction,
+        number: u32,
+        size: u32,
+    ) -> Result<RelatedPage<'t, 'q, M, Ranked<K::Output, S::Output>>> {
+        let source = self.projection.query;
+        // The sort tie-breaker is already in the result. Validate it as a
+        // selected column before retaining it for a relationship lookup.
+        relations::selected(Column::<M, M::Id>::__new(M::field("id")?))?;
+        let rows = tx
+            .read_ranked(self, number, size, |raw, row| {
+                Ok((M::Id::read(raw, "$rid")?, row))
+            })
+            .await?;
+        Ok(RelatedPage::new(tx, source, rows))
+    }
+}
+
 impl Transaction {
     pub async fn ranked_page<M: Model, S: Selection<M>, K: Selection<M>>(
         &mut self,
@@ -58,6 +86,17 @@ impl Transaction {
         number: u32,
         size: u32,
     ) -> Result<Page<Ranked<K::Output, S::Output>>> {
+        self.read_ranked(window, number, size, |_, row| Ok(row))
+            .await
+    }
+
+    async fn read_ranked<M: Model, S: Selection<M>, K: Selection<M>, T>(
+        &mut self,
+        window: Window<'_, M, S, K>,
+        number: u32,
+        size: u32,
+        finish: impl Fn(&Row, Ranked<K::Output, S::Output>) -> Result<T> + Send,
+    ) -> Result<Page<T>> {
         let (limit, offset) = paging(number, size)?;
         let query = self.prepare(window.projection.query)?;
         let mut keys = Vec::new();
@@ -102,11 +141,14 @@ impl Transaction {
             .push(" OFFSET ")
             .push_bind(offset);
         decode_page(sql.fetch_all(conn).await?, number, size, |row| {
-            Ok(Ranked {
-                partition: p.read(row)?,
-                value: items.read(row)?,
-                rank: row.0.try_get("$position")?,
-            })
+            finish(
+                row,
+                Ranked {
+                    partition: p.read(row)?,
+                    value: items.read(row)?,
+                    rank: row.0.try_get("$position")?,
+                },
+            )
         })
     }
 }
