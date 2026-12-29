@@ -1,0 +1,133 @@
+//! A policy on the joined row must not filter, duplicate, or reorder parents.
+//! Both models deliberately use the same physical column names.
+use nuages::{data::measure_queries, prelude::*};
+use serde_json::{Value, json};
+
+#[derive(Model)]
+#[model(name = "leaf.Label", table = "leaf_label")]
+#[schema(fields(id, title, note))]
+struct Label {
+    id: UuidKey<Self>,
+    title: String,
+    note: Option<String>,
+    active: bool,
+}
+
+impl Policy for Label {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Self::ACTIVE.eq(true)
+    }
+}
+
+#[derive(Model)]
+#[model(name = "leaf.Entry", table = "leaf_entry")]
+#[schema(fields(id, title, label(read_only)))]
+struct Entry {
+    id: Key<Self>,
+    title: String,
+    #[column(on_delete=Restrict)]
+    label: Option<UuidRef<Label>>,
+}
+
+impl Policy for Entry {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Self::TITLE.ne("internal".to_owned())
+    }
+}
+
+schema!(Caption for Label, fields(title, note), read_only);
+
+#[tokio::test]
+async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let seed = App::new("Labels")
+        .model::<Entry>()
+        .model::<Label>()
+        .project(root.path())?;
+    seed.migrations().make()?;
+    seed.migration_command("apply").await?;
+    let app = seed.start().await?;
+    let mut writer = app.transaction().await?;
+    let mut keys = Vec::new();
+    for (title, active) in [("reuse", true), ("denied", false), ("staff", true)] {
+        let row = writer
+            .insert(vec![
+                Label::TITLE.set(title.to_owned()),
+                Label::NOTE.set(None),
+                Label::ACTIVE.set(active),
+            ])
+            .await?;
+        keys.push(UuidRef::new(row.id));
+    }
+    let mut ids = Vec::new();
+    for (title, label) in [
+        ("a", Some(keys[0])),
+        ("b", Some(keys[1])),
+        ("internal", Some(keys[0])),
+        ("c", None),
+        ("d", Some(keys[2])),
+        ("e", Some(keys[0])),
+    ] {
+        let row = writer
+            .insert(vec![
+                Entry::TITLE.set(title.to_owned()),
+                Entry::LABEL.set(label),
+            ])
+            .await?;
+        ids.push(row.id);
+    }
+    writer.commit().await?;
+    app.close().await;
+
+    let label = Resource::<Label>::new()
+        .read_as::<Caption>()
+        .narrow(|_| Label::TITLE.ne("staff".to_owned()))
+        .with_schema(Schema::new().field(Label::TITLE, FieldOptions::new().alias("text")));
+    let entries = Resource::<Entry>::new()
+        .name("leaf.entries")
+        .read_only()
+        .api("/entries/")
+        .page_size(2)
+        .nested(Entry::LABEL, label)
+        .order_by(Entry::TITLE.asc());
+    let app = App::new("Labels")
+        .mount(entries)
+        .project(root.path())?
+        .start()
+        .await?;
+    let mut tx = app.snapshot().await?;
+    let mut entries = tx.resource::<Entry>("leaf.entries")?;
+    let visible = json!({"text":"reuse", "note":null});
+    for (number, expected) in [
+        (1, vec![("a", &visible), ("b", &Value::Null)]),
+        (2, vec![("c", &Value::Null), ("d", &Value::Null)]),
+        (3, vec![("e", &visible)]),
+    ] {
+        let (page, stats) = measure_queries(entries.page(number)).await;
+        let page = page?;
+        assert_eq!(page.page, number);
+        assert_eq!(page.has_next, number < 3);
+        assert_eq!(page.items.len(), expected.len());
+        assert_eq!(
+            (stats.fetches, stats.rows_returned),
+            (1, if page.has_next { 3 } else { 1 })
+        );
+        for (row, (title, label)) in page.items.iter().zip(expected) {
+            assert_eq!(row["title"], title);
+            assert_eq!(row.get("label"), Some(label));
+        }
+    }
+    let batch = entries.get_many(&ids).await?;
+    assert!(batch[2].is_none());
+    for (id, expected) in ids.into_iter().zip(batch) {
+        let (row, stats) = measure_queries(entries.get(id)).await;
+        assert_eq!(stats.fetches, 1);
+        match expected {
+            Some(item) => assert_eq!(row?, item),
+            None => assert!(matches!(row, Err(Error::NotFound))),
+        }
+    }
+    tx.commit().await?;
+    app.close().await;
+    Ok(())
+}

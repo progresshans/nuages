@@ -290,6 +290,7 @@ async fn an_extra_row_does_not_issue_an_extra_topic_query() -> Result<()> {
         let (result, stats) = measure_queries(questions.page(1)).await;
         assert_eq!(result?.items.len(), n);
         series.push(stats.fetches);
+        assert_eq!((stats.fetches, stats.rows_returned), (1, n as u64));
         counts(&format!("resource-{n}"), stats);
         db.commit().await?;
         if let Some(before) = baseline {
