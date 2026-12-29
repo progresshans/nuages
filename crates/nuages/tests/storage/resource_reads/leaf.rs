@@ -35,6 +35,16 @@ impl Policy for Entry {
     }
 }
 
+// The label itself is global. A second mount restricts it through a
+// reverse reference whose scope must be supplied at SQL compilation.
+#[derive(Model)]
+#[model(name = "leaf.LabelGrant", table = "leaf_label_grant", scope = label)]
+struct LabelGrant {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    label: UuidRef<Label>,
+}
+
 projection!(Headline for Entry { title });
 
 async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Result<()> {
@@ -100,6 +110,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
     let seed = App::new("Labels")
         .model::<Entry>()
         .model::<Label>()
+        .model::<LabelGrant>()
         .project(root.path())?;
     seed.migrations().make()?;
     seed.migration_command("apply").await?;
@@ -136,19 +147,35 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
     writer.commit().await?;
     app.close().await;
 
-    let label = Resource::<Label>::new()
-        .read_as::<Caption>()
-        .narrow(|_| Label::TITLE.ne("staff".to_owned()))
-        .with_schema(Schema::new().field(Label::TITLE, FieldOptions::new().alias("text")));
+    let label = || {
+        Resource::<Label>::new()
+            .read_as::<Caption>()
+            .with_schema(Schema::new().field(Label::TITLE, FieldOptions::new().alias("text")))
+    };
     let entries = Resource::<Entry>::new()
         .name("leaf.entries")
         .read_only()
         .api("/entries/")
         .page_size(2)
-        .nested(Entry::LABEL, label)
+        .nested(
+            Entry::LABEL,
+            label().narrow(|_| Label::TITLE.ne("staff".to_owned())),
+        )
+        .order_by(Entry::TITLE.asc());
+    let guarded = Resource::<Entry>::new()
+        .name("leaf.guarded")
+        .read_only()
+        .api("/guarded/")
+        .page_size(2)
+        .nested(
+            Entry::LABEL,
+            label().narrow(|_| Filter::related(LabelGrant::LABEL, Filter::all())),
+        )
         .order_by(Entry::TITLE.asc());
     let app = App::new("Labels")
+        .model::<LabelGrant>()
         .mount(entries)
+        .mount(guarded)
         .project(root.path())?
         .start()
         .await?;
@@ -184,7 +211,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
     assert_eq!(exact[1].get("label"), Some(&visible));
     let batch = entries.get_many(&ids).await?;
     assert!(batch[2].is_none());
-    for (id, expected) in ids.into_iter().zip(batch) {
+    for (id, expected) in ids.iter().copied().zip(batch) {
         let (row, stats) = measure_queries(entries.get(id)).await;
         assert_eq!(stats.fetches, 1);
         match expected {
@@ -192,7 +219,57 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
             None => assert!(matches!(row, Err(Error::NotFound))),
         }
     }
+    drop(entries);
+    deferred_grant(&mut tx, &ids).await?;
     tx.commit().await?;
     app.close().await;
+    Ok(())
+}
+
+async fn deferred_grant(tx: &mut Transaction, ids: &[Key<Entry>]) -> Result<()> {
+    let mut guarded = tx.resource::<Entry>("leaf.guarded")?;
+    let missing = Key::<Entry>::new(999)?;
+    let empty = guarded
+        .refine(Entry::TITLE.eq("internal".into()))
+        .page(1)
+        .await?;
+    assert!(empty.items.is_empty() && !empty.has_next);
+    for id in [missing, ids[2]] {
+        assert!(matches!(guarded.get(id).await, Err(Error::NotFound)));
+    }
+
+    // The third visible parent has no label. A non-null label on the
+    // lookahead row is not part of the requested projection.
+    let (page, stats) = measure_queries(guarded.page((3, 1))).await;
+    let page = page?;
+    assert!(page.has_next);
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 2));
+    let expected = json!({"id": ids[3], "title": "c", "label": null});
+    assert_eq!(page.items, [expected.clone()]);
+    assert_eq!(guarded.get(ids[3]).await?, expected);
+    assert_eq!(
+        guarded
+            .refine(Filter::all())
+            .offset(2)
+            .limit(1)
+            .all()
+            .await?,
+        [expected.clone()]
+    );
+    assert_eq!(
+        guarded.get_many(&[ids[3], ids[2], missing]).await?,
+        [Some(expected), None, None]
+    );
+
+    // This label was visible on the first mount. A real key must still
+    // fail closed here, just as the independent batch path does.
+    let (row, stats) = measure_queries(guarded.get(ids[0])).await;
+    assert!(matches!(row, Err(Error::Forbidden)));
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
+    assert!(matches!(guarded.page(1).await, Err(Error::Forbidden)));
+    assert!(matches!(
+        guarded.get_many(&[ids[0]]).await,
+        Err(Error::Forbidden)
+    ));
     Ok(())
 }

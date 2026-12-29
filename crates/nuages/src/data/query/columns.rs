@@ -204,8 +204,9 @@ impl JoinedLeaf<'_> {
         (self.condition)(sql, dialect)
     }
 
-    // Decline the optimization before I/O when two independently valid
-    // predicates exceed the parameter budget of a combined statement.
+    // A related scope may need organization binding only when its SQL
+    // is rendered. Let the ordinary reader validate the parent and request
+    // the child only for actual, non-null keys. Never retry after dispatch.
     pub(crate) async fn read<M: Model>(
         &self,
         conn: &mut Conn,
@@ -220,8 +221,11 @@ impl JoinedLeaf<'_> {
         } else {
             None
         };
-        let sql =
-            query.select_including(dialect, M::FIELDS.iter(), joins, id, limit, Some(self))?;
+        let Ok(sql) =
+            query.select_including(dialect, M::FIELDS.iter(), joins, id, limit, Some(self))
+        else {
+            return Ok(None);
+        };
         if sql.bind_count() > bind_limit(dialect) {
             return Ok(None);
         }
