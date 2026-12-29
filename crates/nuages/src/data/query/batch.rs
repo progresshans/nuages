@@ -17,19 +17,18 @@ impl<M: Model> Query<M> {
         &self,
         conn: &mut Conn,
         ids: &[M::Id],
-        fields: &[&'static Field],
+        fields: impl Iterator<Item = &'static Field> + Clone + Send,
         decode: impl Fn(&Row) -> Result<V> + Sync,
     ) -> Result<Vec<Option<V>>> {
         let dialect = conn.dialect();
         let width = self.key_capacity(dialect, 0)?;
         let key = M::field("id")?;
         let column = Column::<M, M::Id>::__new(key);
-        let extra = (!fields.contains(&key)).then_some(key);
+        let extra = (!fields.clone().any(|field| field == key)).then_some(key);
         let (keys, mut results) = crate::data::keyed_rows(ids);
         for batch in keys.chunks(width) {
             let query = self.refine(column.is_in(batch.iter().copied()));
-            let sql =
-                query.row_selection(dialect, fields.iter().copied().chain(extra), &[], None)?;
+            let sql = query.row_selection(dialect, fields.clone().chain(extra), &[], None)?;
             sql.collect_rows(conn, |raw| {
                 let row = Row(raw);
                 let id = M::Id::read(&row, key.column)?;
@@ -104,7 +103,7 @@ impl<M: Model, S: Selection<M>> Projection<'_, M, S> {
             .map(|f| f.column.to_owned())
             .collect::<Vec<_>>();
         self.query
-            .get_many_on(conn, ids, &columns, |row| {
+            .get_many_on(conn, ids, columns.iter().copied(), |row| {
                 Ok(build(S::decode(row, &mut names.iter())?))
             })
             .await

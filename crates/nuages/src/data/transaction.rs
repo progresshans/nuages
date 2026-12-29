@@ -287,7 +287,7 @@ impl Transaction {
         ids: &[M::Id],
     ) -> Result<Vec<Option<M>>> {
         self.prepare(query)?
-            .get_many_on(&mut self.inner, ids, M::FIELDS, M::decode)
+            .get_many_on(&mut self.inner, ids, M::FIELDS.iter(), M::decode)
             .await
     }
 
