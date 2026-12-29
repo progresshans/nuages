@@ -1,7 +1,41 @@
 //! Presentation only. The storage planner supplies candidates and diagnostics.
-use crate::data::{MigrationChange, MigrationDecision, MigrationDraft};
+use crate::{
+    Error,
+    data::{AppMigration, MigrationChange, MigrationDecision, MigrationDraft, Migrations},
+};
 
-pub(super) fn render(draft: &MigrationDraft, app: bool) -> String {
+fn flags(app: Option<&AppMigration>) -> String {
+    let Some(app) = app else { return String::new() };
+    let (id, depends) = app.requested_scope();
+    let mut flags = format!(" --app {} --name {}", id.app, id.name);
+    for dependency in depends {
+        flags.push_str(&format!(" --depends {dependency}"));
+    }
+    flags
+}
+
+// A schema error may concern history, an unknown app or an invalid edge.
+// Offer a follow-up only if the same offline review can actually help.
+// Re-read the history only on this error path. A valid write still runs once.
+pub(super) fn suggest(files: &Migrations, app: Option<&AppMigration>, error: Error) -> Error {
+    let Error::Schema(reason) = error else {
+        return error;
+    };
+    let review = match app {
+        Some(spec) => files.review_app_draft(spec),
+        None => files.review_draft(),
+    };
+    if review.is_ok_and(|draft| draft.blocker.is_some()) {
+        Error::Schema(format!(
+            "{reason}. Inspect pending decisions with nuages migrations make --dry-run --review{}",
+            flags(app)
+        ))
+    } else {
+        Error::Schema(reason)
+    }
+}
+
+pub(super) fn render(draft: &MigrationDraft, app: Option<&AppMigration>) -> String {
     let mut lines = Vec::new();
     if let Some(blocker) = &draft.blocker {
         lines.push(format!("Automatic migration blocked: {blocker}"));
@@ -114,12 +148,13 @@ pub(super) fn render(draft: &MigrationDraft, app: bool) -> String {
     if lines.is_empty() {
         return "No storage changes.".into();
     }
-    let scope = if app {
-        " with the same --app, --name and dependencies"
-    } else {
-        ""
-    };
-    lines.push(format!("Next: nuages migrations make --dry-run{scope}. Add the selected options and split unrelated changes as needed."));
+    lines.push(format!(
+        "Next: nuages migrations make --dry-run{}",
+        flags(app)
+    ));
+    if draft.blocker.is_some() {
+        lines.push("Add the selected options and split unrelated changes as needed.".into());
+    }
     lines.join("\n")
 }
 
