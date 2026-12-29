@@ -179,7 +179,7 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 ## 계정과 운영
 
-새 계정의 기본 저장 방식은 Argon2id 7 MiB·5회다. 19 MiB·2회와 PBKDF2-HMAC-SHA256도 선택할 수 있다. P66 앱은 [기존 계정을 읽는 버전부터 전환](docs/UPGRADING.md#p66-앱을-현행-개발판으로-옮기기)한다. [인증 설정](docs/SECURITY.md#비밀번호-저장-정책-전환) · [로그인 비용](docs/LOAD.md#로그인-수용량-변경-전후) · [작업과 종료](docs/RUNTIME.md) · [복구](docs/RECOVERY.md)
+새 계정의 기본 저장 방식은 Argon2id 7 MiB·5회다. 19 MiB·2회와 PBKDF2-HMAC-SHA256도 선택할 수 있다. P66 앱은 [기존 계정을 읽는 버전부터 전환](docs/UPGRADING.md#p66-앱을-현행-개발판으로-옮기기)한다. [인증 설정](docs/SECURITY.md#비밀번호-저장-정책-전환) · [로그인과 일반 API 측정](docs/LOAD.md#동시-로그인과-일반-api) · [작업과 종료](docs/RUNTIME.md) · [복구](docs/RECOVERY.md)
 
 일반 비밀번호 로그인 실패 횟수는 선택 사항이다. Board는 `.login_failure_limit(10, 300)`을 명시하고, 기본 계정 설정은 일반 실패를 세지 않는다. 외부에 공개하기 전 [실패 정책](docs/SECURITY.md#로그인-실패와-서버-과부하)을 정한다. [이전 기본값을 유지하는 방법](docs/UPGRADING.md#로그인-실패-제한과-용량-설정-옮기기)도 확인한다.
 

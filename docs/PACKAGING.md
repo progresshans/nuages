@@ -26,6 +26,17 @@ python3 dev/registry-check "$bundle"
 
 이때만 런타임 복사본에서 매크로와 고정 Git 의존성이 임시 레지스트리를 가리키게 한다. OpenID Connect는 검토한 Git 커밋을 그대로 묶는다. 같은 이름과 버전을 가진 crates.io 의존성으로 대체하지 않는다. 검사 도구는 발행이나 사용자 Cargo 설정 변경을 수행하지 않는다. 실제 발행 전에는 레지스트리 의존성 결정, 소유 권한 확인, 원래 매니페스트의 설치와 고지 검토가 추가로 필요하다.
 
+## 서버 요청 관리 변경 소스
+
+[소스 5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f)에서 `python3 -B dev/package <새-폴더>`와 `shasum -a 256 -c SHA256SUMS`로 로컬 네 파일을 대조했다. 런타임 소스, CLI·매크로의 패키지 내용과 의존성 목록을 확인했다. 설치 시험은 [실행 소스별 기록](RELEASE.md#서버-요청-관리와-로그인-정책)을 본다.
+
+| 파일 | 로컬 SHA-256 |
+| --- | --- |
+| `nuages-0.1.0-dev-5f115c68716d-source.tar.gz` | `88c7dc8910bbcadd68215ad485d9a6ce642bfae7ce374f3f7a0ed335c2bc9693` |
+| `nuages-cli-0.1.0-dev.crate` | `6aee8e3b98a88a46d7a99d58bf1f02bd604a598ad70b40d2c8d23164ca6ca164` |
+| `nuages-derive-0.1.0-dev.crate` | `2ad1bc1b1879f3a6c7121a66d66d1e90fca9e68155490b0144e48f9381b87387` |
+| `source.json` | `28805ad74416b3c371dbe50a469b618036e68731919585af1aeecf50b1a1cb61` |
+
 ## 로그인과 앱 구성 변경 소스
 
 [검증 소스 190f2a0c](https://github.com/progresshans/nuages/tree/190f2a0cde8a36f24b589f64cdd02a634bc7b153)에서 `python3 -B dev/package <새-폴더>`로 생성하고 `shasum -a 256 -c SHA256SUMS`로 대조했다. [격리 레지스트리 검사](https://github.com/progresshans/nuages/actions/runs/52339659755/job/161879446288)의 CLI와 매크로 지문이 일치했다. 이 검사는 대체한 OIDC 출처와 임시 레지스트리를 쓴다. 공개 발행은 보류한다.

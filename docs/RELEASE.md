@@ -2,6 +2,21 @@
 
 **개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p66-앱을-현행-개발판으로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
 
+## 서버 요청 관리와 로그인 정책
+
+**[최종 실행 소스 5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f)**. [계정별 실패 제한](SECURITY.md#로그인-실패와-서버-과부하)을 선택하고 [서비스 전체 대기](RUNTIME.md#서버-전체의-요청-수용량)를 조정할 수 있다. 이전 개발판에서 설정을 생략했다면 [이전 안내](UPGRADING.md#서버-요청-관리로-이전하기)를 먼저 확인한다. 소스와 실행한 검사를 다음과 같이 구분한다.
+
+| 소스와 검사 | 확인한 범위 |
+| --- | --- |
+| [5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f) · [최종 작업 공간](https://github.com/progresshans/nuages/actions/runs/52421588580/job/162164933387) | Linux에서 Rust 1.95.0으로 전체 기능을 활성화한 검사 633건과 문서 예제 30건 통과. 기본 검사에서 제외된 39건은 이 수에 포함하지 않았다. 요청 취소·종료, 계정 정책, 계산 시작 기한, 같은 작업의 HTML·JSON 제출과 독립 POST의 진행을 확인했다. |
+| [5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f) · [격리 DB와 독립 드라이버](https://github.com/progresshans/nuages/actions/runs/52421588580) | PostgreSQL 17·MySQL 8.4 각각 41개 실행 경로와 SQLite 중단 지점 재개를 확인했다. 별도 API 앱의 서버 드라이버 단독 설치와 외부 연동 모의 검사 5건도 통과했다. |
+| [5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f) · 세 DB의 소규모 부하 | SQLite·PostgreSQL·MySQL에서 동시 2명과 12명 각각 24건 모두 성공했다. 동시 12명의 로그인 성공 p95는 SQLite 1,261.3 ms · PostgreSQL 17 1,278.9 ms · MySQL 8.4 1,262.8 ms였다. 최적화하지 않은 `verify`의 동작 확인용이다. |
+| [5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f) · [로컬 HTTP와 라우터](LOAD.md#동시-로그인과-일반-api) | 최적화한 Agenda에서 격리 SQLite로 1,000·2,000·3,000명과 5,000명 초과 부하를 측정했다. 익명 조회와 직원의 행사 등록·재조회, 세션 상태와 부하 후 로그인도 확인했다. [개발판 묶음](PACKAGING.md#서버-요청-관리-변경-소스)의 파일도 대조했다. |
+
+**[첫 통합 검사](https://github.com/progresshans/nuages/actions/runs/52412325992)**는 다른 쓰기를 위한 예약을 추가하기 전의 [11974d55](https://github.com/progresshans/nuages/tree/11974d558df39b569afff3809f9ba7712904d4f0)에서 실행했다. [작업 공간](https://github.com/progresshans/nuages/actions/runs/52412325992/job/162127188685) 외에 [macOS 독립 앱](https://github.com/progresshans/nuages/actions/runs/52412325992/job/162127188751)에서 minimal·Lantern·모듈이 있는 API·Board를 설치했고 [Orchard](https://github.com/progresshans/nuages/actions/runs/52412325992/job/162127188837)에서 세 DB의 HTTP 동작 28개와 이력 8건, 기존 세션 2건, 복귀와 복원을 확인했다. [클라이언트 검사](https://github.com/progresshans/nuages/actions/runs/52412325992/job/162127188903)는 Node 53건, 타입 확인과 Vite 빌드를 포함한다. [설치 패키지](https://github.com/progresshans/nuages/actions/runs/52412325992/job/162127188479)는 임시 레지스트리에서 검증했다.
+
+그 뒤 로그인 중 다른 쓰기가 대기하는 문제를 [공통 동작](https://github.com/progresshans/nuages/pull/516)과 [Agenda 적용](https://github.com/progresshans/nuages/pull/517)으로 수정했다. 이 두 변경을 합친 소스로 작업 공간과 실제 서버 DB를 다시 확인했다. 앞선 네 개의 독립 작업을 최종 소스에서 반복하지 않았다. 실제 운영망의 대규모 부하와 다중 서버, 공개 패키지 발행과 배포는 이번 검증 범위에서 제외했다.
+
 ## 로그인과 앱 구성 통합 검증
 
 **[소스 190f2a0c](https://github.com/progresshans/nuages/tree/190f2a0cde8a36f24b589f64cdd02a634bc7b153)**에서 계정 처리와 소비 앱을 함께 검증했다. [통합 실행](https://github.com/progresshans/nuages/actions/runs/52339659755)은 2026-12-28 UTC에 15분 39초 동안 5개 작업이 모두 통과했다. 변경 전은 [c4bf372e](https://github.com/progresshans/nuages/tree/c4bf372ee30cc1a2181d1beb3dd3bf6d10222f89)다. 아래 수치와 CSV를 추가한 문서는 이 실행의 입력에 포함되지 않는다.
