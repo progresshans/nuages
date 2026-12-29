@@ -96,6 +96,85 @@ impl<M: Model> Unique<M> {
         Ok(query)
     }
 
+    // Called for one validated insert group after restoring its savepoint.
+    // MySQL cannot name an upsert key. Pin existing rows by the declared
+    // key and the active organization before writing by primary key.
+    pub(in crate::data) async fn mysql_matches(
+        &self,
+        conn: &mut Conn,
+        scope: Option<Scope>,
+        rows: &[Vec<Assignment<M>>],
+    ) -> Result<Option<Vec<Option<M::Id>>>> {
+        let &[field] = self.fields.as_slice() else {
+            return Ok(None);
+        };
+        // Other unique keys or self references can make input order
+        // observable across inserts and updates. Custom field validation
+        // keeps the ordinary per-row path, including write readback.
+        let unique_columns = M::FIELDS
+            .iter()
+            .filter(|f| f.unique && !f.kind.is_key())
+            .count();
+        if rows.len() < 2
+            || !matches!(field.kind, Kind::Integer | Kind::Text)
+            || M::COLUMN_READERS.len() != M::FIELDS.len()
+            || unique_columns + M::UNIQUE.len() != 1
+            || !M::conditional_unique().is_empty()
+            || M::FIELDS
+                .iter()
+                .any(|f| f.target == Some(M::TABLE) || M::text_rule(f.name).is_some())
+        {
+            return Ok(None);
+        }
+        let mut positions = std::collections::HashMap::with_capacity(rows.len());
+        let mut keys = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let key = row
+                .iter()
+                .find(|a| self.is_key(a.field()))
+                .ok_or(Error::Invalid(field.name))?
+                .1
+                .literal()?;
+            positions.insert(key, i);
+            keys.push(key.clone());
+        }
+        let primary = M::field("id")?;
+        let dialect = conn.dialect();
+        let query = Query::<M>::new(Filter::new(Expr::In(field, keys))).in_scope(scope)?;
+        let mut sql = query.row_selection(dialect, M::FIELDS.iter(), &[], None)?;
+        sql.push(" ORDER BY q0.id").push(dialect.for_update());
+        let matches = sql
+            .collect_rows(conn, |raw| {
+                let row = Row(raw);
+                // Retain the existing-row decode checks even for Ignore. Read
+                // the actual stored key, independent of any display formatting.
+                let id = M::Id::read(&row, primary.column)?;
+                if id != M::decode(&row)?.id() {
+                    return Err(Error::Storage);
+                }
+                let value = match field.kind {
+                    Kind::Text => String::read(&row, field.column)?.scalar(),
+                    Kind::Integer => i64::read(&row, field.column)?.scalar(),
+                    _ => return Err(Error::Invalid(field.name)),
+                };
+                Ok((id, value))
+            })
+            .await?;
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        let mut matched = vec![None; rows.len()];
+        for (id, value) in matches {
+            // A collation can equate different input bytes. Never guess a
+            // position. The existing single-key lookup handles such cases.
+            let Some(index) = positions.remove(&value) else {
+                return Ok(None);
+            };
+            matched[index] = Some(id);
+        }
+        Ok(Some(matched))
+    }
+
     // PostgreSQL and SQLite can name the exact conflict target. Keep
     // server-generated keys, organization and omitted defaults untouched.
     pub(super) fn write(&self, sql: &mut Sql, columns: &[&'static Field]) -> Result<()> {

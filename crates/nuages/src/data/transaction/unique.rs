@@ -132,7 +132,7 @@ impl Transaction {
     // INSERT IGNORE can suppress errors unrelated to uniqueness. ON DUPLICATE
     // KEY UPDATE cannot select a key and may update another tenant's row.
     // Try a bounded, ordinary multi-row insert first. If it collides, restore
-    // the group and use the same scoped identity checks as single-row writes.
+    // the group, then resolve only the declared key in the active scope.
     async fn mysql_batch<M: Model>(
         &mut self,
         rows: Vec<Vec<Assignment<M>>>,
@@ -149,6 +149,10 @@ impl Transaction {
             {
                 Ok(n) => count += n,
                 Err(Error::Duplicate) => {
+                    if let Some(written) = self.mysql_reconcile(target, &group).await? {
+                        count += written;
+                        continue;
+                    }
                     for row in group {
                         let (_, created) = self.write_unique(target, row).await?;
                         count += usize::from(created || target.update);
@@ -158,5 +162,55 @@ impl Transaction {
             }
         }
         Ok(count)
+    }
+
+    // Return None only before changing any rows, or after a successful
+    // rollback of all inserts in this attempt. Never retry an update, a
+    // deadlock or an unknown outcome here.
+    async fn mysql_reconcile<M: Model>(
+        &mut self,
+        target: &Unique<M>,
+        group: &[Vec<Assignment<M>>],
+    ) -> Result<Option<usize>> {
+        let Some(matches) = target
+            .mysql_matches(&mut self.inner, self.scope, group)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut fresh = Vec::new();
+        let mut changes = Vec::new();
+        for (row, matched) in group.iter().zip(matches) {
+            match matched {
+                None => fresh.push(row.clone()),
+                Some(id) if target.update => {
+                    let values = row
+                        .iter()
+                        .filter(|a| !target.is_key(a.field()))
+                        .cloned()
+                        .collect();
+                    changes.push((id, None, values));
+                }
+                Some(_) => {}
+            }
+        }
+        let mut written = 0;
+        if !fresh.is_empty() {
+            // A concurrent insert or a pair equal only under the DB
+            // collation can still collide. Roll back every new row first.
+            match self.savepoint(async |tx| tx.insert_many(fresh).await).await {
+                Ok(n) => written = n,
+                Err(Error::Duplicate) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        if !changes.is_empty() {
+            // All primary keys came from the locking read. The transaction
+            // reapplies its scope and checks the exact matched row count.
+            written += self
+                .update_many(&Query::<M>::new(Filter::all()), changes)
+                .await?;
+        }
+        Ok(Some(written))
     }
 }
