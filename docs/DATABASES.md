@@ -283,10 +283,12 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | 명령 | 현재 동작 |
 | --- | --- |
 | `nuages migrations check` | 현재 앱의 저장 선언과 로컬 이력 파일의 일치를 확인한다. DB에 접속하지 않고 파일을 만들거나 고치지 않는다. |
+| `nuages migrations make --dry-run --review [--json]` | [자동 변경과 결정할 사항](#자동-변경과-결정할-사항)을 함께 검토한다. 파일과 DB를 변경하지 않는다. |
 | `nuages migrations make --dry-run` | 새 파일에 기록할 변경을 JSON으로 보여 준다. DB에 접속하거나 이력 파일을 쓰지 않는다. |
 | `nuages migrations make` | DB에 접속하지 않고 마지막 파일과 현재 저장 정의를 비교한다. 변경이 있으면 `migrations/000001.json`부터 순서대로 새 파일을 만든다. |
 | `nuages migrations make --rename <앱.모델> <이전> <이후>` | 기존 제약을 유지할 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
 | `nuages migrations make --rename-model <이전.모델> <새.모델>` | [모델 또는 테이블 이름 변경](#모델과-테이블-이름-변경) 한 건을 명시한다. 등록 이름이 같으면 두 번 쓴다. |
+| `nuages migrations make --widen <앱.모델> <필드>` | 일반 문자열 열의 길이 상한을 늘리거나 없애는 변경을 명시한다. |
 | `nuages migrations make --foreign-key <앱.모델> <실제 열>` | 기존 열의 외래키를 추가·교체·해제한다. 한 번에 한 관계를 지정한다. `--dry-run`으로 교체 전후 대상 테이블을 확인한다. |
 | `nuages migrations make --drop-column <앱.모델> <기존 필드>` | [열 제거](#열과-테이블을-명시적으로-제거하기)를 기록한다. 삭제할 필드의 이전 Rust 이름을 쓴다. |
 | `nuages migrations make --drop-table <이전.모델>` | 기존 이력의 모델 이름으로 [테이블 제거](#열과-테이블을-명시적으로-제거하기)를 기록한다. |
@@ -541,6 +543,42 @@ nuages migrations plan
 - 변경이 없으면 `null`을 출력한다. 두 경우 모두 성공이다. 기록하지 않은 변경을 실패로 처리하려면 `migrations check`를 사용한다. 손상된 이력이나 명시적 결정이 필요한 변경은 미리 보기와 생성 양쪽에서 오류로 알린다.
 - Rust에서는 `project.migrations().preview()?`로 `Option<nuages::data::MigrationPreview>`를 받는다. 명시적 변경은 `preview_with(&edits)?`로 확인한 뒤 같은 변경을 `make_with(&edits)?`에 넘긴다. [구조화한 변경](../crates/nuages/src/data/migration/preflight.rs)은 모듈 SQL, 기본값과 기존 행에 채울 값을 출력하지 않는다. 생성하는 이력에는 복원에 필요한 값이 기록된다.
 - 미리 보기는 DB와 이력 디렉터리가 없어도 가능하다. 이력 번호를 예약하지 않으며 실제 생성 시 파일을 다시 읽는다. 생성된 파일을 검토한 다음 DB별 SQL과 적용 상태는 대상 DB에서 `migrations plan`과 `migrations status`로 확인한다.
+
+### 자동 변경과 결정할 사항
+
+`make --dry-run`이 이름 변경이나 필수 열 추가에서 멈추면 `--review`로 먼저 후보를 살핀다. [검토 API](../crates/nuages/src/data/migration/draft.rs)는 이력의 마지막 저장 상태와 현재 선언만 비교한다. 기존 행을 읽거나 변환 함수를 호출하지 않는다.
+
+```sh
+nuages migrations make --dry-run --review
+nuages migrations make --dry-run --review --json
+```
+
+| JSON 항목 | 해석 |
+| --- | --- |
+| `automatic` | 자동 감지한 변경이다. `blocker`가 없으면 일반 미리보기의 변경 목록과 같다. |
+| `decisions` | 이름 변경 후보, 문자열 길이 확대, 과거 행에 채울 값 또는 직접 검토할 변경이다. |
+| `blocker` | 현재 선언으로 자동 생성할 수 없는 첫 이유다. `null`이면 별도 결정이 없다. 변경이 없으면 두 목록도 비어 있다. |
+
+검토를 마치면 결정할 항목이 있어도 명령은 성공한다. 손상된 이력, 잘못된 선언이나 없는 선행 앱은 오류로 중단한다. `blocker`가 있으면 `automatic`에 표시된 변경도 별도 단계로 나눠야 할 수 있다. 배포 전 일치 여부는 계속 `migrations check`로 확인한다.
+
+- **이름 변경**. 사라진 열과 새 열의 저장 규칙과 키 구성이 호환되면 `rename_column` 후보로 표시한다. 참조 열은 `_id`를 붙이기 전의 필드명을 쓴다. `rename_model`은 등록 이름, 물리 테이블과 참조를 함께 비교한다. 여러 쌍이 맞으면 모두 표시한다. 한 쌍만 맞더라도 기존 데이터의 의미를 확인한 뒤 [열](#일반-열-이름-변경) 또는 [모델](#모델과-테이블-이름-변경) 변경을 직접 지정한다. 삭제는 추론하지 않는다.
+- **길이 확대**. 예를 들어 `notes.Note.subject`의 `max_len`을 80에서 160으로 늘렸다면 `nuages migrations make --dry-run --widen notes.Note subject`로 검토한다. `to: null`은 상한 제거다. 인덱스·고유 제약이 걸린 열이나 길이 축소에는 이 지시를 사용할 수 없다. 이전 앱을 모두 교체한 뒤에 긴 값을 쓰기 시작한다.
+- **필수 열**. `fill`은 `kind`에 `text`, `integer`, `boolean`을 표시하고 해당하는 길이 상한이나 정수 하한을 보여 준다. `has_default`는 이후 삽입의 기본값 유무다. [기존 행의 값](#기존-행을-명령에서-채우기)은 업무 규칙에 따라 지정한다. 행마다 다르면 [과거 모델을 사용한 데이터 이전](#과거-모델로-데이터-옮기기)을 검토한다.
+- **직접 검토**. `manual`은 한 번의 변경을 안전하게 제안하기 어려운 경우다. 원래 열과 단위, 참조를 보존하고 변경을 나눠 검토한다.
+
+Rust에서는 `project.migrations().review_draft()?`로 `nuages::data::MigrationDraft`를 받는다. 예를 들어 기존 제목의 길이를 늘리고 새 필수 열에 넣을 과거 상태를 확인한 뒤 다음처럼 검토한다. 예시의 `legacy_state`는 앱이 정한 값이다.
+
+```rust
+let edits = [
+    Upgrade::widen::<Note>("subject"),
+    Upgrade::fill::<Note>("state", legacy_state),
+];
+let preview = project.migrations().preview_with(&edits)?;
+```
+
+[Shop의 수량 이전](../examples/shop/tests/commerce/main.rs)은 `MigrationDecision::Fill`과 `FillKind::Integer`를 확인한 뒤 이전 주문의 규칙에 따라 값을 지정한다. [SQLite 검사](../crates/nuages/src/data/migration/draft/tests.rs)는 이름 변경 전후의 키와 값, 이전 이력 바이트, 이후 삽입에 쓰이는 기본값을 대조한다.
+
+앱별 이력은 `nuages migrations make --dry-run --review --app library --name longer_titles` 또는 `files.review_app_draft(&AppMigration::new("library", "longer_titles"))?`로 선택한 앱만 검토한다. 필요한 `--depends`도 함께 지정한다. 검토할 때는 명시적 변경 옵션, `--data`, `--join`을 섞지 않는다. 결정한 후 `--review`와 `--json`을 빼고 선택한 옵션과 `--dry-run`으로 전체 변경을 다시 검사한다. 실제 이력을 기록한 다음 대상 DB의 잠금·복구 계획은 `migrations plan`으로 따로 확인한다.
 
 ### 모델과 테이블 이름 변경
 

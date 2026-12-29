@@ -82,6 +82,7 @@ Use nuages migrations make --help for --fill and schema changes.
 Use nuages migrations <command> --help for each command's arguments.";
 
 const MAKE: &str = r#"nuages migrations make [--dry-run] [schema changes ...]
+nuages migrations make --dry-run --review [--json] [--app APP --name NAME]
 nuages migrations make [--dry-run] --data <registered_name> <positive_version>
 nuages migrations make [--dry-run] --app APP --name NAME [--depends app.name]... [--join]
 
@@ -94,6 +95,12 @@ Run --dry-run first to preview the next migration as JSON without writing
 files or opening the database. Omit it to record the migration. Record a
 registered data migration separately from schema changes.
 
+Use --dry-run --review for a list of automatic changes and decisions.
+Add --json for structured output. A blocker means the automatic change
+cannot be recorded as-is. Review every possible rename and supply historical
+values explicitly, then run --dry-run with the chosen options.
+
+  --widen <app.Model> <field>
   --rename <app.Model> <from> <to>
   --rename-model <old.Model> <new.Model>
   --nullability <app.Model> <field> required|optional
@@ -101,6 +108,9 @@ registered data migration separately from schema changes.
   --fill <app.Model> <field> <JSON literal>
   --drop-column <app.Model> <old_field>
   --drop-table <old.Model>
+
+Use --widen to increase or remove an unindexed text field's length limit.
+Keep writes compatible with old applications until they have been retired.
 
 Use --nullability after changing the model. The direction must match
 the new declaration. Reconcile the data and stop old writers before

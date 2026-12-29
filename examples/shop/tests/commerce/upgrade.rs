@@ -130,6 +130,9 @@ pub(super) async fn previous(
     // and historical price must survive each later schema change.
     let linked = earlier().model::<OneUnit>().project(root)?;
     let changes = linked.migrations().preview()?.unwrap().changes;
+    let draft = linked.migrations().review_draft()?;
+    assert!(draft.blocker.is_none() && draft.decisions.is_empty());
+    assert_eq!(draft.automatic, changes);
     assert!(
         matches!(changes.as_slice(), [MigrationChange::CreateTable { model, .. }] if model == "shop.Line")
     );
@@ -154,6 +157,9 @@ pub(super) async fn previous(
 
     let indexed = earlier().model::<Indexed>().project(root)?;
     let changes = indexed.migrations().preview()?.unwrap().changes;
+    let draft = indexed.migrations().review_draft()?;
+    assert!(draft.blocker.is_none() && draft.decisions.is_empty());
+    assert_eq!(draft.automatic, changes);
     assert!(matches!(changes.as_slice(),
         [MigrationChange::AlterKey { model, columns, unique: false, add: true }]
         if model == "shop.Line" && columns == &["organization_id", "product_id"]));

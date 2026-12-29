@@ -49,10 +49,10 @@ pub(crate) use migration::catalog;
 pub use migration::{
     AppMergeReview, AppMigration, Backfill, BackfillPlan, BackfillProgress, BackfillResume,
     BackfillStatus, BackfillStep, BranchPoint, BranchStep, ColumnChange, ConditionalUnique,
-    ConstraintPlan, ForeignConstraint, MergeReview, MigrationChange, MigrationGraph, MigrationId,
-    MigrationImpact, MigrationNode, MigrationPoint, MigrationPreview, MigrationRecord,
-    MigrationRecovery, MigrationRisk, MigrationState, MigrationStatus, Migrations,
-    ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
+    ConstraintPlan, FillKind, ForeignConstraint, MergeReview, MigrationChange, MigrationDecision,
+    MigrationDraft, MigrationGraph, MigrationId, MigrationImpact, MigrationNode, MigrationPoint,
+    MigrationPreview, MigrationRecord, MigrationRecovery, MigrationRisk, MigrationState,
+    MigrationStatus, Migrations, ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};

@@ -1,5 +1,6 @@
 //! Author an app in isolation, without committing pending storage changes
 //! from unrelated apps or rewriting an already deployed numbered file.
+use super::super::{Change, History, MigrationDraft};
 use super::{
     AppMigration, BTreeMap, BTreeSet, Dependency, Error, File, MigrationId, MigrationNode,
     Migrations, PathBuf, Previous, Result, Schema, Source, Stored,
@@ -95,7 +96,28 @@ impl Migrations {
         Ok(Some(path))
     }
 
-    fn app_draft(&self, spec: &AppMigration) -> Result<Option<(MigrationNode, Vec<u8>)>> {
+    /// Review pending declarations in this app only, preserving its predecessors
+    /// and ownership boundaries. Supply a new identity without upgrades or data.
+    pub fn review_app_draft(&self, spec: &AppMigration) -> Result<MigrationDraft> {
+        if spec.join || spec.data.is_some() || !spec.upgrades.is_empty() {
+            return Err(Error::Invalid(
+                "review schema decisions before specifying upgrades, data or a join",
+            ));
+        }
+        let (history, source, after) = self.app_inputs(spec)?;
+        // Invalid dependencies must not be mistaken for schema decisions.
+        source.dependencies(spec, BTreeSet::new())?;
+        let operations = match after.changes_from(&history.latest) {
+            Ok(operations) => operations,
+            Err(error) => return MigrationDraft::blocked(&history.latest, &after, error),
+        };
+        let draft = self.finish_app_draft(spec, &history, source, after, operations)?;
+        Ok(MigrationDraft::automatic(
+            draft.map(|(node, _)| node.changes),
+        ))
+    }
+
+    fn app_inputs(&self, spec: &AppMigration) -> Result<(History, Source, Schema)> {
         spec.id.validate()?;
         if (spec.join && spec.data.is_some())
             || ((spec.join || spec.data.is_some()) && !spec.upgrades.is_empty())
@@ -105,7 +127,7 @@ impl Migrations {
             ));
         }
         let mut history = self.graph_history(false)?;
-        let mut source = history.graph.take().map(|g| *g).unwrap_or_else(|| Source {
+        let source = history.graph.take().map(|g| *g).unwrap_or_else(|| Source {
             base: history.entries.len(),
             ..Source::default()
         });
@@ -146,6 +168,13 @@ impl Migrations {
         after.catalog().map_err(|error| Error::Schema(format!(
             "cannot record {}: {error}. Record referenced apps first, including nuages for framework modules", spec.id
         )))?;
+        Ok((history, source, after))
+    }
+
+    fn app_draft(&self, spec: &AppMigration) -> Result<Option<(MigrationNode, Vec<u8>)>> {
+        let (history, source, mut after) = self.app_inputs(spec)?;
+        let before = &history.latest;
+        let app = &spec.id.app;
         let operations = if spec.join || spec.data.is_some() {
             if before != &after {
                 return Err(Error::Schema(format!(
@@ -161,6 +190,18 @@ impl Migrations {
         } else {
             super::super::upgrade::requested(before, &mut after, &spec.upgrades)?
         };
+        self.finish_app_draft(spec, &history, source, after, operations)
+    }
+
+    fn finish_app_draft(
+        &self,
+        spec: &AppMigration,
+        history: &History,
+        mut source: Source,
+        after: Schema,
+        operations: Vec<Change>,
+    ) -> Result<Option<(MigrationNode, Vec<u8>)>> {
+        let before = &history.latest;
         if operations.is_empty() && !spec.join {
             if spec.dependencies.is_empty() {
                 return Ok(None);
@@ -168,7 +209,7 @@ impl Migrations {
             return Err(Error::Invalid("no app changes to attach dependencies to"));
         }
         let program = if spec.data.is_some() {
-            Some(self.resolve_program(&history, &operations)?)
+            Some(self.resolve_program(history, &operations)?)
         } else {
             None
         };
@@ -195,7 +236,7 @@ impl Migrations {
         bytes.push(b'\n');
         // Reject a generated file exceeding the reader's nesting depth.
         let file: File = serde_json::from_slice(&bytes)?;
-        let entry = file.replay(&history, program)?;
+        let entry = file.replay(history, program)?;
         let checksum = hex::encode(Sha256::digest(&bytes));
         source
             .files
