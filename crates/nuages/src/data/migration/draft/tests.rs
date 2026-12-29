@@ -285,3 +285,76 @@ async fn reviewed_changes_preserve_history_rows_keys_and_future_defaults() -> Re
     assert_eq!(fs::read(file)?, tampered);
     Ok(())
 }
+
+#[test]
+fn blocked_review_separates_new_and_changed_keys_from_a_renamed_index() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "notes.Note", table = "note", index(caption))]
+    struct Before {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+        #[column(max_len = 40)]
+        caption: String,
+        #[column(unique)]
+        rank: i64,
+    }
+    #[derive(Model)]
+    #[model(
+        name = "notes.Note",
+        table = "note",
+        index(subject),
+        index(note),
+        index(title)
+    )]
+    struct After {
+        id: Key<Self>,
+        #[column(max_len = 160)]
+        title: String,
+        #[column(max_len = 40)]
+        subject: String,
+        #[column(min = 0)]
+        rank: i64,
+        note: Option<i64>,
+    }
+    let root = tempfile::tempdir()?;
+    Migrations::new(root.path()).model::<Before>().make()?;
+    let next = Migrations::new(root.path()).model::<After>();
+    let draft = next.review_draft()?;
+    assert!(draft.blocker.is_some());
+    assert!(draft.decisions.contains(&Decision::RenameColumn {
+        model: After::NAME.into(),
+        from: "caption".into(),
+        to: "subject".into()
+    }));
+    assert!(draft.decisions.iter().any(|decision| matches!(
+        decision, Decision::Manual { field: Some(name), .. } if name == "title"
+    )));
+    assert!(
+        !draft
+            .decisions
+            .iter()
+            .any(|d| matches!(d, Decision::Widen { .. }))
+    );
+    // Neither side of the preserved caption index should appear here.
+    assert_eq!(draft.automatic.len(), 4);
+    assert!(draft.automatic.contains(&MigrationChange::AddColumn {
+        model: After::NAME.into(),
+        column: "note".into(),
+    }));
+    for (column, unique, add) in [
+        ("rank", true, false),
+        ("note", false, true),
+        ("title", false, true),
+    ] {
+        assert!(draft.automatic.contains(&MigrationChange::AlterKey {
+            model: After::NAME.into(),
+            columns: vec![column.into()],
+            unique,
+            add,
+        }));
+    }
+    assert!(next.make().is_err());
+    assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}

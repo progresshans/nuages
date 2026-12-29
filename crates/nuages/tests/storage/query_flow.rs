@@ -16,6 +16,7 @@ use super::snapshot;
 use super::through;
 use nuages::prelude::*;
 
+mod bounds;
 mod current;
 #[cfg(feature = "html")]
 #[path = "permissions.rs"]
@@ -43,6 +44,7 @@ fn run(url: Option<String>) -> Result<()> {
         .map_or("sqlite", |(scheme, _)| scheme);
     let configured = |published, masks| {
         let app = App::new("Sessions").accounts(Accounts::username());
+        let app = bounds::register(app, published);
         let app = comparisons::register(app);
         let app = expr_update::register(app);
         let app = nested::register(app);
@@ -81,6 +83,7 @@ fn run(url: Option<String>) -> Result<()> {
     let original = std::fs::read(&first)?;
     steps.run(|| legacy.migration_command("apply"))?;
     let app = steps.run(|| legacy.start())?;
+    steps.run(|| bounds::seed(&app))?;
     let prior = steps.run(|| audit_scope::seed(&app))?;
     let directory = steps.run(|| nested_reads::seed(&app))?;
     steps.run(|| listing::seed(&app))?;
@@ -92,6 +95,7 @@ fn run(url: Option<String>) -> Result<()> {
     assert_eq!(std::fs::read(first)?, original);
     steps.run(|| project.migration_command("apply"))?;
     let app = steps.run(|| project.start())?;
+    steps.run(|| bounds::exercise(&app))?;
     steps.run(|| comparisons::exercise(&app, root.path()))?;
     steps.run(|| expr_update::exercise(&app, engine))?;
     steps.run(|| nested::exercise(&app, root.path(), engine))?;

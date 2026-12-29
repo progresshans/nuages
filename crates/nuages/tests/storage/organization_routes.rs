@@ -117,6 +117,14 @@ impl Policy for Feature {
 }
 schema!(Headline for Story,fields(title,memo),read_only);
 
+const HEADLINES: ResourceHandle<Feature> = ResourceHandle::new("district.headlines");
+
+#[derive(FromQuery)]
+#[from_query(Feature)]
+struct FeatureKey {
+    id: UuidKey<Feature>,
+}
+
 fn features() -> Resource<Feature> {
     Resource::new().membership(Feature::OFFICE, Member::USER, Member::ACTIVE, |m| {
         Some(if m.manager { "manager" } else { "reader" })
@@ -289,6 +297,7 @@ pub(super) fn register(app: App) -> App {
                 .name("district.headlines")
                 .read_only()
                 .api("/api/places/{org}/headlines/")
+                .page_size(1)
                 .nested(
                     Feature::STORY,
                     Resource::<Story>::new().read_as::<Headline>(),
@@ -614,6 +623,47 @@ async fn image(
     Ok(saved["display_url"].as_str().unwrap().to_owned())
 }
 
+async fn membership_cursors(
+    app: &Application,
+    reader: Key<User>,
+    peer: Key<User>,
+    north: UuidKey<Office>,
+    south: UuidKey<Office>,
+    expected: [UuidKey<Feature>; 2],
+) -> Result<()> {
+    // Selecting only IDs gives both actors the same columns and predicates.
+    // The reader has access to both offices. Each check opens a fresh
+    // snapshot so a prior transaction's locked scope cannot reject it.
+    let key = CursorKey::generate()?;
+    let mut read = app.snapshot_for(reader).await?;
+    let mut links = HEADLINES
+        .read(&mut read)?
+        .in_organization(south)
+        .select::<FeatureKey>();
+    let first = links.cursor_page(&key, None).await?;
+    let token = first.next.ok_or(Error::Internal)?;
+    let last = links.cursor_page(&key, Some(&token)).await?;
+    assert_eq!((first.items.len(), last.items.len()), (1, 1));
+    assert!(last.next.is_none());
+    let returned = [first.items[0].id, last.items[0].id];
+    assert!(expected.iter().all(|id| returned.contains(id)));
+    read.commit().await?;
+
+    for (actor, office) in [(reader, north), (peer, south)] {
+        let mut read = app.snapshot_for(actor).await?;
+        let mut links = HEADLINES
+            .read(&mut read)?
+            .in_organization(office)
+            .select::<FeatureKey>();
+        assert!(matches!(
+            links.cursor_page(&key, Some(&token)).await,
+            Err(Error::Invalid("cursor"))
+        ));
+        read.commit().await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     let password = UuidKey::<()>::new_v4()?.to_string();
     let alice = app.auth()?.create_user(EDITOR, &password).await?;
@@ -712,6 +762,13 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     assert_eq!(records.items.len(), 1);
     assert_eq!(records.items[0]["title"], "South");
     assert!(records.items[0].get("memo").is_none());
+    // An opaque per-row mask cannot guarantee a visible key.
+    assert!(matches!(
+        south_report
+            .cursor_page(&CursorKey::generate()?, None)
+            .await,
+        Err(Error::Invalid(_))
+    ));
     assert_eq!(
         cmd.resource::<Story>(name)?
             .filter(Story::LIVE.eq(false))
@@ -798,9 +855,8 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         .json()?;
     // A report must select a membership and must not group on a nested
     // foreign key even if the underlying column is model-readable.
-    let headlines_report = ResourceHandle::<Feature>::new("district.headlines");
     let mut cmd = app.command(me).await?;
-    let mut features = headlines_report.read(&mut cmd)?.in_organization(a);
+    let mut features = HEADLINES.read(&mut cmd)?.in_organization(a);
     assert_eq!(features.aggregate(Feature::ID.count()).await?, 1);
     let first = local_feature["id"].as_str().unwrap().parse()?;
     let other = remote_feature["id"].as_str().unwrap().parse()?;
@@ -813,7 +869,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         Err(Error::Forbidden)
     ));
     assert!(matches!(
-        headlines_report
+        HEADLINES
             .read(&mut cmd)?
             .in_organization(b)
             .aggregate(Feature::ID.count())
@@ -830,6 +886,20 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["story"], nested);
     }
+    let another = peer
+        .post_json(&links(b), json!({"story":outside}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    membership_cursors(
+        app,
+        me,
+        bob.key_for::<User>().unwrap(),
+        a,
+        b,
+        [other, another["id"].as_str().unwrap().parse()?],
+    )
+    .await?;
     let edited = user
         .patch_json(&detail, json!({"title":"North revised","version":1}))
         .await?
@@ -901,7 +971,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     user.get(&headlines(a)).await?.expect_status(404);
     let mut cmd = app.command(me).await?;
     assert!(matches!(
-        headlines_report
+        HEADLINES
             .read(&mut cmd)?
             .in_organization(a)
             .aggregate(Feature::ID.count())
