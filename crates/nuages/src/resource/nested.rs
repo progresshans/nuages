@@ -13,7 +13,7 @@ use crate::{
     Error, Result,
     app::Registry,
     auth::Actor,
-    data::{Column, Field, Model, ObjectId, Query, RecordKey, Relation, Store},
+    data::{Column, Field, JoinedLeaf, Model, ObjectId, Query, RecordKey, Relation, Store},
     db::Conn,
     spec::Fields,
 };
@@ -58,6 +58,7 @@ trait Child: Send + Sync {
     ) -> Read<'a, Vec<ObjectId>>;
     fn projected_key(&self, actor: Option<&Actor>) -> Result<Option<&'static str>>;
     fn contract(&self) -> Fields;
+    fn leaf(&self, via: &'static Field, actor: Option<&Actor>) -> Option<JoinedLeaf<'_>>;
     fn read<'a>(
         &'a self,
         conn: &'a mut Conn,
@@ -167,6 +168,15 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
 
     fn contract(&self) -> Fields {
         self.description()
+    }
+
+    fn leaf(&self, via: &'static Field, actor: Option<&Actor>) -> Option<JoinedLeaf<'_>> {
+        let columns = self.read_columns(actor, None)?;
+        // Preserve lazy validation for empty parent pages and null keys.
+        // If binding fails, the ordinary batch path reports the error
+        // exactly when it needs a child.
+        let target = self.target_query(actor).ok()?;
+        columns.join(via, target, |row| self.selected_value(row, None))
     }
 
     fn read<'a>(
@@ -422,6 +432,29 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     pub(super) fn is_nested(&self, field: &Field) -> bool {
         self.nested.iter().any(|n| n.via.name == field.name)
+    }
+
+    // Only a registered, single-valued, fully SQL-scoped edge qualifies.
+    // Keep per-row masks, scalar pickers and deeper graphs on the batch path.
+    pub(super) fn joined_leaf(
+        &self,
+        actor: Option<&Actor>,
+    ) -> Option<(JoinedLeaf<'_>, super::FieldAccess<M>)> {
+        let [edge] = self.nested.as_slice() else {
+            return None;
+        };
+        if !edge.valid
+            || !self.readable(edge.via)
+            || super::mask::rule::<M, Site>().is_some()
+            || self.has_scalar_pickers()
+        {
+            return None;
+        }
+        let access = M::fields(actor);
+        if !access.permits(edge.via) {
+            return None;
+        }
+        Some((edge.child.leaf(edge.via, actor)?, access))
     }
 
     pub(super) async fn expand(

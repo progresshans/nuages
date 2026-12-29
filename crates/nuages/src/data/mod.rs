@@ -71,7 +71,7 @@ pub use query::{
     Summable, ValueExpr, Window, WindowExpr, WindowFunctions, WindowRow, WindowRows,
 };
 pub use query::{BatchProjection, JsonLookup};
-pub(crate) use query::{BoundMeasures, ReadColumns, SelectedRow, scalar};
+pub(crate) use query::{BoundMeasures, JoinedLeaf, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use query::{ScalarSubquery, Subquery};
 #[doc(hidden)]
