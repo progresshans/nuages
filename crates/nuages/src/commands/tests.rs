@@ -689,18 +689,20 @@ fn deploy_reports_server_admission_without_requiring_accounts() -> Result<()> {
         plain["request_admission"].get("active"),
         Some(&serde_json::Value::Null)
     );
+    assert_eq!(plain["request_admission"]["write_reserve"], 0);
     assert!(plain.get("password_capacity").is_none());
 
     let constrained = report(
         catalog()
             .request_capacity(5, 9)
             .request_read_reserve(1)
+            .request_write_reserve(2)
             .request_wait_timeout(std::time::Duration::new(2, 30)),
     )?;
     assert_eq!(
         constrained["request_admission"],
         serde_json::json!({
-            "active": 5, "queued": 9, "read_reserve": 1,
+            "active": 5, "queued": 9, "read_reserve": 1, "write_reserve": 2,
             "wait_timeout": {"secs": 2, "nanos": 30},
         })
     );

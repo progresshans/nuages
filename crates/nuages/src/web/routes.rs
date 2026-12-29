@@ -58,6 +58,8 @@ pub(crate) struct Endpoint {
     // Generated resources choose their public ID before short URL aliases
     // are resolved. An explicit service already has its own stable name.
     pub operation_id: Option<String>,
+    // Two transport surfaces can submit the same logical operation.
+    pub(crate) write_alias: Option<&'static str>,
     pub list_query: Option<ListQuery>,
     pub resource_key: Option<ResourceKeys>,
     pub spec: Option<Operation>,
@@ -92,6 +94,13 @@ fn path_kind(
 }
 
 impl Endpoint {
+    pub(crate) fn write_action(&self) -> &str {
+        match self.write_alias {
+            Some(name) => name,
+            None => &self.name,
+        }
+    }
+
     pub(crate) fn operation_id(&self) -> &str {
         self.operation_id.as_deref().unwrap_or(&self.name)
     }
@@ -164,6 +173,7 @@ impl Endpoint {
             #[cfg(feature = "i18n")]
             translation_scope: None,
             operation_id: None,
+            write_alias: None,
             list_query: None,
             resource_key: None,
             spec,

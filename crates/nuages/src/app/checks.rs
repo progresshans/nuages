@@ -266,7 +266,7 @@ impl App {
             issues.push(Check::error(
                 "nuages.app.request_admission",
                 "Invalid HTTP request admission settings.",
-                "Use a positive wait timeout and active count. Reserve fewer read slots than active slots. Keep the combined count within the platform capacity.",
+                "Use a positive wait timeout and active count. Keep the sum of the read and write reserves below the active count. Keep the combined count within the platform capacity.",
             ));
             failure.get_or_insert(error);
         }

@@ -231,6 +231,14 @@ fn invalid_capacity_and_reserves_are_rejected_offline() -> Result<()> {
             .request_capacity(2, 1)
             .request_read_reserve(2),
         App::new("Desk").request_read_reserve(1),
+        App::new("Desk").request_write_reserve(1),
+        App::new("Desk")
+            .request_capacity(3, 1)
+            .request_read_reserve(1)
+            .request_write_reserve(2),
+        App::new("Desk")
+            .request_capacity(1, 0)
+            .request_write_reserve(u32::MAX),
     ] {
         assert!(invalid.project(root.path()).is_err());
     }
@@ -287,5 +295,132 @@ async fn response_and_cancel_hooks_run_before_the_seat_is_released() -> Result<(
     assert!(bounded(report).await.unwrap_err().is_cancelled());
     assert_eq!(*seen.lock().unwrap(), [("cancel", 1)]);
     assert_eq!(app.metrics().request_snapshot().active, 0);
+    app.close().await
+}
+
+#[tokio::test]
+async fn one_busy_operation_leaves_room_for_an_independent_submission_and_reads() -> Result<()> {
+    let popular = Arc::new(Gate::default());
+    let normal = Arc::new(Gate::default());
+    let paused = popular.clone();
+    let lines = Route::post(
+        "line",
+        "/lines/{id}/",
+        || json!({"type":"object"}),
+        || json!({"type":"boolean"}),
+        move |ctx| {
+            let gate = paused.clone();
+            async move { gate.hold(ctx).await }
+        },
+    );
+    let app = normal
+        .service(&Trace::default())
+        .route(lines)
+        .request_capacity(4, 1)
+        .request_read_reserve(1)
+        .request_write_reserve(1)
+        .test()
+        .await?;
+    let mut client = app.user("operator").await?;
+    client.csrf().await?;
+    let post = |path: &'static str| {
+        let mut session = client.clone();
+        tokio::spawn(async move { session.post_json(path, json!({})).await })
+    };
+    let metrics = app.metrics();
+    let queued = async || {
+        while metrics.request_snapshot().waiting != 1 {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    // Different parameter values belong to the same registered operation.
+    let first = post("/lines/1/");
+    bounded(popular.entered.notified()).await;
+    let second = post("/lines/2/");
+    bounded(popular.entered.notified()).await;
+    let third = post("/lines/3/");
+    bounded(queued()).await;
+    bounded(post("/lines/4/"))
+        .await
+        .unwrap()?
+        .expect_status(503);
+
+    // The ordinary write can start before that operation's waiter.
+    let book = post("/book/");
+    bounded(normal.entered.notified()).await;
+    let state = metrics.request_snapshot();
+    assert_eq!((state.active, state.waiting), (3, 1));
+    // All writers still share one queue and leave the GET seat untouched.
+    bounded(post("/edit/")).await.unwrap()?.expect_status(503);
+    bounded(app.client().get("/public/"))
+        .await?
+        .expect_status(200);
+
+    third.abort();
+    assert!(bounded(third).await.unwrap_err().is_cancelled());
+    let replacement = post("/lines/5/");
+    bounded(queued()).await;
+    popular.release.notify_waiters();
+    bounded(popular.entered.notified()).await;
+    popular.release.notify_one();
+    normal.release.notify_one();
+    for request in [first, second, book, replacement] {
+        bounded(request).await.unwrap()?.expect_status(200);
+    }
+    let state = metrics.request_snapshot();
+    assert_eq!(
+        (state.active, state.waiting, state.cancelled, state.rejected),
+        (0, 0, 1, 2)
+    );
+    app.close().await
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn html_and_json_sign_in_share_one_submission_limit() -> Result<()> {
+    let gate = Arc::new(Gate::default());
+    let paused = gate.clone();
+    let app = App::new("Accounts")
+        .accounts(Accounts::username())
+        .route(
+            Route::page("home", "/", |_: Context| async {
+                Response::html(200, "Home".into())
+            })
+            .public(),
+        )
+        .request_capacity(2, 0)
+        .request_write_reserve(1)
+        .middleware(Middleware::new(move |request| {
+            let gate = paused.clone();
+            async move {
+                if request.route_name() == Some("login") {
+                    gate.entered.notify_one();
+                    gate.release.notified().await;
+                }
+                Ok(())
+            }
+        }))
+        .test()
+        .await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    app.auth()?.create_user("reader", &password).await?;
+    let credentials = [("username", "reader"), ("password", password.as_str())];
+    let mut browser = app.client();
+    browser.get("/auth/login/").await?.expect_status(200);
+    browser.csrf().await?;
+    let mut api = app.client();
+    let request = json!({"username":"reader","password":password});
+    let signing_in = tokio::spawn(async move { api.post_json("/api/auth/login/", request).await });
+    bounded(gate.entered.notified()).await;
+    bounded(browser.post_form("/auth/login/", &credentials))
+        .await?
+        .expect_status(503);
+    gate.release.notify_one();
+    bounded(signing_in).await.unwrap()?.expect_status(200);
+    browser
+        .post_form("/auth/login/", &credentials)
+        .await?
+        .expect_status(303);
     app.close().await
 }

@@ -91,7 +91,7 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
         logout,
     ));
     if html {
-        routes.push(Endpoint::new(
+        let mut page_logout = Endpoint::new(
             "page_logout",
             Method::POST,
             "/auth/logout/",
@@ -99,7 +99,9 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
             BodyKind::Form,
             None,
             logout,
-        ));
+        );
+        page_logout.write_alias = Some("logout");
+        routes.push(page_logout);
     }
     for form in [
         Form::Signup,
@@ -141,6 +143,7 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
                 None,
                 move |ctx| submit(ctx, form),
             );
+            endpoint.write_alias = Some(name);
             if let Some(profile) = form.profile(accounts) {
                 endpoint.repeated.include("", profile);
             }

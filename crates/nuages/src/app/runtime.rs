@@ -88,7 +88,7 @@ impl Project {
                 .definition
                 .shutdown_timeout
                 .map(|_| tokio::sync::watch::channel(false).0),
-            admission: self.request_admission().open(),
+            admission: self.request_admission().open(&self.routes),
             metrics: pool.metrics().clone(),
             definition: self.definition.clone(),
             pool,
