@@ -37,7 +37,7 @@ let card = cards.get(id).await?;
 | 고정 열과 단일·다중 관계 | `Product::select::<ProductView>()` | `.page((1, 20)).await?`로 부모를 먼저 정하고 [자식을 묶어 읽는다](#한-페이지에-관계를-연결하기). |
 | 사용자마다 보이는 열이 다른 목록 | `view.objects()` 또는 `db.resource::<Product>(name)?` | `.page(1).await?`가 공개된 JSON과 행별 필드 생략을 보존한다. |
 | 직원 보고서의 고정 열 | `STOCK.read(db)?.select::<StockLine>()` | `.page(1).await?` 또는 등록된 크기 안에서 `.limit(10).all().await?`로 읽는다. [고정 열의 조건](#권한을-적용한-열-선택과-집계) |
-| 그룹과 지표 | 조건을 정한 조회의 `.group_by(keys).annotate(metrics)` | [결과 정렬과 조건](#조건부-집계와-상위-그룹)을 더한 뒤 `.all().await?` 또는 `.page(…)`로 읽는다. |
+| 그룹과 지표 | 조건을 정한 조회의 `.group_by_expr(keys).annotate_expr(metrics)` | [결과 정렬과 조건](#조건부-집계와-상위-그룹)을 더한 뒤 `.all().await?` 또는 `.page(…)`로 읽는다. |
 
 `QuerySet<M>`은 모델 조회, 권한 조회와 선택 결과가 공유하는 실제 구조체다. 일반 저장 조회는 `QuerySet<M>`만 적는다. 리소스와 결과 타입은 원래 소스와 출력 형태를 타입 인자로 유지한다. 실행할 때는 `limit(20).await?`처럼 범위를 소유한 채 기다리거나 `.all().await?`로 범위를 빌린다. 전자는 계획을 소비한다. 두 경우 모두 다음 페이지용 행을 요청하지 않는다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
 
@@ -577,8 +577,8 @@ let (counts, rows, by_threshold) = ctx.read(async |db| {
         .await?;
     let rows = products.branch().values_expr((p.id, p.name, p.on_hand)).page(1).await?;
     let groups = products
-        .group_by(p.reorder_at)
-        .annotate((p.id.count(), p.on_hand.sum()))
+        .group_by(|p| p.reorder_at)
+        .annotate(|p| (p.id.count(), p.on_hand.sum()))
         .page(1)
         .await?;
     Ok((counts, rows, groups))
@@ -1520,13 +1520,12 @@ let matched = tx.update_where(&available, vec![
 let talks = Talk::filter(|t| t.visible);
 let (totals, groups) = tx.run(async {
     let totals = talks.aggregate(|t| (t.id.count(), t.price.sum())).await?;
-    let t = Talk::cols();
-    let groups = talks.group_by(t.rating).annotate(t.id.count()).page((1, 20)).await?;
+    let groups = talks.group_by(|t| t.rating).annotate(|t| t.id.count()).page((1, 20)).await?;
     Ok((totals, groups))
 }).await?;
 ```
 
-그룹을 모두 읽으려면 `talks.group_by(t.rating).annotate(t.id.count()).all().await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `values(|n| (n.id, n.status)).page((number, size))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
+그룹을 모두 읽으려면 `talks.group_by(|t| t.rating).annotate(|t| t.id.count()).all().await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `values(|n| (n.id, n.status)).page((number, size))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
 
 [행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
 
@@ -1538,7 +1537,7 @@ let totals = (
     Talk::PRICE.max().named("highest"),
 );
 let groups = tx.grouped(
-    visible.group_by(Talk::EVENT).having(Talk::ID.count().gte(2)),
+    visible.group_by(|t| t.event).having(Talk::ID.count().gte(2)),
     totals,
 ).await?;
 ```
@@ -1552,16 +1551,15 @@ let groups = tx.grouped(
 `group_by`로 묶을 열을 정하고 `annotate`로 반환할 지표를 선택한다. `having`과 `order_by`는 지표를 선택하기 전후 모두 쓸 수 있다. [Shop의 통화별 상위 구매자](../examples/shop/src/approval.rs)는 회원 권한을 확인한 명령에서 조회를 마친다.
 
 ```rust
-let p = Purchase::cols();
-let total = p.total_minor.sum().named("total");
-let groups = approved.group_by((p.currency, p.buyer))
-    .annotate((p.id.count(), total))
+let total = Purchase::TOTAL_MINOR.sum().named("total");
+let groups = approved.group_by(|p| (p.currency, p.buyer))
+    .annotate(|p| (p.id.count(), total))
     .order_by_expr(total.desc())
-    .top_per(p.currency, 10);
+    .top_per(|p| p.currency, 10);
 let buyers = cmd.run(groups.all()).await?;
 ```
 
-[Supply의 관리자 집계](../examples/supply/src/inventory.rs)도 같은 순서를 사용한다. `view.objects().low_inventory().group_by(p.reorder_at).annotate((p.id.count(), p.on_hand.sum())).page(number)`는 공개된 기준 수량별로 상품 수와 재고를 구한다. 등록한 페이지 크기를 사용하며 기존 행 범위와 열 권한을 보존한다. 직접 접근하는 저장 모델은 `page(number, size)`를 사용한다.
+[Supply의 관리자 집계](../examples/supply/src/inventory.rs)도 같은 순서를 사용한다. `view.objects().low_inventory().group_by(|p| p.reorder_at).annotate(|p| (p.id.count(), p.on_hand.sum())).page(number)`는 공개된 기준 수량별로 상품 수와 재고를 구한다. 등록한 페이지 크기를 사용하며 기존 행 범위와 열 권한을 보존한다. 직접 접근하는 저장 모델은 `page(number, size)`를 사용한다.
 
 리소스에서는 반환 지표 외에 `having` 안의 모든 조건 분기와 정렬에만 쓰는 지표까지 검사한다. 노출하지 않은 열과 집계를 금지한 열은 결과에서 빠져도 그룹의 포함 여부나 순서에 영향을 줄 수 있기 때문이다. [페이지·순위와 접근 거부 검사](../crates/nuages/tests/storage/reports/resource.rs)
 
@@ -1570,11 +1568,11 @@ let buyers = cmd.run(groups.all()).await?;
 ```rust
 let talks = Talk::query().filter_expr(Talk::VISIBLE.eq(true));
 let total = Talk::PRICE.sum().named("total");
-let highly_rated = Talk::ID.count().filter_expr(Talk::RATING.gte(5));
-let groups = talks.group_by((Talk::EVENT, Talk::RATING))
+let highly_rated = Talk::ID.count().filter(Talk::RATING.gte(5));
+let groups = talks.group_by(|t| (t.event, t.rating))
     .having(highly_rated.gt(0).or(total.gt("10.00".parse()?)))
     .order_by_expr(total.desc())
-    .top_per(Talk::EVENT, 3);
+    .top_per(|t| t.event, 3);
 let metrics = (total, highly_rated);
 let plan = tx.preview_grouped(&groups, &metrics)?;
 let rows = tx.grouped(groups, metrics).await?;
@@ -1583,7 +1581,7 @@ let rows = tx.grouped(groups, metrics).await?;
 - 한 지표의 `filter`에 여러 조건을 붙이면 AND로 결합한다. 조건은 같은 모델에서 읽을 수 있는 열에만 적용한다. 관계 조건은 원래 쿼리에 지정하고 자식별 지표는 `related_measure`로 연결한다. 선택·정렬·그룹·조건에서 권한을 검사한다.
 - `having`을 반복하면 AND로 결합한다. 조건끼리 `.and()`, `.or()`, `!`를 사용한다. 합계와 최솟값·최댓값에는 `.is_null()`과 `.is_not_null()`도 쓴다. 별칭은 영문자·숫자·밑줄로 1~63자다. 같은 결과에서 대소문자만 다른 중복 별칭을 거부한다.
 - `count().distinct()`는 `count_distinct()`와 같다. `sum().distinct()`와 `avg().distinct()`는 NULL을 제외하고 같은 **값**을 한 번만 사용한다. 금액이 같은 두 결제의 합계를 구할 때는 일반 `sum()`을 쓴다.
-- `order_by_expr(total.desc())`는 DB에서 숫자로 정렬한다. 여러 지표로 순서를 지정할 수 있다. `top_per(그룹_열, n)`은 `HAVING` 이후 `ROW_NUMBER()`로 각 기준값마다 최대 n개 그룹을 골라 기준값과 순위 순으로 반환한다. 동점에서도 n개를 넘지 않는다. `limit(n)`은 전체 결과의 상한이다. `tx.grouped_page(groups, metrics, 페이지, 크기)`는 같은 제한 안에서 다음 행을 하나 더 읽어 `has_next`를 계산한다.
+- `order_by_expr(total.desc())`는 DB에서 숫자로 정렬한다. 여러 지표로 순서를 지정할 수 있다. `top_per(|p| p.currency, n)`은 `HAVING` 이후 `ROW_NUMBER()`로 각 기준값마다 최대 n개 그룹을 골라 기준값과 순위 순으로 반환한다. 동점에서도 n개를 넘지 않는다. `limit(n)`은 전체 결과의 상한이다. `tx.grouped_page(groups, metrics, 페이지, 크기)`는 같은 제한 안에서 다음 행을 하나 더 읽어 `has_next`를 계산한다.
 - `preview_grouped`는 `grouped`에 사용할 SQL과 바인딩 수를 보여 준다. 필터 값과 제한은 매개변수로 전달하고 미리 보기에 노출하지 않는다.
 
 계산식을 집계의 입력으로 사용할 수 있다. 아래는 NULL 평점을 0으로 처리하고 각 평점에 1을 더한 뒤, 결과가 1보다 큰 행의 점수를 더하는 예다. `sum`, `avg`, `count`, `count_distinct`, `min`, `max`에 일반 열과 같은 타입 규칙을 적용한다. 식의 별칭은 집계에 이어지고 `sum().named(...)`로 바꿀 수 있다. `CASE`에서 선택되지 않은 분기의 읽기 권한도 확인한다. 그룹 키로도 모델 열과 계산식을 함께 지정할 수 있다.
@@ -1591,7 +1589,7 @@ let rows = tx.grouped(groups, metrics).await?;
 ```rust
 let score = Talk::RATING.expr().coalesce(0) + 1;
 let points = score.clone().named("points").sum().filter(score.gt(1));
-let groups = talks.group_by(Talk::EVENT)
+let groups = talks.group_by(|t| t.event)
     .having(points.gte(10))
     .order_by_expr(points.desc());
 let totals = tx.grouped(groups, points).await?;
@@ -1608,10 +1606,10 @@ let band = ValueExpr::when(
     ValueExpr::literal("standard".to_owned()),
 ).named("band");
 let count = Talk::ID.count();
-let groups = talks.group_by((Talk::EVENT, band.clone()))
+let groups = talks.group_by_expr((Talk::EVENT, band.clone()))
     .having(count.gte(1))
     .order_by_expr((count.desc(), band.asc()))
-    .top_per(Talk::EVENT, 1);
+    .top_per(|t| t.event, 1);
 let rows = tx.grouped(groups, count).await?;
 ```
 
@@ -1646,7 +1644,7 @@ let rows = events.limit(20).await?;
 
 각 행은 `(event, (checked_in, total, rating))`이다. [공개 발표 세 건과 입장 두 건](../crates/nuages/tests/storage/reports/aggregates.rs)이 있는 행사에서 발표 금액이 19.99, 19.99, 0.02라면 총액은 40.00이다.
 
-- `all()`, `page(1, 20)`, `offset(10).limit(20)`은 부모 행에 적용한다. 집계별 필터는 다른 집계나 부모를 제거하지 않는다. 대상이 없으면 건수는 0이고 합계와 평균은 `None`이다.
+- `all()`, `page((1, 20))`, `offset(10).limit(20)`은 부모 행에 적용한다. 집계별 필터는 다른 집계나 부모를 제거하지 않는다. 대상이 없으면 건수는 0이고 합계와 평균은 `None`이다.
 - [다대다 경로](../crates/nuages/tests/storage/relations/annotations.rs)의 `team.shows.speakers.count()`에서 여러 공연에 나온 발표자는 한 번 센다. `sum()`은 서로 다른 대상의 값이 같아도 각각 더한다. 같은 값까지 한 번만 더하려면 `sum().distinct()`를 쓴다.
 - 경로의 중간 모델과 마지막 모델 모두 직접 읽기 권한과 현재 조직 범위를 확인한다. 등록된 리소스의 자식 지표에는 [권한이 적용된 묶음 조회](#리소스-페이지에-자식과-집계-연결하기)를 쓴다.
 
