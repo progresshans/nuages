@@ -4,9 +4,13 @@
 
 [변경안](QUERYSET.md)의 적용 여부는 [로드맵](ROADMAP.md#지금)에서 확인한다. 조건식과 클로저, 일반 조회와 보호된 읽기를 구별하고 아래 변경을 적용한다. Rust 표준 반복자의 filter나 집계 지표의 filter, 기존 HTTP 경로의 page는 ORM 메서드 변경 대상이 아니다.
 
-| 이전 표현 | 목표 표현 |
+| 이전 표현 | 현재 표현 |
 | --- | --- |
 | `Query<Product>` | `QuerySet<Product>` |
+| `.order_by(order)` | `.order_by_expr(order)` 또는 `.order_by(\|p\| p.price)` |
+| `.grouped_with(…)` | `.group_by(\|p\| p.currency).annotate(\|p\| p.id.count()).all()` |
+| `.aggregate(total)` | `.aggregate_expr(total)` 또는 `.aggregate(\|p\| p.price.sum())` |
+| `.top_per(currency, 10)` | `.top_per_expr(currency, 10)` 또는 `.top_per(\|p\| p.currency, 10)` |
 | `.filter_with(…)`, `.exclude_with(…)` | `.filter(…)`, `.exclude(…)` |
 | 조립된 `.filter(predicate)` 또는 `.exclude(predicate)` | `.filter_expr(predicate)` 또는 `.exclude_expr(predicate)` |
 | `.desc(\|p\| p.price).then_asc(\|p\| p.name)` | `.order_by(\|p\| (p.price, p.name.asc()))` |
@@ -19,6 +23,10 @@
 | `Product::select::<Card>().get(id)` | 원본이 하나면 `Card::get(id)`. 기존 입력 조건을 유지할 때는 select 유지 |
 
 모델과 결과 타입을 반환하는 기존 함수의 `Query` 가져오기, `Query::new`, `Query<M>`을 `QuerySet`으로 옮긴다. 새 조회에서 기본 조건이 없으면 `Product::query()`로 시작한다. `QuerySet::new(Filter::all())`만으로 타입을 정하기 어려울 때도 이 방법을 쓴다. 여러 모델에 쓰는 공용 함수는 `impl QueryScope<M>`을 받아 원래 소스를 그대로 돌려준다.
+
+그룹 조회는 입력 계획을 소유한다. 같은 저장 조건에서 다른 조회도 만들면 `query.clone()`으로 분기한다. 요청·트랜잭션에 연결된 리소스는 `scope.branch()`로 잠시 빌린다. `query.select::<T>()`는 기존 조건을 이어받는다. `T::query()`는 원본 모델의 새 조회를 시작한다.
+
+`FromQuery`와 `projection!`으로 만든 결과는 사전 검사를 함께 생성한다. 직접 `FromQuery`를 구현한 앱에서는 `__validate`를 구현해 SQL 없이 열·관계·바인드 예산을 확인해야 한다. 필드 가림이 가능한 결과를 승인해 버리는 빈 검사로 바꾸지 않는다. 이 훅은 일반 앱에서 구현할 필요가 없다.
 
 새 메서드와 동명인 사용자 조건은 선언에서 확인한다. 범위를 줄여야 하는 기존 리소스를 직접 모델 조회로 대체하지 않는다. 선택한 열·NULL·응답 JSON·커서와 실제 사용자별 행 수를 확인한다. 새 필드 핸들이나 조회 결과 선언은 마이그레이션을 요구하지 않는다.
 

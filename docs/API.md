@@ -806,7 +806,7 @@ let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
 - `ReadScope`의 `get(id)`, `get_many(&ids)`, `first()`, `count()`, `exists()`는 두 입력 모두에서 같은 호출법을 쓴다. `get`은 숨겨진 키를 찾으면 `NotFound`를, `get_many`는 같은 위치에 `None`을 돌려준다. 키를 공개하지 않는 리소스에서는 두 연산을 모두 거절한다. `first`는 조회에 지정한 정렬과 필터를 유지한다.
 - `let mut subset = notices.refine(Notice::PUBLISHED.eq(false));`처럼 현재 조건을 좁혀 읽고 나면 다시 원래 범위를 사용할 수 있다. 분기를 쓰는 동안 원본을 함께 사용할 수 없다. 반복한 조회를 같은 시점으로 고정하려면 호출자가 스냅샷을 연다.
 - [Supply의 승인 대기 발주](../examples/supply/src/purchasing.rs)는 `pending_queue(orders)`에서 현재 범위에 대기 조건을 추가해 건수와 조건을 적용한 조회를 함께 반환한다. 재고 현황은 건수만 사용하고 관리자 내려받기는 같은 스냅샷에서 공급처별로 묶는다. 관리자에 표시하지 않는 열은 사용하지 않는다.
-- `ReadScope`는 `nuages::prelude::*`에 포함된다. `Objects`와 `ResourceQuery` 모두 `aggregate(|p| p.on_hand.sum())`으로 한 번에 집계한다. 미리 구성한 지표는 `aggregate_expr(total)`에 넘긴다. 그룹별 결과는 `group_by(p.reorder_at).annotate(p.id.count())` 뒤에 `all()` 또는 `page(page)`를 붙인다.
+- `ReadScope`는 `nuages::prelude::*`에 포함된다. `Objects`와 `ResourceQuery` 모두 `aggregate(|p| p.on_hand.sum())`으로 한 번에 집계한다. 미리 구성한 지표는 `aggregate_expr(total)`에 넘긴다. 그룹별 결과는 `group_by(|p| p.reorder_at).annotate(|p| p.id.count())` 뒤에 `all()` 또는 `page(page)`를 붙인다.
 - [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 [이름을 붙인 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)를 쓸 수 있다. `ProductQueries`를 가져오면 `view.objects().low_inventory()`와 `STOCK.read(report)?.low_inventory()`가 같은 재고 기준을 사용한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
 - 요청의 부모·관리자 열, 기존 조건, 사용자의 권한과 조직, 호출자의 연결을 유지한다. 일반 화면의 여러 독립 호출에는 공통 스냅샷이 생기지 않는다. [접근할 수 없는 열](../crates/nuages/tests/storage/reports/resource.rs)이나 [행마다 가릴 수 있는 값](../crates/nuages/tests/storage/resource_reads.rs)을 타입이 고정된 결과로 읽을 수 없다. 행별로 달라지는 출력은 `page`로 받는다.
 
@@ -1116,13 +1116,12 @@ Shop의 `items`에는 `currency`, `orders`, `total_minor`가 있다. 합계는 �
 
 ```rust
 let approved = approved_orders(&mut cmd, org).await?;
-let p = Purchase::cols();
-let total = p.total_minor.sum().named("total");
+let total = Purchase::TOTAL_MINOR.sum().named("total");
 let groups = approved
-    .group_by((p.currency, p.buyer))
-    .annotate((p.id.count(), total))
+    .group_by(|p| (p.currency, p.buyer))
+    .annotate(|p| (p.id.count(), total))
     .order_by_expr(total.desc())
-    .top_per(p.currency, 10);
+    .top_per(|p| p.currency, 10);
 let rows = cmd.run(groups.all()).await?;
 ```
 
@@ -1340,7 +1339,7 @@ report.commit().await?;
 | 고정된 열로 목록 읽기 | 저장 조회의 `select::<T>().page((n, size))`, 리소스의 `select::<T>().page(n)` | 두 경로 모두 `select::<T>().limit(20).all()`을 지원한다. 리소스는 허용된 로컬 열과 등록된 페이지 크기 이내의 명시적 상한이 필요하다. [목록·커서](MODELS.md#이름-있는-조회-결과와-관계) |
 | 권한이 있는 비용표 | [Orchard 0.6](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)의 `COSTS.read(&mut snapshot)`과 명시적 종료 | [Orchard 0.7](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)은 `ctx.read(…)`에서 받은 명령으로 같은 관리 전용 리소스를 조회한다. |
 | 다대다 관계 변경 | `cmd.through(…)`에 양쪽 조회와 두 참조를 전달 | [Shop](../examples/shop/src/catalog.rs)은 `Product::TAGS`를 카드와 `.edit(&mut cmd, id)?.add(&tags)`에 공유한다. 별도 업무 값이나 필수 감사가 있는 연결은 [직접 명령](MODELS.md#같은-다대다-관계-읽고-변경하기)에서 바꾼다. |
-| 집계 후 조건과 정렬 | `tx.grouped(groups, measures)` | `group_by(keys).annotate(measures).having(condition).order_by_expr(order)` 뒤에 `all()` 또는 `page(…)`를 쓴다. [관리 화면과 저장 조회](MODELS.md#조건부-집계와-상위-그룹)에 같은 그룹 연산을 적용한다. |
+| 집계 후 조건과 정렬 | `tx.grouped(groups, measures)` | `group_by_expr(keys).annotate_expr(measures).having(condition).order_by_expr(order)` 뒤에 `all()` 또는 `page(…)`를 쓴다. [관리 화면과 저장 조회](MODELS.md#조건부-집계와-상위-그룹)에 같은 그룹 연산을 적용한다. |
 | 관계 편집 | 키 입력과 중첩 응답에는 `nested`, 선택기에는 `relation` | [Books](../examples/books/src/book.rs)는 `nested_with_picker`로 하나의 출판사 조회를 중첩 응답과 검색·선택에 공유한다. |
 | 앱의 비밀번호 설정 | `Accounts::username()`으로 시작하고 저장 방식은 고정 | 기본 Argon2id는 7 MiB·5회다. `password_profile`로 다른 방식을 선택한다. [실패 제한과 계산 용량](SECURITY.md#로그인-실패와-서버-과부하)은 따로 설정한다. 기존 계정에는 [전환 순서](SECURITY.md#비밀번호-저장-정책-전환)를 적용한다. |
 

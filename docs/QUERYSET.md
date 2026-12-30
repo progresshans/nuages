@@ -2,7 +2,7 @@
 
 [로드맵](ROADMAP.md#지금) · [현재 호출법](MODELS.md) · [설계 경계](ARCHITECTURE.md) · [이전 안내](UPGRADING.md) · [소비 앱별 검수](ORM_CHECKLIST.md)
 
-이 문서는 2026-12-30에 채택한 개발 목표다. 구현과 실험 결과는 로드맵에서 구분한다. 아래 예시는 가격이 정수인 가상의 카탈로그를 사용한다. 실제 Shop은 통화와 최소 화폐 단위를 저장하고 조직 회원을 먼저 확인한다.
+2026-12-30에 채택한 공개 API와 적용 범위를 정리한다. 구현 단계와 통합 후보의 검증 상태는 로드맵에서 구분한다. 아래 예시는 가격이 정수인 가상의 카탈로그를 사용한다. 실제 Shop은 통화와 최소 화폐 단위를 저장하고 조직 회원을 먼저 확인한다.
 
 ## 한 목록을 작성하는 순서
 
@@ -37,7 +37,7 @@ let products = Product::available()
 | 재사용할 조회 | `Product::available()` | 조건을 만들 때 SQL을 실행하지 않는다. 분기는 독립적이고 실행 결과를 계획에 보관하지 않는다. |
 | 조건과 제외 | `.filter(\|p\| p.stock.gt(0))`, `.exclude(\|p\| p.archived)` | 시작과 체인의 클로저에 같은 타입을 추론한다. `filter_expr`와 `exclude_expr`는 저장한 식을 받는다. |
 | 한 행 | `.get(id)`, `.first()`, `.one()` | 기존 조건 안에서 키를 찾는다. 첫 행은 없을 수 있다. 정확한 단건은 없음과 복수를 구별하고 중복일 때 자식을 읽지 않는다. |
-| 여러 키 | `.get_many(&ids)` | 키 공개를 확인하고 한도에 맞게 분할한다. 누락·가림 위치, 중복과 요청 순서를 보존한다. |
+| 여러 키 | `.get_many(&ids)` | 모델과 고정 열의 이름 있는 결과에서 키 공개를 확인하고 한도에 맞게 분할한다. 누락·가림 위치, 중복과 요청 순서를 보존한다. |
 | 범위 | `.offset(20).limit(10).await?` | 실행 전까지 지연한다. 같은 인자 재지정은 교체다. 0도 권한을 검사한다. 범위에 수정·삭제·잠금을 허용하지 않는다. |
 | 전체 | `.all().await?` | 저장 조회의 전체 수집은 명시한다. 범위의 `all`은 재사용이 필요한 경우 유지한다. 동적 권한 목록의 기존 한도를 우회하지 않는다. |
 | 번호 페이지 | `.page((1, 20))` | 번호는 1부터, 다음 행 하나로 has_next를 판정한다. 등록된 크기가 있는 리소스는 `.page(1)` 가능. 전체 건수는 별도 `count`다. |
@@ -48,8 +48,8 @@ Rust의 [IntoFuture](https://doc.rust-lang.org/std/future/trait.IntoFuture.html)
 
 ### 정렬, NULL과 조건 이름
 
-- `order_by`는 매번 이전 정렬을 바꾼다. 방향을 생략한 열은 내림차순이다. 명시적인 열의 `asc()`와 `desc()`, 여러 키의 튜플, 열 상수와 `cols()`를 유지한다. 조립한 정렬식은 `order_by_expr`로 전달한다. 쿼리의 asc·desc·then_by·then_asc·then_desc는 기본 API에서 정리한다.
-- 명시적 순서를 지우는 `clear_ordering()`은 고급 기능으로 둔다. 기본 키 동점 기준과 등록 기본값을 보존한다. 정렬 미지정 시 일반 목록의 기본 키 내림차순 통일은 기존 first·커서의 순서가 바뀌므로 이전 영향을 확인한다. UUID는 생성시각을 보장하지 않는다. 표시 순서를 위해 추가한 키가 집계나 순위의 동점을 바꾸지 않는다.
+- `order_by`는 매번 이전 정렬을 바꾼다. 방향을 생략한 열은 내림차순이다. 명시적인 열의 `asc()`와 `desc()`, 여러 키의 튜플, 열 상수와 `cols()`를 유지한다. 조립한 정렬식은 `order_by_expr`로 전달한다. 쿼리에서 이전에 쓰던 asc·desc·then_by·then_asc·then_desc는 제거했다. 조건부 동점 기준은 정렬식을 조립한 뒤 `order_by_expr(keys.as_slice())`로 전달한다.
+- 명시적 순서를 지우는 `clear_ordering()`은 고급 기능으로 둔다. 기본 키 동점 기준과 등록 기본값을 보존한다. 정렬을 지정하지 않은 직접 조회의 기본 키 순서는 오름차순이고, 리소스는 등록한 순서 또는 기본 키 내림차순을 따른다. 기존 첫 행과 저장된 커서의 순서를 유지하기 위한 결정이다. 두 경로에서 같은 순서가 필요하면 열을 직접 지정한다. UUID는 생성시각을 보장하지 않는다. 표시 순서를 위해 추가한 키가 집계나 순위의 동점을 바꾸지 않는다.
 - `exclude`는 일치한 행을 집합에서 제외한다. 예를 들어 `exclude(|p| p.acknowledged.eq(Some(true)))`는 false와 NULL을 남긴다. `!`는 SQL의 NOT을 유지한다. 사용자와 조직 제한은 두 연산의 바깥에 둔다.
 - 예약 이름과 잘못된 타입은 호출 또는 선언 위치에서 안내한다. 정렬을 생략할 수 있는 count·exists에서도 잘못된 선택 열이나 접근을 통과시키지 않는다. DISTINCT의 기준에 숨은 키를 넣지 않는다.
 
@@ -83,21 +83,40 @@ let brief = Product::available().select::<ProductCard>().first().await?;
 
 단일 원본 결과 타입은 모델을 다시 적지 않아도 된다. 여러 모델이 공유하는 NamedRef는 원본을 명시한다. 결과 타입은 직접 쓰기 권한을 만들지 않는다. 보호된 모델은 해당 권한 조회에서 결과를 선택한다. `ProductCard`의 형태를 고르는 일과 관계의 조회 전략을 구별한다. 단일 관계 중첩, 선택 관계의 Option, 여러 관계의 Vec, DTO·별칭·표시 변환은 실제 JSON 형식과 스키마를 대조한다.
 
-### 지연 관계 실험
+### 필요한 시점에 읽는 단일 관계
 
 ```rust
 let product = Product::get(id).await?;
-let name = product.category.shelf.name.await?;
+let name = product.load(|p| p.category.shelf.name).await?;
 let loaded = Product::with(|p| p.category.shelf).get(id).await?;
-let already_loaded = loaded.category.shelf.name;
+let already_loaded = &loaded.category.shelf.name;
 ```
 
-위 예시는 필수 관계를 가정한 목표다. 조회 결과가 아직 없을 때 마지막 한 번의 await로 관계 경로를 읽는 방식을 먼저 실험한다. 일반적인 필드 접근·직렬화·Deref 안에 대기나 동기식 DB 호출을 숨기지 않는다. 실제 필드 타입, 기존 모델의 키·저장 의미, 소유권, 오류 전달과 코드 생성 비용을 함께 확인한다. 둘을 안전하게 구별하기 어렵다면 `product.load(|p| p.category.shelf.name).await?` 형태의 명시적 경로를 검증한다.
+여기서는 두 관계가 모두 필수다. 일반 모델의 `Ref<T>`는 저장·직렬화·비교에 사용하는 복사 가능한 키다. 일반 필드 접근은 이미 데이터가 있는 객체의 값을 읽는다. 지연 로딩은 `load`로 경로를 선택하고 마지막에 한 번 기다린다. 출력 타입은 필드와 경로의 NULL 가능성으로 결정한다. `let name: String`처럼 타입을 반복할 필요가 없다.
 
-[Django의 FETCH_PEERS](https://docs.djangoproject.com/en/6.1/releases/6.1/)를 참고해 Single(개별), Peers(현재 결과 묶음의 첫 접근), Strict(추가 읽기 거절)를 구분한다. 일반 목록의 Peers 기본값은 일부만 접근하는 경우의 과잉 수신과 메모리를 측정해 판단한다. 다중 관계에는 별도 사전 로딩이 필요할 수 있다. 다른 요청·등록·조직·트랜잭션 사이에 값을 공유하지 않는다. 중복·동시 접근, 취소, 오류와 재시도, 변경 뒤의 무효화, 스트림 묶음 해제를 확인한다. 한 시점의 일관성이 필요하면 열린 스냅샷에서 명시적으로 미리 읽는다.
+`product.category.shelf.name.await?`를 일반 모델에 넣으려면 키로부터 모델마다 다른 지연 객체를 만들어 참조를 돌려주거나, 조회 결과 자체를 별도 타입으로 바꿔야 한다. 전자는 일시적으로 만든 객체에 유효한 참조를 제공하기 어렵고 후자는 기존 키 필드와 타입, 앱의 함수 인자와 직렬화 의미를 바꾼다. 그래서 열 경로를 구성할 때만 모델별 열 묶음을 이용한다. `Deref`나 직렬화 안에서는 DB 작업을 하지 않는다.
+
+[Django FETCH_PEERS](https://docs.djangoproject.com/en/6.1/releases/6.1/)와 마찬가지로, 묶음에서 첫 접근이 있을 때만 요청한 값을 읽는 전략을 제공한다. [지연된 열 읽기](RELATION_PATHS.md#필요할-때-한-열-읽기)는 현재 부모 범위의 **특정 경로**에만 적용한다. `Single`은 그중 한 행, `Peers`는 반환한 행, `Strict`는 추가 접근 거절이다. 전체 모델 목록이나 전체 자식 컬렉션을 자동으로 읽지 않는다. 다중 관계에는 부모별로 한도를 줄 수 있는 사전 로딩을 쓴다.
+
+실제 페이지에 필요한 관계가 정해져 있으면 `with` 또는 `prefetch`로 같은 스냅샷 안에서 끝낸다. `fetch_mode`는 범위·번호 페이지·단건 모델 조회에서 선택한다. 보호된 리소스는 누락 가능한 필드와 정책을 이해하는 리소스 조회를 유지한다. 스트리밍에는 결과 전체를 보관하는 묶음 캐시를 만들지 않는다.
 
 ## 계산, 저장 및 운영
 
+[Shop의 구매자 순위](../examples/shop/src/approval.rs)는 통화별로 같은 사용자의 승인 주문을 모은다. 집계의 별칭은 출력과 정렬에서 재사용한다.
+
+```rust
+let total = Purchase::TOTAL_MINOR.sum().named("total");
+let groups = approved
+    .group_by(|p| (p.currency, p.buyer))
+    .annotate(|p| (p.id.count(), total))
+    .order_by_expr(total.desc())
+    .top_per(|p| p.currency, 10);
+let rows = cmd.run(groups.all()).await?;
+```
+
+그룹을 만들지 않은 `annotate`는 부모마다 관계별 값을 계산한다. 예를 들어 `Show::annotate(|s| (s.tickets.count(), s.speakers.count()))`는 입장권 수와 발표자 수를 서로 곱하지 않는다. 같은 조건에서 `first`, `get`, `one`과 `count`·`exists`를 사용할 수 있다. 건수와 존재 여부는 원본 부모 기준이다. 그룹의 `annotate`는 그룹 키와 결과 지표를 돌려준다.
+
+- 셀렉터 클로저는 조립할 때 한 번 실행한다. 준비한 값에는 `values_expr`, `aggregate_expr`, `group_by_expr`, `annotate_expr`, `top_per_expr`를 쓴다. 조건부 집계의 `measure.filter(predicate)`는 해당 지표에 적용할 SQL 조건이다. 부모 조회에 거는 필터와 의미가 다르다.
 - 기본 집계의 클로저, 조건부 집계, 관계별 독립 집계, group_by·annotate·top_per, 순위 및 누적 윈도 함수, 상관 서브쿼리, 집합과 스트리밍을 보존한다. 반복된 금액도 각각 한 건이다. 열·식 별칭을 정렬과 재사용에 연결한다.
 - 일반 문자열 변환과 검색, NULL·날짜·숫자·JSON 표현식, 사용자 Lookup을 조합한다. 사용자 DB 함수는 타입·인자 수·NULL·지원 엔진과 참조 열을 검사하고 값은 바인딩한다. 함수 선언은 DB 서버의 함수 설치를 대신하지 않는다. 문자열의 임의 크기 상한을 만들지 않는다. DB별 함수·집계 확장은 명시된 표현 범위에서 제공하고 지원하지 않는 동작은 거절한다.
 - 일반 CRUD는 현재 앱에서 자동 실행한다. 여러 변경은 `atomic` 블록 또는 `#[atomic]` 함수로 묶는다. 중첩은 저장점이다. 인증한 읽기에는 `ctx.read`, 명시한 작업에는 `cmd.run`과 `tx.run`을 활용한다. 별도의 in_tx 진입점은 보류한다. 고유 키 저장, 대량 쓰기, 잠금, 버전·감사, 재시도와 커밋 결과 불명을 보존한다.

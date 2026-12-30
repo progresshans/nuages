@@ -4,7 +4,7 @@
 
 ### 공개 QuerySet 재설계
 
-**진행 중** · [합의한 문법과 검증 경계](QUERYSET.md) · [관계 전략 비교](ORM_PERFORMANCE.md) · [기존 34개 항목](ORM_CHECKLIST.md)
+**구현 통합 · 후보 검증 중** · [공개 문법과 검증 경계](QUERYSET.md) · [관계 전략 비교](ORM_PERFORMANCE.md) · [기존 34개 항목](ORM_CHECKLIST.md)
 
 | 순서 | 병렬 개발과 합류 | 실제 결과로 확인할 일 |
 | --- | --- | --- |
@@ -14,6 +14,14 @@
 | 4 | 관계 로딩·중첩 결과를 통합하고 지연 조회·묶음 접근의 비용을 실험한다. | Board 댓글 제한·전체 건수, Shop 순위·관계·권한, 단건·목록의 SQL과 메모리 |
 | 5 | 고급 보고서와 사용자 함수, 저장·트랜잭션 경계를 확인하고 대체된 API를 정리한다. | 외부 앱에서 실제 결과를 소비하고 잘못된 호출을 거절하는지, 기존 DB 이력과 복구 경로가 유지되는지 |
 | 6 | 통합한 후보에 필요한 엔진과 독립 앱 검사를 모으고 공개 예제·이전 안내·검증 범위를 갱신한다. | 경량 PR 검사와 집중 검증의 커밋을 구분한다. 기존 API를 유지하기 위한 검증 수치를 목표로 두지 않는다. |
+
+#### 적용한 동작과 검증 경계
+
+- [공통 실행기](../crates/nuages/src/data/execute.rs), [결과 타입](../crates/nuages/src/data/named.rs)과 [열 선택](../crates/nuages/src/data/values.rs)이 같은 원본과 권한을 유지한다. [조회 이전](UPGRADING.md#공개-queryset으로-이전할-때)에는 조건식, 정렬, 범위, 번호와 커서의 변경을 함께 적용한다.
+- [Shop](../examples/shop/src/catalog.rs)은 조직 회원을 확인한 뒤 결과 타입으로 카탈로그를 읽고, [Books](../examples/books/src/authors.rs)는 저자의 페이지를 실제 관계 데이터로 검증한다. [Board](../examples/board/examples/discussion/tags.rs)는 권한 조회에서 미리보기와 전체 집계를 분리한다. 저장 모델의 관계 조회로 등록 정책을 건너뛰지 않는다.
+- [관계 조건과 로딩](RELATION_PATHS.md)은 부모 행과 자식의 개수, 보이는 필드와 관계의 비용을 따로 검사한다. [SQL 비교](ORM_PERFORMANCE.md)는 SQLx 클라이언트의 네트워크 실험과 Nuages를 통해 실제 결과를 읽은 비용을 구분한다.
+
+[통합 소스](https://github.com/progresshans/nuages/tree/3801e88317471cc972f6ec20a48c01776d148873)의 [서버 DB·설치·복구 검증](https://github.com/progresshans/nuages/actions/runs/52737649313)을 시작했다. [실제 주문 목록](../examples/shop/src/orders.rs)은 직접 ID를 모으는 코드를 관계 일괄 조회로 바꿨다. [독립 앱 Lantern](../dev/lantern/src/desk.rs)은 질문의 제목과 ID만 읽는 사용자별 추천 목록을 시험한다. [Orchard](../dev/orchard/README.md)는 원래의 런타임과 앱을 보존하고, 후보 런타임에서는 허용한 조회 호출의 변경만 반영한다.
 
 기능별 브랜치는 검토 가능한 독립 단위부터 함께 열고 경량 CI와 Codex 검토를 확인한 뒤 일반 머지로 통합한다. 서버 DB와 설치 검사, 전체 조합은 관련된 통합 시점에만 실행한다. 다음 집중 분야는 모델·폼·응답 스키마·관리자의 통합 사용성이다.
 
@@ -33,7 +41,7 @@
 
 | 작업 | 검수 항목 | 구현과 소비 앱 |
 | --- | --- | --- |
-| 공개 타입과 확장 | [Q01~05](ORM_CHECKLIST.md#결과-타입과-조건) | `projection!` 결과를 소유한 채 변환할 수 있다. 기존 조회를 가리는 메서드를 선언에서 거절한다. 모델에서도 `filter_with`를 받고 [Shop의 미확인 주문](../examples/shop/src/orders.rs)은 NULL을 남기는 제외 조건을 사용한다. |
+| 공개 타입과 확장 | [Q01~05](ORM_CHECKLIST.md#결과-타입과-조건) | `projection!` 결과를 소유한 채 변환할 수 있다. 기존 조회를 가리는 메서드를 선언에서 거절한다. 모델과 체인에서 `filter`를 쓰고 [Shop의 미확인 주문](../examples/shop/src/orders.rs)은 NULL을 남기는 제외 조건을 사용한다. |
 | 읽기 | [Q06~16·Q34](ORM_CHECKLIST.md#읽기와-등록) | 단건·복수 키·범위의 동작을 맞췄다. [Board](../examples/board/src/views.rs)는 현재 사용자의 더 작은 페이지, [Supply](../examples/supply/src/stock_check.rs)는 키 순서가 있는 고정 결과를 쓴다. 사용자·조직·등록이 달라진 커서는 재사용할 수 없다. |
 | 관계와 보고서 | [Q17~22](ORM_CHECKLIST.md#관계집계와-스트리밍) | Books와 Lantern은 허용된 참조를 같이 읽는다. [Shop 지출표](../examples/shop/src/spending.rs)는 순위를 붙인 뒤 필요한 주문의 상품만 묶어 읽는다. Agenda와 Supply에서 대량 조회의 스냅샷 유지 시간과 최대 메모리를 함께 측정했다. |
 | 저장과 변경 | [Q23~30](ORM_CHECKLIST.md#저장과-이력) | Shop의 고유 키 저장과 부분 실패 복구를 확인하고, MySQL에서 키 하나가 충돌할 때도 행마다 다시 쓰던 비용을 줄였다. [초안 검토](DATABASES.md#자동-변경과-결정할-사항)는 번호·앱 이력에서 자동 변경과 작성자가 결정할 작업을 나눈다. Books와 Orchard에서 과거 앱을 실제로 전환했다. |
@@ -710,7 +718,7 @@ Board는 기존 앱 확장, Supply는 작은 매장의 공개·직원 화면, Sh
 ### P60 QuerySet과 기본 실행
 
 - 일반적인 모델 조회는 `Product::filter(...)`나 `Product::get(id)`로 시작한다. `objects()`와 DB 인자를 매번 요구하지 않는다. 모델 상수·열 묶음·클로저, 모델에 정의한 사용자 조회를 조합하고 직접 조회와 허용된 리소스 조회가 같은 조건을 공유한다.
-- 명시적인 정렬은 `order_by`로 교체하고 `then_by`로 이어 쓴다. 다중 열, NULL 순서, 기본 키 동점, DISTINCT·윈도·집계·커서와 Supply의 기존 목록 순서를 확인한다.
+- 명시적인 정렬은 `order_by`로 교체한다. 동점 기준은 현재 공개 API에서 하나의 튜플로 전달한다. 다중 열, NULL 순서, 기본 키 동점, DISTINCT·윈도·집계·커서와 Supply의 기존 목록 순서를 확인한다.
 - 요청, CLI, 워커와 테스트의 실행 문맥을 격리한다. 단일 작업은 자동으로 완료하고 여러 작업은 `atomic`과 중첩 세이브포인트로 묶는다. 취소·실패·별도 비동기 작업에서 잘못된 연결을 사용하지 않는다. Shop의 단건 결과에 한 행짜리 페이지를 만드는 코드가 사라져야 한다.
 
 ### P61 권한을 보존하는 조회
