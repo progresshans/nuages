@@ -64,7 +64,7 @@ impl<M: Model> JsonLookup<M> {
     }
 
     pub fn is_json_null(&self) -> Filter<M> {
-        self.kind().coalesce("").eq("null".to_owned())
+        self.kind().coalesce("").eq("null")
     }
 
     /// Read a JSON string only. Other kinds and strings containing NUL,

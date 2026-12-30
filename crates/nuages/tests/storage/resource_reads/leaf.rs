@@ -31,7 +31,7 @@ struct Entry {
 
 impl Policy for Entry {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
-        Self::TITLE.ne("internal".to_owned())
+        Self::TITLE.ne("internal")
     }
 }
 
@@ -157,10 +157,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
         .read_only()
         .api("/entries/")
         .page_size(2)
-        .nested(
-            Entry::LABEL,
-            label().narrow(|_| Label::TITLE.ne("staff".to_owned())),
-        )
+        .nested(Entry::LABEL, label().narrow(|_| Label::TITLE.ne("staff")))
         .order_by(Entry::TITLE.asc());
     let guarded = Resource::<Entry>::new()
         .name("leaf.guarded")
@@ -229,10 +226,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
 async fn deferred_grant(tx: &mut Transaction, ids: &[Key<Entry>]) -> Result<()> {
     let mut guarded = tx.resource::<Entry>("leaf.guarded")?;
     let missing = Key::<Entry>::new(999)?;
-    let empty = guarded
-        .refine(Entry::TITLE.eq("internal".into()))
-        .page(1)
-        .await?;
+    let empty = guarded.refine(Entry::TITLE.eq("internal")).page(1).await?;
     assert!(empty.items.is_empty() && !empty.has_next);
     for id in [missing, ids[2]] {
         assert!(matches!(guarded.get(id).await, Err(Error::NotFound)));

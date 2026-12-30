@@ -92,7 +92,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     }
     assert_eq!(
         all.clone()
-            .filter(Tag::NAME.eq("café".into()))
+            .filter(Tag::NAME.eq("café"))
             .count_on(&mut db)
             .await?,
         1
@@ -444,10 +444,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
             .exists_on(&mut db)
             .await?
     );
-    for invalid in [
-        Article::TITLE.contains("a\0b"),
-        Article::TITLE.eq("a\0b".to_owned()),
-    ] {
+    for invalid in [Article::TITLE.contains("a\0b"), Article::TITLE.eq("a\0b")] {
         assert!(matches!(
             visible.clone().filter(invalid).count_on(&mut db).await,
             Err(Error::Invalid("title"))

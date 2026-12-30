@@ -42,7 +42,7 @@ fn desk() -> Resource<Request> {
                 .sortable(Request::TITLE),
         )
         .page_size(1)
-        .narrow(|_| Request::TITLE.ne("Outside".into()))
+        .narrow(|_| Request::TITLE.ne("Outside"))
         .with_schema(
             Schema::new()
                 .field(Request::TITLE, FieldOptions::new().alias("headline"))

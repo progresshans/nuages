@@ -1,5 +1,22 @@
 # ORM 성능과 공개 API 사용성
 
+## 단일 관계의 중복과 왕복 비용
+
+2026-12-30 · [네 방식의 수치](reference/relation-comparison.csv) · [왕복 교정](reference/relation-network.csv) · [규모 확장](reference/relation-scale.csv) · [추가 JOIN 대조](reference/relation-paired.csv)
+
+SQLx 0.9.1, Rust 1.100.1 release, PostgreSQL 17.12와 MySQL 8.4.13에서 독립 클라이언트로 측정했다. 동일 VM의 TLS 스트림에 방향별로 전파 지연 절반과 전송률 상한을 적용했다. cap_mbps가 0이면 추가 상한이 없다. 지연·전송률은 통제한 조건이고 HTTP·풀 대기·최종 JSON·운영 동시 부하는 포함하지 않는다. 한 페이지 20개에 같은 4 KiB 브랜드 설명이 반복되는 경우의 중앙값(ms)이다. 각 지연 조건의 기본 비교는 8회 예열 후 96회씩 순서를 교차했다.
+
+| 엔진 · 추가 왕복 지연 · 대역폭 | 일반 JOIN | 별도 IN | ROW_NUMBER | CTE + UNION ALL |
+| --- | ---: | ---: | ---: | ---: |
+| PostgreSQL · 1 ms · 1 Gbps | 1.760 | 2.125 | 1.124 | 1.122 |
+| MySQL · 1 ms · 1 Gbps | 1.795 | 2.172 | 1.171 | 1.180 |
+| PostgreSQL · 1 ms · 100 Mbps | 7.779 | 2.526 | 1.532 | 1.540 |
+| MySQL · 1 ms · 100 Mbps | 7.781 | 2.554 | 1.544 | 1.543 |
+
+고유 키를 한 번만 읽으면 응답의 설명이 80 KiB에서 4 KiB로 감소하지만 한 번 더 왕복한다. 설명 열을 생략하면 일반 JOIN의 TLS 수신도 약 83.6 KB에서 1.3 KB로 줄었다. 윈도는 페이지 안의 브랜드별 첫 행에만 데이터를 붙인다. UNION ALL은 부모와 고유 브랜드를 함께 반환하고 정수 가격과 키를 다시 정렬한다. 둘 다 중복이 낮으면 이점이 작고 실행 계획과 복원 비용이 있다. 추가 COUNT로 전략을 추정하지 않는다.
+
+기본 실험 41,088회(열 축소, 내용 변경과 트랜잭션 포함 대조 등), 103,269개 상품·5,063개 브랜드의 확장 9,600회, 두 JOIN 순서 대조 5,760회다. OFFSET 200에서 MySQL의 브랜드 인덱스 조회는 220→20회로 줄었으나 PostgreSQL에서는 페이지 우선 방식이 더 느렸다. 결과의 조건·순위가 관계에 의존하는지 먼저 확인한다. 이 자료는 SQL 비교이며 Nuages 실행기 자체의 합격 결과는 아니다.
+
 ## 권한 조회와 묶음 쓰기 실측
 
 [첫 측정](https://github.com/progresshans/nuages/actions/runs/52443309111/job/162231441051) [e0bbda53](https://github.com/progresshans/nuages/tree/e0bbda53426cafc86d30afbe184fd34cd7bdaa8b)과 [변경 후 측정](https://github.com/progresshans/nuages/actions/runs/52446320877/job/162241310215) [e4d01029](https://github.com/progresshans/nuages/tree/e4d01029edde83111df147d4a00024ef5b67fe19)을 비교했다. Linux GitHub Actions의 `verify` 빌드다. 같은 입력과 검사 프로그램을 두 실행에서 사용했다. 러너가 달라질 수 있어 문장 수와 결과 정합성을 먼저 보고 지연은 참고 수치로 읽는다. SQL 수에는 Nuages가 보낸 문장을 포함한다. 드라이버의 트랜잭션 제어나 저장점 왕복까지 포함한 수치는 아니다.

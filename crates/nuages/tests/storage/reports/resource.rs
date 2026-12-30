@@ -101,8 +101,7 @@ impl ItemQueries {
     }
 
     fn stocked_in(self, category: &str) -> Self {
-        self.stocked()
-            .filter_with(|c| c.category.eq(category.into()))
+        self.stocked().filter_with(|c| c.category.eq(category))
     }
 }
 
@@ -203,7 +202,7 @@ pub(crate) fn register(app: App, published: bool) -> App {
         Resource::<Item>::new()
             .name("stock.labels")
             .read_as::<Labels>()
-            .narrow(|_| Item::CATEGORY.eq("B".into()))
+            .narrow(|_| Item::CATEGORY.eq("B"))
             .api("/stock-labels/"),
     )
 }
@@ -240,7 +239,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     // matching rows. A pre-existing filter must survive both named calls.
     let all: QuerySet<Item> = Item::stocked_in("A");
     assert_eq!(tx.count(&all).await?, 3);
-    let none = Item::filter(|c| c.category.eq("B".into())).stocked_in("A");
+    let none = Item::filter(|c| c.category.eq("B")).stocked_in("A");
     assert!(!tx.exists(&none).await?);
     let query = Item::query().filter(Item::scope(None)).stocked();
     assert_eq!(
@@ -378,7 +377,7 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
     let denied = STOCK
         .read(tx)?
         .group_by(c.category)
-        .order_by(c.id.count().filter(c.note.eq("public".into())).desc())
+        .order_by(c.id.count().filter(c.note.eq("public")).desc())
         .annotate(c.units.sum());
     assert!(matches!(
         assert_queries(0, denied.page(1)).await,
@@ -412,7 +411,7 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     let mut reset = STOCK.read(tx)?.stocked().desc(|i| i.units).clear_ordering();
     assert_eq!(reset.project_page(c.units, 1).await?.items, [2]);
     let mut items = STOCK.read(tx)?.stocked();
-    let branch = items.refine(c.category.eq("B".into())).desc(|c| c.units);
+    let branch = items.refine(c.category.eq("B")).desc(|c| c.units);
     let last = visible_page(branch, 2).await?;
     assert_eq!(
         last.items,
@@ -424,7 +423,7 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     );
     assert_eq!((last.page, last.has_next), (2, false));
     assert_eq!(
-        totals_for(items.refine(c.category.eq("B".into()))).await?,
+        totals_for(items.refine(c.category.eq("B"))).await?,
         [("B".into(), (2, Some(11)))]
     );
     assert_eq!(items.count().await?, 4);
@@ -441,7 +440,7 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     );
     assert_eq!(
         items
-            .aggregate(c.units.sum().filter(c.category.eq("B".into())))
+            .aggregate(c.units.sum().filter(c.category.eq("B")))
             .await?,
         Some(11)
     );
@@ -577,6 +576,19 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             items.aggregate(c.id.count().filter(c.price.gt(0))).await,
             Err(Error::Forbidden)
         ));
+        // The hidden value only appears in a later function argument.
+        db_function! { Unless(i64, i64) -> Option<i64> { sql_name = "nullif" } }
+        db_aggregate! { FirstNote(String) -> Option<String> { sql_name = "min" } }
+        assert!(matches!(
+            items
+                .aggregate(Unless::call(c.units, c.price).count())
+                .await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.aggregate(FirstNote::call(c.note)).await,
+            Err(Error::Forbidden)
+        ));
         let conditional = ValueExpr::when(c.price.gt(0), c.units.expr(), ValueExpr::literal(0));
         assert!(matches!(
             items.aggregate(conditional.sum()).await,
@@ -596,7 +608,7 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
         ));
         assert!(matches!(
             items
-                .aggregate(c.id.count().filter(c.note.eq("public".into())))
+                .aggregate(c.id.count().filter(c.note.eq("public")))
                 .await,
             Err(Error::Forbidden)
         ));

@@ -103,11 +103,7 @@ async fn scope_is_mandatory_for_reads_writes_and_nested_exists() -> Result<()> {
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
     assert!(!tx.exists(&owners).await?);
-    let disjunction = Query::new(
-        Item::OWNER
-            .belongs_to(b)
-            .or(!Item::SKU.eq("missing".into())),
-    );
+    let disjunction = Query::new(Item::OWNER.belongs_to(b).or(!Item::SKU.eq("missing")));
     assert_eq!(tx.count(&disjunction).await?, 2);
     let exclude_other = Item::exclude(|c| c.owner.belongs_to(b));
     assert_eq!(tx.keys(&exclude_other).await?, [local.id, second.id]);
@@ -276,7 +272,7 @@ async fn batch_changes_keep_scope_and_roll_back_earlier_chunks() -> Result<()> {
         Err(Error::Forbidden)
     ));
     assert_eq!(
-        tx.delete_where(&Item::filter(|i| i.sku.eq("foreign".into())))
+        tx.delete_where(&Item::filter(|i| i.sku.eq("foreign")))
             .await?,
         0
     );

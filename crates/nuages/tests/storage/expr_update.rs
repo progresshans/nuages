@@ -130,7 +130,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     assert!(matches!(overflow, Err(Error::Constraint)), "{overflow:?}");
     tx.rollback().await?;
     number::exercise(app, price.id).await?;
-    scalar::exercise(app, event.id).await?;
+    scalar::exercise(app, event.id, engine).await?;
     json_edit::exercise(app, event.id, engine).await?;
     related_writes(app).await?;
     batch::exercise(app).await

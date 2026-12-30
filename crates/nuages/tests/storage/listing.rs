@@ -126,7 +126,7 @@ where
             .api("/offer-preview/")
             .read_only()
             .narrow(|_| Offer::ARCHIVED.eq(false))
-            .narrow(|_| Offer::TITLE.lt("prod-0008".into()))
+            .narrow(|_| Offer::TITLE.lt("prod-0008"))
             .order_by(Offer::TITLE.asc())
             .page_size(5)
             .search(Offer::TITLE)
@@ -219,7 +219,7 @@ pub(super) async fn compare_flags(app: &Application, expected: Value) -> Result<
     let mut tx = app.snapshot().await?;
     let mut visible = tx
         .resource_for::<Offer, Flags>("catalog.feedback")?
-        .filter(Offer::MEMO.eq("review".into()));
+        .filter(Offer::MEMO.eq("review"));
     let (count, stats) = measure_queries(visible.count()).await;
     assert_eq!(
         (count?, stats.statements, stats.rows_returned),
@@ -227,7 +227,7 @@ pub(super) async fn compare_flags(app: &Application, expected: Value) -> Result<
     );
     assert_eq!(visible.aggregate(Offer::ID.count()).await?, 4200);
     assert_eq!(visible.page(200).await?.into_json(), expected);
-    let mut hidden = visible.refine(Offer::TITLE.eq("prod-0007".into()));
+    let mut hidden = visible.refine(Offer::TITLE.eq("prod-0007"));
     assert!(!hidden.exists().await?);
     assert!(hidden.first().await?.is_none());
     assert!(matches!(
@@ -258,7 +258,7 @@ pub(super) async fn exercise(app: &Application) -> Result<(Value, Value)> {
     assert_eq!(CHECKS.load(Relaxed), 20);
     assert!(matches!(
         tx.resource::<Offer>(name)?
-            .filter(Offer::NOTE.eq("internal".into()))
+            .filter(Offer::NOTE.eq("internal"))
             .count()
             .await,
         Err(Error::Forbidden)
@@ -336,7 +336,7 @@ async fn affected_columns(app: &Application) -> Result<()> {
 
     let mut tx = app.snapshot().await?;
     let mut preview = tx.resource::<Offer>("catalog.preview")?;
-    let mut last = preview.refine(Offer::TITLE.eq("prod-0007".into()));
+    let mut last = preview.refine(Offer::TITLE.eq("prod-0007"));
     assert_eq!(last.get(id).await?, *row);
     assert_eq!(last.first().await?.as_ref(), Some(row));
     assert_eq!(
@@ -347,18 +347,18 @@ async fn affected_columns(app: &Application) -> Result<()> {
     // Excluding a nonmatch must still require visibility of the input.
     let mut excluded = last
         .refine(Filter::all())
-        .exclude_with(|o| o.memo.eq("different".into()));
+        .exclude_with(|o| o.memo.eq("different"));
     assert_eq!(excluded.count().await?, 0);
     assert!(matches!(excluded.get(id).await, Err(Error::NotFound)));
     drop(excluded);
     assert!(matches!(
         last.refine(Filter::all())
-            .exclude(Offer::NOTE.eq("other".into()))
+            .exclude(Offer::NOTE.eq("other"))
             .count()
             .await,
         Err(Error::Forbidden)
     ));
-    let restricted = || Offer::MEMO.eq("review".into());
+    let restricted = || Offer::MEMO.eq("review");
     {
         let mut hidden = last.refine(restricted());
         assert!(matches!(hidden.get(id).await, Err(Error::NotFound)));
@@ -389,7 +389,7 @@ async fn affected_columns(app: &Application) -> Result<()> {
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            last.aggregate(Offer::ID.count().filter(Offer::MEMO.eq("review".into())))
+            last.aggregate(Offer::ID.count().filter(Offer::MEMO.eq("review")))
                 .await,
             Err(Error::Invalid(_))
         ));
