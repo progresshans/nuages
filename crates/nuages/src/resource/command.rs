@@ -280,7 +280,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     {
                         return Err(Error::NotFound);
                     }
-                    query.filter(crate::data::Filter::eq(via, parent.to_string().into())?)
+                    query.filter_expr(crate::data::Filter::eq(via, parent.to_string().into())?)
                 } else {
                     query
                 };

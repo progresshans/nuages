@@ -43,7 +43,7 @@ impl Policy<MySite> for Article {
 async fn released(ctx: ListView<Article, MySite>) -> Result<Response> {
     let posts = ctx
         .objects()
-        .filter(Article::PUBLISHED.eq(true))
+        .filter_expr(Article::PUBLISHED.eq(true))
         .page(ctx.page()?)
         .await?;
     ctx.json(posts)
@@ -124,14 +124,16 @@ async fn named_reports(
         Err(Error::Forbidden)
     ));
     let by_reporter = Article::AUTHOR.belongs_to(reporter).expr().coalesce(false);
-    let mut filtered = stories.refine(Filter::all()).exclude(by_reporter.eq(true));
+    let mut filtered = stories
+        .refine(Filter::all())
+        .exclude_expr(by_reporter.eq(true));
     assert!(matches!(
         assert_queries(0, filtered.count()).await,
         Err(Error::Forbidden)
     ));
     // NULL is a non-match for exclude, while the published row's hidden
     // input must still be removed before counting or looking up a key.
-    let mut unmarked = stories.exclude_with(|a| a.review_note.eq(Some("other".into())));
+    let mut unmarked = stories.exclude(|a| a.review_note.eq(Some("other".into())));
     assert_eq!(unmarked.aggregate(|a| a.id.count()).await?, 1);
     assert_eq!(unmarked.one().await?["id"], json!(draft));
     let rows = unmarked.select::<Headline>().get_many(&ids).await?;

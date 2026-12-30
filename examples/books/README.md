@@ -96,7 +96,7 @@ mod books;
 
 `#[schema(fields(...))]`에 표시할 필드를 나열한다. `Policy::scope`가 읽을 수 있는 행을 결정하고 `fields`가 직원 메모를 숨긴다. `allows`가 수정·삭제 가능 여부를 판정한다.
 
-[내 책 목록](books.rs)의 `mine`은 로그인한 사용자의 키를 확인한 뒤 `ctx.objects().filter_with(|b| b.owner.belongs_to(owner))`로 등록자 조건을 더한다. 다른 사람의 공개 도서도 이 목록에는 나오지 않으며 담당자도 자기 책만 본다. `mount`에서는 `let b = Book::cols();`로 열을 한 번 가져와 `b.title`을 검색과 관리자 목록에 함께 쓴다. 기존 `Book::TITLE`과 같은 열이다.
+[내 책 목록](books.rs)의 `mine`은 로그인한 사용자의 키를 확인한 뒤 `ctx.objects().filter(|b| b.owner.belongs_to(owner))`로 등록자 조건을 더한다. 다른 사람의 공개 도서도 이 목록에는 나오지 않으며 담당자도 자기 책만 본다. `mount`에서는 `let b = Book::cols();`로 열을 한 번 가져와 `b.title`을 검색과 관리자 목록에 함께 쓴다. 기존 `Book::TITLE`과 같은 열이다.
 
 ## 2. 변경 이력을 확인하고 실행하기
 

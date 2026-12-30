@@ -121,7 +121,7 @@ pub async fn monthly_sales(
     let at = Purchase::APPROVED_AT;
     let selected = approved.refine(at.in_local_month(first, time_zone)?);
     let items = totals_by_currency(&mut cmd, &selected).await?;
-    let undated_orders = dto::Count::new(cmd.count(&approved.filter(at.is_null())).await?)?;
+    let undated_orders = dto::Count::new(cmd.count(&approved.filter_expr(at.is_null())).await?)?;
     cmd.commit().await?;
     Ok(MonthlySales {
         month: month.to_owned(),

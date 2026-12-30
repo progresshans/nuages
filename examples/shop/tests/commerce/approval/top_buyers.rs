@@ -108,7 +108,7 @@ pub(super) async fn exercise(
     // Downgrading a still-active reviewer takes effect on the same session.
     let mut tx = app.transaction().await?;
     tx.scope(org)?;
-    let reviewer = Membership::query().filter(Membership::USER.belongs_to(manager));
+    let reviewer = Membership::query().filter_expr(Membership::USER.belongs_to(manager));
     let row = tx.one(&reviewer).await?;
     tx.update(
         &reviewer,

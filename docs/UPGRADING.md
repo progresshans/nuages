@@ -28,7 +28,7 @@
 2. **결과를 실제로 변환하는 앱을 빌드한다.** `projection!`의 마지막 추론 필드는 모델 열에 고정된 기본 타입 매개변수로 표현될 수 있다. 보통 `Card`와 `Card { ... }`를 그대로 쓴다. 선언을 분석하는 자체 매크로가 제네릭이 없다고 가정했다면 확인한다. 직접 작성한 `FromQuery`의 제네릭 제한은 유지한다.
 3. **결과 개수와 가림을 구분한다.** 한 행을 강제하면 `one`, 없을 때 `None`을 원하면 `first`를 쓴다. [묶음 키](MODELS.md#여러-키를-한-번에-조회하기)는 누락을 위치별로 처리한다. 임의의 행별 정책으로 필요한 필드가 달라지면 동적 JSON으로 읽는다. 사이트마다 정책 타입을 지정했다면 `ResourceHandle<Model, Site>` 또는 `tx.resource_for::<Model, Site>(name)?`를 사용한다.
 4. **페이지와 범위를 확인한다.** 권한 조회의 `page(n)`은 그대로다. [더 작은 페이지](MODELS.md#등록한-크기-안에서-페이지-선택하기)는 `page((n, size))`다. 페이지 메서드를 함수 포인터로 저장하거나 자체 트레이트로 감쌌다면 일반화된 인자 형식을 확인한다. 새 `limit`·`offset` 호출에서 `ReadScope`를 직접 import하거나 프렐류드를 사용한다. 커서는 등록과 권한, 조건 및 정렬을 보존한다.
-5. **NULL 의미를 선택한다.** `!predicate`의 SQL NOT은 유지된다. 일치한 집합만 빼고 NULL에 따른 미정 결과를 남겨야 할 때만 `exclude`나 `exclude_with`로 바꾼다. 여러 조건을 묶어서 제외하는 것과 조건마다 따로 제외하는 것은 다르다.
+5. **NULL 의미를 선택한다.** `!predicate`의 SQL NOT은 유지된다. 일치한 집합만 빼고 NULL에 따른 미정 결과를 남겨야 할 때만 `exclude`나 `exclude_expr`로 바꾼다. 여러 조건을 묶어서 제외하는 것과 조건마다 따로 제외하는 것은 다르다.
 6. **변경 전 검토한다.** [`migrations make --dry-run --review`](DATABASES.md#자동-변경과-결정할-사항)에서 제시한 후보를 확인하고, 필요한 옵션을 선택해 다시 미리 본다. 검토 성공은 적용할 수 있다는 뜻이 아니다. `migrations check`와 실제 적용·복구 절차는 유지한다.
 
 [실제 호출 비교](RESEARCH.md#조회와-변경-초안의-재검증) · [검수 범위](ORM_CHECKLIST.md)
@@ -147,7 +147,7 @@ P58까지 사용하던 단일 정렬은 유지한다. **여러 번 지정한 정
 
 기존 `Query<M>` 코드와 직접 작성한 조회 함수는 유지할 수 있다. 새 코드에서는 같은 타입의 `QuerySet<M>`과 [이름을 붙인 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)를 선택한다. 스키마와 데이터는 바뀌지 않는다.
 
-`ReadScope<M>`를 받는 함수의 `scope.filter(...)`와 정렬 호출은 그대로 사용한다. 트레이트 이름을 명시해 `ReadScope::filter(scope, condition)`처럼 호출했다면 공통 조합을 담당하는 `QueryScope::filter(scope, condition)`로 옮긴다. `QueryScope`는 `nuages::prelude`에 포함된다. 기존 조회에서 필터와 정렬을 이어갈 때는 앱의 확장 트레이트도 가져온다.
+`ReadScope<M>`를 받는 함수의 `scope.filter(...)`와 정렬 호출은 그대로 사용한다. 트레이트 이름을 명시해 `ReadScope::filter(scope, condition)`처럼 호출했다면 공통 조합을 담당하는 `QueryScope::filter_expr(scope, condition)`로 옮긴다. `QueryScope`는 `nuages::prelude`에 포함된다. 기존 조회에서 필터와 정렬을 이어갈 때는 앱의 확장 트레이트도 가져온다.
 
 ## P50 앱을 P58로 옮기기
 
@@ -513,11 +513,11 @@ P36에서 Rust 타입만 감싸도 기존 값이 새 검증을 통과하지 못�
 
 ## P21 이후 ORM 공개 API
 
-기존 `Product::query().filter(Product::STOCK.gt(0))`와 단일 `order_by` 호출을 유지할 수 있다. 새 표기만 도입하는 앱에는 모델 변경이나 데이터 이전이 필요 없다. [작성 예제](MODELS.md#모델에서-조건과-정렬-선택하기)
+조립된 조건은 `Product::filter_expr(Product::STOCK.gt(0))`처럼 넘긴다. 새 표기만 도입하는 앱에는 모델 변경이나 데이터 이전이 필요 없다. [작성 예제](MODELS.md#모델에서-조건과-정렬-선택하기)
 
 - `use nuages::prelude::*` 또는 `use nuages::data::Model`로 시작한다. `#[derive(Model)]`이 열 묶음을 만든다. 손으로 구현한 기존 모델에는 새 필수 항목이 없다. 앱이 이미 같은 이름의 함수를 정의했다면 `<Product as Model>::cols()` 또는 `<Product as Model>::filter(...)`로 선택한다.
 - 기존 조건을 유지할 때는 `query.filter_with(|p| ...)`를 쓴다. `Product::filter`는 새 조회를 시작한다. 기존 목록이나 보고서를 다시 시작하면 호출자가 앞에서 설정한 조건을 잃을 수 있다.
-- 필터와 `&`·`|`는 이제 필수 불리언 열도 받는다. 예전에 직접 변환하던 `query.filter(value.into())`에서 변환 대상이 모호하면 `query.filter(value)`로 전달하거나 먼저 `let condition: Filter<Product> = value.into();`로 타입을 지정한다.
+- 필터와 `&`·`|`는 이제 필수 불리언 열도 받는다. 예전에 직접 변환하던 `query.filter(value.into())`에서 변환 대상이 모호하면 `query.filter_expr(value)`로 전달하거나 먼저 `let condition: Filter<Product> = value.into();`로 타입을 지정한다.
 - 정렬을 여러 번 지정했다면 [P60 정렬 전환](#p60-정렬-호출-옮기기)을 확인한다. [행 범위](MODELS.md#정해진-행-수와-페이지-구분하기)를 쓸 때는 `Query<M>`에 먼저 조건과 정렬을 추가하고 마지막에 `limit`이나 `offset`을 호출한다. 결과를 반환하는 함수의 타입은 `nuages::data::BoundedRows<M>`이다.
 
 ## P21 표현식과 데이터 이전

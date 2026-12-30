@@ -28,7 +28,7 @@ struct Day {
 async fn schedule(tickets: impl ReadScope<Ticket>, page: u32) -> Result<Schedule> {
     let t = Ticket::cols();
     let groups = tickets
-        .filter_with(|t| t.status.eq("open") & t.follow_up.is_not_null())
+        .filter(|t| t.status.eq("open") & t.follow_up.is_not_null())
         .group_by(t.follow_up)
         .annotate((t.id.count(), t.id.count().filter(t.priority.eq(1))))
         .page(page)

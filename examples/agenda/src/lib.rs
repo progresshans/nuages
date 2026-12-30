@@ -209,7 +209,7 @@ fn guest_program() -> Resource<Event> {
 async fn schedule(ctx: &ListView<Event>) -> Result<Page<Program>> {
     let mut rows = ctx.objects().narrow(Event::TRACK.eq(ctx.param("slug")?));
     if let Some(term) = ctx.query::<&str>("q")?.filter(|s| !s.is_empty()) {
-        rows = rows.filter(Event::TITLE.contains(term));
+        rows = rows.filter_expr(Event::TITLE.contains(term));
     }
     rows.page_as::<Program>(ctx.page()?).await
 }

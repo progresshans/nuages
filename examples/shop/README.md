@@ -101,7 +101,7 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 
 [상품과 태그](src/models.rs)는 `Product::TAGS` 한 곳에서 중간 모델의 두 참조를 지정한다. 샘플 데이터는 `Product::TAGS.edit(&mut cmd, product.id)?.add(&tags)`로 연결하고, 상품 카드는 `#[from_query(many = Tag, through = Product::TAGS)]`로 태그를 묶어 읽는다. 같은 조직에서 직접 변경할 수 있는 연결만 이 방법으로 편집한다. [다대다 편집 조건](../../docs/MODELS.md#같은-다대다-관계-읽고-변경하기)
 
-[상품 상세](src/catalog.rs)는 확인한 명령의 범위에서 `cmd.run(Product::select::<ProductView>().get(id))`로 읽는다. 목록도 같은 `ProductView`에 정렬과 페이지를 적용한다. `FromQuery`가 분류 한 건과 태그 묶음을 선언하고, 가격과 재고는 십진 문자열로 반환한다. [주문](src/orders.rs)은 `#[queryset(Purchase)]`로 구매자 조건을 한 번 정의한다. `Purchase::owned_by(member.user).filter_with(...)`로 요청 키 조건을 더한다. [지출 확인](src/spending.rs)은 `PurchaseQueries`를 가져와 구매자와 요청한 주문 ID를 제한한 뒤 `.unacknowledged()`로 확인 전 주문만 갱신한다. 조직과 회원 자격은 먼저 확인한다.
+[상품 상세](src/catalog.rs)는 확인한 명령의 범위에서 `cmd.run(Product::select::<ProductView>().get(id))`로 읽는다. 목록도 같은 `ProductView`에 정렬과 페이지를 적용한다. `FromQuery`가 분류 한 건과 태그 묶음을 선언하고, 가격과 재고는 십진 문자열로 반환한다. [주문](src/orders.rs)은 `#[queryset(Purchase)]`로 구매자 조건을 한 번 정의한다. `Purchase::owned_by(member.user).filter(...)`로 요청 키 조건을 더한다. [지출 확인](src/spending.rs)은 `PurchaseQueries`를 가져와 구매자와 요청한 주문 ID를 제한한 뒤 `.unacknowledged()`로 확인 전 주문만 갱신한다. 조직과 회원 자격은 먼저 확인한다.
 
 ## 개인 지출 보고서
 

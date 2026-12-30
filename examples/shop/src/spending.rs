@@ -111,7 +111,7 @@ pub async fn acknowledge(
         return Err(Error::field("order_ids", "select_one_page"));
     }
     let unchecked = Purchase::owned_by(member.user)
-        .filter(Purchase::ID.is_in(selection.order_ids))
+        .filter(|p| p.id.is_in(selection.order_ids))
         .unacknowledged();
     let updated = cmd
         .update_where(

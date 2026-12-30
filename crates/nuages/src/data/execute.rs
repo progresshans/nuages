@@ -189,8 +189,8 @@ impl<M, V, Q> Selected<M, V, Q> {
 impl<M: Model, V, Q: QueryScope<M>> QuerySource<M> for Selected<M, V, Q> {}
 
 impl<M: Model, V, Q: QueryScope<M>> QueryScope<M> for Selected<M, V, Q> {
-    fn filter(self, condition: impl Into<Filter<M>>) -> Self {
-        Self::new(self.source.filter(condition))
+    fn filter_expr(self, condition: impl Into<Filter<M>>) -> Self {
+        Self::new(self.source.filter_expr(condition))
     }
     fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self {
         Self::new(self.source.order_by(order))

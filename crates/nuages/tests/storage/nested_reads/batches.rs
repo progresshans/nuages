@@ -44,7 +44,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     assert!(replies.items.is_empty() && count.is_none());
     let none = tx
         .resource::<Talk>("directory.Titles")?
-        .filter(Filter::none())
+        .filter_expr(Filter::none())
         .load_page(1)
         .await?;
     let (empty, stats) =
@@ -106,7 +106,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     let mut reviewer = app.snapshot_for(data.reviewer).await?;
     let mut closing = reviewer
         .resource::<Talk>("directory.Titles")?
-        .filter(Talk::TITLE.eq("Closing"));
+        .filter_expr(Talk::TITLE.eq("Closing"));
     assert!(closing.page(1).await?.items[0].get("id").is_none());
     assert!(matches!(closing.load_page(1).await, Err(Error::Forbidden)));
     let mut notes = reviewer.resource::<Note>(Note::NAME)?;

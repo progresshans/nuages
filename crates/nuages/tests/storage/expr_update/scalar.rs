@@ -149,7 +149,7 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
     assert_eq!(tx.count(&lines.refine(!eq)).await?, 0);
     let nonzero = lines.refine(net().compare_expr(Compare::Gt, Line::PRICE));
     assert_eq!(tx.count(&nonzero).await?, 3);
-    let parent = Event::query().filter(nonzero.related(Line::EVENT)?);
+    let parent = Event::query().filter_expr(nonzero.related(Line::EVENT)?);
     assert_eq!(tx.keys(&parent).await?, [event]);
     assert_eq!(
         tx.update_where(
@@ -268,7 +268,7 @@ async fn conversions(tx: &mut Transaction) -> Result<()> {
             .collect::<Vec<_>>(),
     )
     .await?;
-    let parse = Line::query().filter(Line::AISLE.eq("parse"));
+    let parse = Line::query().filter_expr(Line::AISLE.eq("parse"));
     let value = Line::CAPTION.expr().try_integer();
     assert_eq!(
         parse.project(value.clone()).page(tx, 1, 20).await?.items,
@@ -296,7 +296,7 @@ async fn integer_rates(tx: &mut Transaction) -> Result<()> {
             .collect::<Vec<_>>(),
     )
     .await?;
-    let rows = Line::query().filter(Line::AISLE.eq("rate"));
+    let rows = Line::query().filter_expr(Line::AISLE.eq("rate"));
     let dividend = Line::PRICE.expr();
     let divisor = Line::DISCOUNT.expr().null_if(0);
     let rate = dividend
@@ -359,7 +359,7 @@ async fn overflow(app: &Application) -> Result<()> {
         tx.rollback().await?;
     }
     let mut tx = app.snapshot().await?;
-    let query = Event::query().filter(Event::USED.eq(11));
+    let query = Event::query().filter_expr(Event::USED.eq(11));
     let too_large = Event::USED.expr() + i64::MAX;
     // A cast cannot convert a promoted SQLite REAL into valid text.
     assert!(matches!(
@@ -388,7 +388,7 @@ async fn overflow(app: &Application) -> Result<()> {
     for _ in 0..10 {
         units = units - large;
     }
-    let lost = Price::query().filter(units.eq(Whole::from_scaled(0)?));
+    let lost = Price::query().filter_expr(units.eq(Whole::from_scaled(0)?));
     assert!(matches!(tx.count(&lost).await, Err(Error::Constraint)));
     tx.rollback().await?;
     let mut tx = app.snapshot().await?;

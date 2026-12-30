@@ -97,7 +97,7 @@ pub(super) fn register(app: App, loads: Arc<AtomicUsize>) -> App {
                                     .await?;
                                 let notices = snapshot
                                     .resource::<Notice>("reports.notices")?
-                                    .filter(Notice::VISIBLE.eq(true))
+                                    .filter_expr(Notice::VISIBLE.eq(true))
                                     .count()
                                     .await?;
                                 Ok(stock + notices)

@@ -215,7 +215,7 @@ async fn stock_order_survives_clock_rollback() -> Result<()> {
     let mut tx = app.snapshot().await?;
     let by_code = tx
         .resource::<super::Product>("catalog.items")?
-        .filter(super::Product::SKU.eq(super::Sku("　A ".into())))
+        .filter_expr(super::Product::SKU.eq(super::Sku("　A ".into())))
         .first()
         .await?
         .ok_or(nuages::Error::NotFound)?;

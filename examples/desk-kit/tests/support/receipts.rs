@@ -45,7 +45,7 @@ pub async fn exercise(
     // notices installed by a particular host.
     let notices = report
         .resource::<Notice>(NOTICES)?
-        .filter(Notice::ID.is_in([Key::new(1)?, id.parse()?]));
+        .filter_expr(Notice::ID.is_in([Key::new(1)?, id.parse()?]));
     assert_eq!(
         assert_queries(1, desk_kit::counts(notices)).await?,
         (2, 1, 1)
