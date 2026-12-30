@@ -150,5 +150,5 @@ impl<M: LoadModel> QuerySet<M> {
     load_methods!(M::Empty, |query| query);
 }
 impl<M: LoadModel, S: Layout<M>> Selected<M, Loaded<M, S>> {
-    load_methods!(S, |selected: Self| selected.query);
+    load_methods!(S, |selected: Self| selected.source);
 }
