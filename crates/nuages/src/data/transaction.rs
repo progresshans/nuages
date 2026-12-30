@@ -241,9 +241,7 @@ impl Transaction {
         query: &'q QuerySet<M>,
     ) -> Result<Cow<'q, QuerySet<M>>> {
         self.authorize::<M>()?;
-        if !query.permits_relations(&self.storage.direct) {
-            return Err(Error::Forbidden);
-        }
+        query.check_dependencies(&self.storage.direct)?;
         if self.scope.is_none() && M::SCOPE.is_none() {
             return Ok(Cow::Borrowed(query));
         }

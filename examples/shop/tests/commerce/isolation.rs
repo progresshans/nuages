@@ -89,6 +89,23 @@ pub(super) async fn check(
     catalog.scope(fixture.org)?;
     catalog
         .run(async {
+            // A client that expands a row on demand can load a single
+            // related scalar without widening its organization's view.
+            let peers = Product::filter(|p| p.id.is_in([fixture.notebook, fixture.pen]))
+                .fetch_mode(FetchMode::Peers)
+                .order_by(|p| p.id.asc())
+                .limit(2)
+                .await?;
+            assert_eq!(peers.len(), 2);
+            let first = peers.iter().find(|p| p.id == fixture.notebook).unwrap();
+            let second = peers.iter().find(|p| p.id == fixture.pen).unwrap();
+            let slug = assert_queries(1, first.load(|p| p.category.organization.slug)).await?;
+            assert_eq!(slug.as_deref(), Some("demo"));
+            assert_eq!(
+                assert_queries(0, second.load(|p| p.category.organization.slug)).await?,
+                None
+            );
+
             let products = Product::filter(|p| p.tags.name.eq("Stationery"))
                 .with(|p| p.category.organization)
                 .prefetch(|p| (p.organization, p.tags));

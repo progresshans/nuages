@@ -120,7 +120,7 @@ pub async fn monthly_sales(
     let first: Date = format!("{month}-01").parse()?;
     let at = Purchase::APPROVED_AT;
     let selected = approved.refine(at.in_local_month(first, time_zone)?);
-    let items = totals_by_currency(&mut cmd, &selected).await?;
+    let items = totals_by_currency(&mut cmd, selected).await?;
     let undated_orders = dto::Count::new(cmd.count(&approved.filter_expr(at.is_null())).await?)?;
     cmd.commit().await?;
     Ok(MonthlySales {
@@ -135,13 +135,12 @@ pub async fn monthly_sales(
 /// it contains. A tie for tenth place goes to the smaller buyer key.
 pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<BuyerTotals> {
     let approved = approved_orders(&mut cmd, org).await?;
-    let p = Purchase::cols();
-    let total = p.total_minor.sum().named("total");
+    let total = Purchase::TOTAL_MINOR.sum().named("total");
     let groups = approved
-        .group_by((p.currency, p.buyer))
-        .annotate((p.id.count(), total))
+        .group_by(|p| (p.currency, p.buyer))
+        .annotate(|p| (p.id.count(), total))
         .order_by_expr(total.desc())
-        .top_per(p.currency, 10);
+        .top_per(|p| p.currency, 10);
     let rows = cmd.run(groups.all()).await?;
     let items = rows
         .into_iter()

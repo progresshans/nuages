@@ -2,11 +2,22 @@
 //! based on the requested scalar or tuple, even when all values are NULL.
 use super::*;
 
-pub(super) async fn storage() -> Result<()> {
+pub(super) async fn storage(ids: &[Key<Item>]) -> Result<()> {
     let base = Item::filter(|i| i.live).stocked().order_by(|i| i.units);
     let mixed = base
         .clone()
         .values(|i| (i.category, i.units, i.note.length()));
+    let (one, stats) = measure_queries(mixed.first()).await;
+    assert_eq!(one?, Some(("B".into(), 7, 6)));
+    assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+    let (ambiguous, stats) = measure_queries(mixed.one()).await;
+    assert!(matches!(ambiguous, Err(Error::MultipleObjects)));
+    assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    assert_eq!(
+        assert_queries(1, mixed.get(ids[4])).await?,
+        ("B".into(), 7, 6)
+    );
+    assert!(matches!(mixed.get(ids[2]).await, Err(Error::NotFound)));
     let first = assert_queries(1, mixed.page((1, 2))).await?;
     assert_eq!(
         first.items,
@@ -44,6 +55,11 @@ pub(super) async fn storage() -> Result<()> {
     let nulls = Item::values(|i| i.reserve).distinct();
     assert_eq!(nulls.count().await?, 1);
     assert_eq!(nulls.all().await?, [None]);
+    assert_eq!(nulls.first().await?, Some(None));
+    assert_eq!(nulls.one().await?, None);
+    let empty = nulls.filter(|i| i.units.gt(10));
+    assert_eq!(empty.first().await?, None);
+    assert!(matches!(empty.one().await, Err(Error::NotFound)));
     let pairs = Item::values(|i| (i.category, i.reserve)).distinct();
     assert_eq!(pairs.count().await?, 2);
     assert_eq!(pairs.all().await?, [("A".into(), None), ("B".into(), None)]);
@@ -72,6 +88,11 @@ pub(super) async fn storage() -> Result<()> {
 pub(super) async fn visible(mut source: impl ReadScope<Item>) -> Result<()> {
     let all = Filter::all;
     let key = CursorKey::generate()?;
+    {
+        let mut named = source.refine(all()).stocked().select::<Entry>();
+        assert_eq!(assert_queries(1, named.count()).await?, 4);
+        assert!(assert_queries(1, named.exists()).await?);
+    }
     let mut categories = source.refine(all()).values(|i| i.category).distinct();
     let page = assert_queries(1, categories.page(1)).await?;
     assert_eq!(page.items, ["A"]);
@@ -83,8 +104,25 @@ pub(super) async fn visible(mut source: impl ReadScope<Item>) -> Result<()> {
     ));
     assert!(categories.exists().await?);
     assert_eq!(categories.offset(1).limit(1).await?, ["B"]);
+    let id = source
+        .refine(all())
+        .filter(|i| i.units.eq(7))
+        .values(|i| i.id)
+        .one()
+        .await?;
+    let mut nulls = source.refine(all()).values(|i| i.reserve).distinct();
+    assert_eq!(nulls.first().await?, Some(None));
+    assert_eq!(nulls.one().await?, None);
+    drop(nulls);
     let visible = source.refine(all()).stocked().order_by(|i| i.units);
     let mut values = visible.values(|i| (i.category, i.units));
+    assert_eq!(values.first().await?, Some(("B".into(), 7)));
+    assert_eq!(values.get(id).await?, ("B".into(), 7));
+    assert!(matches!(
+        values.get(Key::new(i64::MAX)?).await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(values.one().await, Err(Error::MultipleObjects)));
     assert_eq!(values.count().await?, 4);
     assert_eq!(values.page((1, 1)).await?.items, [("B".into(), 7)]);
     let first = values.cursor_page(&key, None).await?;
@@ -120,6 +158,12 @@ pub(super) async fn restricted(app: &Application, tx: &mut Transaction) -> Resul
             Err(Error::Forbidden)
         ));
         let mut hidden = STOCK.read(tx)?.values(|i| i.price);
+        assert!(matches!(hidden.first().await, Err(Error::Forbidden)));
+        assert!(matches!(hidden.one().await, Err(Error::Forbidden)));
+        assert!(matches!(
+            hidden.get(Key::new(1)?).await,
+            Err(Error::Forbidden)
+        ));
         assert!(matches!(hidden.count().await, Err(Error::Forbidden)));
         assert!(matches!(
             hidden.cursor_page(&CursorKey::generate()?, None).await,
@@ -128,6 +172,10 @@ pub(super) async fn restricted(app: &Application, tx: &mut Transaction) -> Resul
         assert!(matches!(hidden.exists().await, Err(Error::Forbidden)));
         assert!(matches!(hidden.limit(0).await, Err(Error::Forbidden)));
         let mut denied = STOCK.read(tx)?.values(|i| i.note).distinct();
+        assert!(matches!(
+            denied.get(Key::new(1)?).await,
+            Err(Error::Forbidden)
+        ));
         assert!(matches!(denied.count().await, Err(Error::Forbidden)));
         assert!(matches!(denied.page(1).await, Err(Error::Forbidden)));
         let mut invalid = STOCK

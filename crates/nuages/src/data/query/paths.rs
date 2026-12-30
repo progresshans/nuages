@@ -12,6 +12,8 @@ use std::{any::TypeId, marker::PhantomData, ops::Deref, sync::Arc};
 
 mod joins;
 pub(in crate::data) use joins::ScalarJoins;
+mod order;
+pub(super) use order::{Aliases, JoinAliases, PathOrder};
 
 /// The SQL scalar type after following a nullable reference. A column
 /// which is already nullable retains its single Option layer.
@@ -172,15 +174,6 @@ where
     type Target = <R::Target as HasColumns>::PathColumns<Self>;
     fn deref(&self) -> &Self::Target {
         R::Target::path_columns::<Self>()
-    }
-}
-
-impl<M: Model, T, const I: usize> FieldPath<Root<M>, T, I> {
-    pub fn asc(self) -> super::Order<M> {
-        self.0.asc()
-    }
-    pub fn desc(self) -> super::Order<M> {
-        self.0.desc()
     }
 }
 

@@ -381,7 +381,11 @@ async fn affected_columns(app: &Application) -> Result<()> {
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            last.grouped(Offer::MEMO, Offer::ID.count()).await,
+            last.refine(Filter::all())
+                .group_by(|o| o.memo)
+                .annotate(|o| o.id.count())
+                .all()
+                .await,
             Err(Error::Invalid(_))
         ));
         assert!(matches!(

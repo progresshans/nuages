@@ -69,6 +69,11 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
 
     let pair = Employee::filter(|e| e.supervisor.name.eq("Alice") & e.backup.name.eq("Bob"));
     assert_eq!(tx.keys(&pair).await?, [d]);
+    let roles = Employee::order_by(|e| (e.supervisor.name.asc(), e.backup.name.asc(), e.id.asc()));
+    assert_eq!(tx.keys(&roles).await?, [d, e, c, alice, bob]);
+    // A supervisor key can be shared. A later term still breaks ties.
+    let reports = Employee::order_by(|e| (e.supervisor.id.asc(), e.id));
+    assert_eq!(tx.keys(&reports).await?, [e, d, c, bob, alice]);
     let staff = Employee::query();
     let team = staff
         .refine(Employee::SUPERVISOR.is_not_null())

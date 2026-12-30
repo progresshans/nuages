@@ -56,6 +56,9 @@ const INVALID: Error = Error::Invalid("cursor");
 type Sort = (&'static Field, SortDirection);
 
 fn order<M: Model>(query: &QuerySet<M>) -> Result<Vec<Sort>> {
+    if query.source.order.iter().any(|term| term.is_related()) {
+        return Err(Error::Invalid("cursor ordering requires local columns"));
+    }
     let mut fields = Vec::new();
     for sort in &query.source.order {
         let field = registered::<M>(sort.field())?;

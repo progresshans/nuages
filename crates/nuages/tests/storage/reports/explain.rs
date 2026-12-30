@@ -45,7 +45,7 @@ pub(super) async fn exercise(
     ));
 
     let talks = Talk::query();
-    let group = talks.group_by(Talk::EVENT);
+    let group = Talk::group_by(|t| t.event);
     let n = Talk::ID.count();
     let groups = tx.explain_grouped(&group, &n).await?;
     assert_eq!(

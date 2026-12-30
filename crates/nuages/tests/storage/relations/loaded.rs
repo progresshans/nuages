@@ -31,6 +31,8 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     assert_eq!(tickets[0].show.as_ref().unwrap().team.name, "A");
 
     let program = Show::prefetch(|s| (s.tickets, s.team)).with(|s| s.tickets.team);
+    assert_eq!(assert_queries(1, program.count()).await?, 4);
+    assert!(assert_queries(1, program.exists()).await?);
     let (page, stats) = measure_queries(program.page((1, 2))).await;
     let page = page?;
     // Two parents + one lookahead, four tickets and one team.
@@ -47,12 +49,20 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     let item = assert_queries(3, program.get(third)).await?;
     assert!(item.tickets.is_empty());
     let missing = Show::with(|s| s.lead);
+    assert!(matches!(
+        assert_queries(0, missing.count()).await,
+        Err(Error::Forbidden)
+    ));
 
     assert!(matches!(
         assert_queries(0, missing.limit(0).all()).await,
         Err(Error::Forbidden)
     ));
     let forbidden = Speaker::prefetch(|p| p.reviews);
+    assert!(matches!(
+        assert_queries(0, forbidden.exists()).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         assert_queries(0, forbidden.first()).await,
         Err(Error::Forbidden)

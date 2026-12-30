@@ -44,10 +44,9 @@ impl<M: Model, V: BatchResult<M>> Input<M> for View<V> {
     type Value = V;
 
     fn check(query: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
-        V::__validate(query, tx)?;
-        // Validate child joins even if the parent page will be empty.
-        Self::project(query, 0)?.select_sql(tx, "")?;
-        Ok(())
+        // The view's preflight already compiles every target join, even
+        // when the parent page will be empty.
+        V::__validate(query, tx)
     }
 
     fn project(query: &QuerySet<M>, level: usize) -> Result<JoinedQuery<'_, M, V>> {

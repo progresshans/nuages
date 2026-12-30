@@ -1,5 +1,6 @@
 //! A page joins only to-one relations. Collections are attached after the
 //! parent slice has been chosen and before the caller releases the transaction.
+use super::super::{Expr, paths::JoinAliases};
 use super::{
     BatchProjection, Column, Field, Model, Page, Projection, QuerySet, Relation, Row, Selection,
     SortDirection, Sql, Store, Transaction, db, ident, page, reference, registered, select,
@@ -25,6 +26,7 @@ pub struct JoinedQuery<'q, M, V> {
     pub(super) source: &'q QuerySet<M>,
     columns: Vec<super::SelectedFields>,
     joins: Vec<Box<AddJoin>>,
+    pub(super) aliases: JoinAliases,
     pub(super) order: Vec<(usize, &'static Field, SortDirection)>,
     pub(super) decode: Box<Read<V>>,
 }
@@ -104,6 +106,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
             source,
             columns: vec![fields.fields.clone()],
             joins: vec![],
+            aliases: JoinAliases::default(),
             order: vec![],
             decode: Box::new(move |row| fields.read(row)),
         }
@@ -197,13 +200,24 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
             return Err(Error::Invalid("relation projection alias"));
         }
         let on = match via {
-            JoinVia::Forward(field) => format!("q{level}.id = q{parent}.{}", ident(field.column)),
+            JoinVia::Forward(field) => {
+                // A filtered join may intentionally hide a target from
+                // this view. It cannot supply the direct path's order key.
+                let source = &targets.source.source;
+                if source.filters.is_empty()
+                    && matches!(&*source.scope.0, Expr::Constant(true))
+                    && source.organization.is_none()
+                {
+                    self.aliases.add::<T>(parent, level, field);
+                }
+                format!("q{level}.id = q{parent}.{}", ident(field.column))
+            }
             JoinVia::Reverse(field) => format!("q{level}.{} = q{parent}.id", ident(field.column)),
         };
         let query = QuerySet::clone(targets.source);
         if ordered {
             for term in &query.source.order {
-                let field = registered::<T>(term.field())?;
+                let field = registered::<T>(term.local_field()?)?;
                 if !T::COLUMNS.contains(&field.column) {
                     return Err(Error::Forbidden);
                 }
@@ -227,11 +241,13 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
             target.conditions(sql, tx.connection_mut().dialect(), level)
         }));
         self.joins.extend(targets.joins);
+        self.aliases.extend(targets.aliases);
         self.order.extend(targets.order);
         Ok(JoinedQuery {
             source: self.source,
             columns: self.columns,
             joins: self.joins,
+            aliases: self.aliases,
             order: self.order,
             decode: Box::new(move |row| {
                 let matched = row.0.try_get::<bool>(present.as_str())?;
@@ -252,6 +268,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
             source: self.source,
             columns: self.columns,
             joins: self.joins,
+            aliases: self.aliases,
             order: self.order,
             decode: Box::new(move |row| Ok(build((self.decode)(row)?))),
         }
@@ -300,7 +317,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     ) -> Result<Page<R>> {
         let source = tx.prepare(self.source)?;
         let sql = self.select_sql(tx, key)?;
-        page(tx, &source, sql, &self.order, window, decode).await
+        page(tx, &source, sql, &self.order, &self.aliases, window, decode).await
     }
 
     /// Execute only the joined page, without loading collections.

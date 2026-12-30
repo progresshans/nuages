@@ -67,10 +67,10 @@ impl<M, T> Column<M, T> {
         self.0
     }
     pub fn asc(self) -> Order<M> {
-        Order(self.0, SortDirection::ASC, PhantomData)
+        Order(self.0, SortDirection::ASC, PhantomData, None)
     }
     pub fn desc(self) -> Order<M> {
-        Order(self.0, SortDirection::DESC, PhantomData)
+        Order(self.0, SortDirection::DESC, PhantomData, None)
     }
 }
 
@@ -260,7 +260,12 @@ impl SortDirection {
 }
 
 /// One ordered column. Both ascending and descending orders default to NULL last.
-pub struct Order<M>(&'static Field, SortDirection, Marker<M>);
+pub struct Order<M>(
+    &'static Field,
+    SortDirection,
+    Marker<M>,
+    Option<paths::PathOrder>,
+);
 
 impl<M> Copy for Order<M> {}
 impl<M> Clone for Order<M> {
@@ -274,6 +279,22 @@ impl<M> Order<M> {
     }
     pub fn field(self) -> &'static Field {
         self.0
+    }
+    pub(crate) fn is_related(self) -> bool {
+        self.3.is_some()
+    }
+
+    fn path_id(self) -> Option<TypeId> {
+        self.3.map(|path| path.id)
+    }
+
+    /// Some consumers need a physical column on the source model itself.
+    /// Never interpret a same-named leaf as a local column.
+    fn local_field(self) -> Result<&'static Field> {
+        if self.is_related() {
+            return Err(Error::Invalid("ordering requires a local column"));
+        }
+        Ok(self.0)
     }
     pub fn descending(self) -> bool {
         self.1.descending
@@ -298,7 +319,7 @@ impl<M: Model> Order<M> {
         } else {
             SortDirection::ASC
         };
-        Ok(Self(registered::<M>(field)?, direction, PhantomData))
+        Ok(Self(registered::<M>(field)?, direction, PhantomData, None))
     }
 }
 
@@ -443,6 +464,12 @@ impl<M> std::ops::Not for Filter<M> {
 }
 
 impl<M: Model> Filter<M> {
+    // Keep key lookup in the ordinary filter path, including the resource
+    // check for key visibility when the output omits the primary key.
+    pub(crate) fn by_id(id: M::Id) -> Result<Self> {
+        Ok(Column::<M, M::Id>::__new(M::field("id")?).eq(id))
+    }
+
     /// A user-facing filter can depend only on fields visible on the current
     /// model. Related subqueries require a separately authorized scope.
     pub(crate) fn local_fields(&self) -> Result<Vec<&'static Field>> {
@@ -533,6 +560,7 @@ pub struct ModelSource<M> {
     order: Vec<Order<M>>,
     // Child queries are shared until this branch registers another path.
     loads: Option<Arc<load::Plan>>,
+    pub(super) fetch_mode: super::FetchMode,
 }
 
 impl<M> Clone for QuerySet<M> {
@@ -551,6 +579,7 @@ impl<M> QuerySet<M> {
             filters: self.source.filters.iter().cloned().chain(extra).collect(),
             order: self.source.order.clone(),
             loads: self.source.loads.clone(),
+            fetch_mode: self.source.fetch_mode,
         })
     }
 }
@@ -563,6 +592,7 @@ impl<M: Entity> QuerySet<M> {
             filters: Vec::new(),
             order: Vec::new(),
             loads: None,
+            fetch_mode: super::FetchMode::Single,
         })
     }
     /// Return a narrower branch, keeping this query and its ordering reusable.
@@ -580,8 +610,21 @@ impl<M: Entity> QuerySet<M> {
     crate::data::column_selectors!(M);
 
     // Even an EXISTS nested under OR or NOT can reveal protected rows.
-    pub(super) fn permits_relations(&self, storage: &HashSet<TypeId>) -> bool {
-        self.all_relations(|model, _| storage.contains(&model))
+    pub(super) fn check_dependencies(&self, storage: &HashSet<TypeId>) -> Result<()> {
+        if !self.all_relations(|model, _| storage.contains(&model)) {
+            return Err(Error::Forbidden);
+        }
+        // A count, existence probe or exact key lookup can skip ORDER BY.
+        // Check all caller terms even after a primary-key tie breaker.
+        for &term in &self.source.order {
+            if let Some(path) = term.3
+                && !path.allowed(term.field(), storage)
+            {
+                return Err(Error::Forbidden);
+            }
+            check_sortable(term.field())?;
+        }
+        Ok(())
     }
 
     fn all_relations(&self, permits: impl Fn(TypeId, &str) -> bool) -> bool {
@@ -657,7 +700,17 @@ impl<M: Model> QuerySet<M> {
     }
 
     fn order_terms(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
-        if !self.explicit_order(sql, dialect, level)? {
+        self.order_with(sql, dialect, level, None)
+    }
+
+    fn order_with(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        level: usize,
+        aliases: Option<&dyn paths::Aliases>,
+    ) -> Result<()> {
+        if !self.write_order_with(sql, dialect, level, true, aliases)? {
             Self::implicit_order(sql, level);
         }
         Ok(())
@@ -681,11 +734,36 @@ impl<M: Model> QuerySet<M> {
         level: usize,
         more: bool,
     ) -> Result<bool> {
-        for (i, Order(field, direction, _)) in self.source.order.iter().enumerate() {
+        self.write_order_with(sql, dialect, level, more, None)
+    }
+
+    fn write_order_with(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        level: usize,
+        more: bool,
+        aliases: Option<&dyn paths::Aliases>,
+    ) -> Result<bool> {
+        for (i, &Order(field, direction, _, path)) in self.source.order.iter().enumerate() {
             if i > 0 {
                 sql.push(", ");
             }
-            order_term(sql, dialect, level, field, *direction, field.nullable)?;
+            if let Some(path) = path {
+                direction.write(sql, dialect, true, |sql| {
+                    path.write(
+                        sql,
+                        dialect,
+                        level,
+                        self.source.organization,
+                        field,
+                        aliases,
+                    )
+                })?;
+                // Many parents may point at the same related primary key.
+                continue;
+            }
+            order_term(sql, dialect, level, field, direction, field.nullable)?;
             if field.kind.is_key() {
                 return Ok(true);
             }
@@ -729,6 +807,13 @@ impl<M: Model> QuerySet<M> {
     }
 }
 
+fn check_sortable(field: &Field) -> Result<()> {
+    if field.kind == Kind::Document {
+        return Err(Error::Invalid("JSON document ordering"));
+    }
+    Ok(())
+}
+
 fn order_term(
     sql: &mut Sql,
     dialect: Dialect,
@@ -737,9 +822,7 @@ fn order_term(
     direction: SortDirection,
     nullable: bool,
 ) -> Result<()> {
-    if field.kind == Kind::Document {
-        return Err(Error::Invalid("JSON document ordering"));
-    }
+    check_sortable(field)?;
     let column = format!("q{level}.{}", ident(field.column));
     direction.column(sql, dialect, &column, nullable)
 }
@@ -1176,7 +1259,7 @@ impl<M: Model> QuerySet<M> {
                 .visit_local(&mut |field| registered::<M>(field).map(drop))?;
         }
         for order in &self.source.order {
-            registered::<M>(order.field())?;
+            registered::<M>(order.local_field()?)?;
         }
         let mut sql = db::query("SELECT q0.* FROM (SELECT ");
         sql.push(projection)

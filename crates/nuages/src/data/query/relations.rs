@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod batch;
+mod validation;
 pub use batch::BatchProjection;
 mod eager;
 mod filters;
@@ -290,6 +291,7 @@ fn joined_order<M: Model>(
     sql: &mut Sql,
     dialect: Dialect,
     relation_order: &[(usize, &'static Field, SortDirection)],
+    aliases: &super::paths::JoinAliases,
     query: &QuerySet<M>,
 ) -> Result<()> {
     for &(level, field, direction) in relation_order {
@@ -297,7 +299,7 @@ fn joined_order<M: Model>(
         super::order_term(sql, dialect, level, field, direction, true)?;
         sql.push(", ");
     }
-    query.order_terms(sql, dialect, 0)
+    query.order_with(sql, dialect, 0, Some(aliases))
 }
 
 async fn page<M: Model, T: Send>(
@@ -305,6 +307,7 @@ async fn page<M: Model, T: Send>(
     query: &QuerySet<M>,
     mut sql: Sql,
     relation_order: &[(usize, &'static Field, SortDirection)],
+    aliases: &super::paths::JoinAliases,
     window: ProjectionWindow,
     decode: impl Fn(&Row) -> Result<T> + Send,
 ) -> Result<Page<T>> {
@@ -312,7 +315,7 @@ async fn page<M: Model, T: Send>(
     let dialect = conn.dialect();
     query.predicates(&mut sql, dialect)?;
     sql.push(" ORDER BY ");
-    joined_order(&mut sql, dialect, relation_order, query)?;
+    joined_order(&mut sql, dialect, relation_order, aliases, query)?;
     let numbered = match window.0 {
         ProjectionSpan::Page(number, size) => {
             let (limit, offset) = paging(number, size)?;
@@ -447,11 +450,11 @@ impl Transaction {
                 && !distinct
             {
                 if !links.explicit_order(sql, dialect, link_level)? {
-                    joined_order(sql, dialect, &children.order, &targets)?;
+                    joined_order(sql, dialect, &children.order, &children.aliases, &targets)?;
                     sql.push(format!(", q{link_level}.id ASC"));
                 }
             } else {
-                joined_order(sql, dialect, &children.order, &targets)?;
+                joined_order(sql, dialect, &children.order, &children.aliases, &targets)?;
             }
             Ok(())
         };
@@ -515,8 +518,22 @@ impl Transaction {
         if ids.is_empty() || bounds.limit == Some(0) {
             return Ok(grouped);
         }
-        let range_binds = usize::from(offset > 0) + usize::from(end.is_some());
-        let width = batch_width(dialect, sql.bind_count() + range_binds)?;
+        // A window's sort keys are already in the statement prefix. For
+        // an unbounded batch, scoped path lookups bind after the key list.
+        let suffix_binds = if ranged {
+            usize::from(offset > 0) + usize::from(end.is_some())
+        } else if targets.source.order.iter().any(|term| term.is_related())
+            || through
+                .as_ref()
+                .is_some_and(|(links, _)| links.source.order.iter().any(|term| term.is_related()))
+        {
+            let mut suffix = db::query("");
+            order(&mut suffix)?;
+            suffix.bind_count()
+        } else {
+            0
+        };
+        let width = batch_width(dialect, sql.bind_count() + suffix_binds)?;
         let mut keys = ids.to_vec();
         keys.sort_unstable_by_key(|k| k.object_id());
         keys.dedup();

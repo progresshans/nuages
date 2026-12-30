@@ -865,7 +865,11 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     assert_eq!(rows[0], rows[2]);
     assert!(rows[1].is_none());
     assert!(matches!(
-        features.grouped(Feature::STORY, Feature::ID.count()).await,
+        features
+            .group_by(|f| f.story)
+            .annotate(|f| f.id.count())
+            .all()
+            .await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(

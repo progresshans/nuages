@@ -330,8 +330,16 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     /// Build an ordered report over visible keys. An aggregate used in
     /// HAVING or sorting needs the same access as a returned measure.
     /// The resource retains its row filters, organization and page size.
-    fn group_by<K: Selection<M>>(self, keys: K) -> Groups<M, K, Self> {
-        Groups::new(self, keys)
+    fn group_by<K: Selection<M>>(self, select: impl FnOnce(&M::Columns) -> K) -> Groups<M, K, Self>
+    where
+        M: HasColumns,
+    {
+        self.group_by_expr(select(M::cols()))
+    }
+
+    /// Group by previously selected visible columns on this source.
+    fn group_by_expr<K: Selection<M>>(self, keys: K) -> Groups<M, K, Self> {
+        Groups::from_keys(self, keys)
     }
 
     #[doc(hidden)]
@@ -339,21 +347,6 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         &mut self,
         group: Groups<M, K, (), A>,
         number: Option<PageRequest>,
-    ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
-
-    /// Return all groups in the typed keys' order.
-    fn grouped<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        keys: K,
-        measures: A,
-    ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send;
-
-    /// Page groups after aggregation at the default or a smaller size.
-    fn grouped_page<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        keys: K,
-        measures: A,
-        number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
 
     /// Choose a page's typed columns once from the model's column handles.
@@ -388,14 +381,26 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
         self.source.page_as::<V>(number)
     }
 
+    /// As with a typed values query, all selected fields must permit
+    /// aggregation. Never materialize the view through raw storage.
+    pub async fn count(&mut self) -> Result<i64> {
+        self.source
+            .value_cardinality(V::__fields().columns, false, false)
+            .await
+    }
+
+    pub async fn exists(&mut self) -> Result<bool> {
+        Ok(self
+            .source
+            .value_cardinality(V::__fields().columns, false, true)
+            .await?
+            != 0)
+    }
+
     /// Return the first visible match without fetching a whole page.
     pub async fn first(&mut self) -> Result<Option<V>> {
-        let bounds = Bounds {
-            limit: Some(1),
-            offset: None,
-        };
         Ok(self
-            .window(ProjectionWindow::rows(bounds))
+            .window(ProjectionWindow::rows(Bounds::FIRST))
             .await?
             .items
             .pop())
@@ -403,8 +408,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
 
     /// A typed single read still requires visibility of the key.
     pub async fn get(&mut self, id: M::Id) -> Result<V> {
-        let id_column = Column::<M, M::Id>::__new(M::field("id")?);
-        self.refine(id_column.eq(id)).one().await
+        self.refine(Filter::<M>::by_id(id)?).one().await
     }
 
     /// Return one position per supplied key, with `None` for missing or
@@ -632,21 +636,6 @@ macro_rules! source {
                 number: Option<PageRequest>,
             ) -> Result<Page<(K::Output, A::Output)>> {
                 $source::groups(self, group, number).await
-            }
-            async fn grouped<K: Selection<M>, A: Measures<M>>(
-                &mut self,
-                keys: K,
-                measures: A,
-            ) -> Result<Vec<(K::Output, A::Output)>> {
-                $source::grouped(self, keys, measures).await
-            }
-            async fn grouped_page<K: Selection<M>, A: Measures<M>>(
-                &mut self,
-                keys: K,
-                measures: A,
-                number: impl Into<PageRequest> + Send,
-            ) -> Result<Page<(K::Output, A::Output)>> {
-                $source::grouped_page(self, keys, measures, number).await
             }
         }
     };

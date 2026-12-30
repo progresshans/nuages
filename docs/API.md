@@ -853,6 +853,22 @@ async fn schedule(mut rows: impl ReadScope<Event>, page: u32) -> Result<Page<Pro
 - 각 옵션은 따로 쓸 수 있다. `read`만 쓰는 [Supply](../examples/supply/src/inventory.rs)는 `dto` 의존성 없이 `Admin::at("/admin/inventory/").columns::<StockLine>()`과 CSV에서 열을 공유한다. `dto`만 선택하면 직접 작성한 응답을 만들 수 있고 리소스의 읽기 스키마는 생성하지 않는다.
 - 이 조합은 모델이 공개한 로컬 필드 이름을 그대로 사용한다. 관계·별칭·`display` 변환은 [개별 선언](MODELS.md#이름-있는-조회-결과와-관계)으로 분리한다. `cfg`는 선언 전체에 적용한다. 리소스에만 지정한 별칭·계산 필드와 사용자의 행별 가림은 리소스의 `page`를 사용한다. [읽기 제한](MODELS.md#공통-열-선택과-권한)을 그대로 적용한다.
 
+### 값 하나와 여러 열을 같은 조건에서 읽기
+
+`values`는 단일 열이면 그 열의 Rust 타입을, 여러 열이면 같은 순서의 튜플을 반환한다. 고객에게 정해진 응답을 반복해서 보내는 경우에는 [이름 있는 결과](MODELS.md#이름-있는-조회-결과와-관계)를 쓰면 응답 이름과 변환을 한 곳에 둘 수 있다.
+
+```rust
+let active = Product::filter(|p| p.is_active);
+let price = active.clone().values(|p| p.price).get(id).await?;
+let prices = active.order_by(|p| (p.price, p.id.asc()))
+    .values(|p| (p.id, p.price)).limit(20).await?;
+```
+
+- `get(id)`는 앞선 조건 안에서 찾는다. `first()`의 바깥 Option은 행의 유무다. 선택한 값이 NULL이면 `Some(None)`이고 행을 찾지 못하면 `None`이다. `one()`은 결과 없음과 복수를 별도로 보고한다.
+- `distinct()`를 사용하면 실제로 선택한 값의 조합을 기준으로 개수를 센다. 숨은 키로 중복을 나누지 않는다. 이 형태에는 번호 페이지를 쓴다.
+- 리소스에서 시작하면 `view.objects().values(|p| (p.id, p.title))`처럼 공개한 로컬 열을 선택한다. 키가 숨겨진 조회에서 `get`을 통해 해당 키를 검사할 수 없다. 행에 따라 필드가 생략되는 화면은 원래 동적 결과의 `page`를 유지한다.
+- 직접 저장 조회에서는 `values(|p| p.category.name)`처럼 단일 관계를 따라갈 수 있다. 선택 관계 또는 선택 열을 하나라도 통과하면 결과는 한 겹의 Option이다. 부모 관계의 누락과 대상 열의 NULL을 구분하려면 대상 자체를 [중첩 결과](RELATION_PATHS.md)로 선언한다.
+
 ### 직접 작성한 목록에서 페이지 사용하기
 
 `ListView::objects()`도 같은 필터·정렬·분기와 조회 연산을 제공한다. 필터를 적용한 `objects.get(id)`와 요청 단위로 원본 리소스의 공개 결과를 보관하는 `view.get(id)`를 구분한다.

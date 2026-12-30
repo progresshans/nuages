@@ -151,14 +151,44 @@ impl<M: Model, S, Q: QueryScope<M>> QueryScope<M> for ValueRows<M, S, Q> {
 
 impl<M: Model, S: Projected<M>> ValueRows<M, S> {
     async fn window(&self, window: ProjectionWindow) -> Result<Page<S::Output>> {
+        self.window_for(&self.source.query, window).await
+    }
+
+    async fn window_for(
+        &self,
+        source: &QuerySet<M>,
+        window: ProjectionWindow,
+    ) -> Result<Page<S::Output>> {
         access(Snapshot, async |tx| {
-            let query = tx.prepare(&self.source.query)?;
+            let query = tx.prepare(source)?;
             query
                 .storage_values(&self.source.columns, tx)
                 .window_on(&query, tx.connection_mut(), window, self.source.distinct)
                 .await
         })
         .await
+    }
+
+    /// Select the values of one matching key, keeping the original filters.
+    pub async fn get(&self, id: M::Id) -> Result<S::Output> {
+        let query = self.source.query.refine(Filter::<M>::by_id(id)?);
+        self.window_for(&query, ProjectionWindow::page(1, 1))
+            .await?
+            .exactly_one()
+    }
+
+    /// The first result in query order. A selected NULL is Some(None).
+    pub async fn first(&self) -> Result<Option<S::Output>> {
+        Ok(self
+            .window(ProjectionWindow::rows(Bounds::FIRST))
+            .await?
+            .items
+            .pop())
+    }
+
+    /// Require exactly one result after any requested DISTINCT.
+    pub async fn one(&self) -> Result<S::Output> {
+        self.page((1, 1)).await?.exactly_one()
     }
 
     /// Collect all values without a page-size cap. Limit large reads.

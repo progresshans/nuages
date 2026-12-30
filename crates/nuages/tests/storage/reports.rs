@@ -319,7 +319,8 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let groups = tx
         .grouped(
             visible
-                .group_by(Talk::EVENT)
+                .clone()
+                .group_by(|t| t.event)
                 .having(Talk::ID.count().gte(2))
                 .having(Talk::PRICE.sum().gt("39.99".parse()?)),
             totals,
@@ -347,13 +348,13 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     );
     aggregates::exercise(&mut tx, &visible, &events, jazz, blues).await?;
     let by_rating = tx
-        .grouped(visible.group_by(Talk::RATING), Talk::ID.count())
+        .grouped(visible.clone().group_by(|t| t.rating), Talk::ID.count())
         .await?;
     assert_eq!(by_rating, [(Some(4), 1), (Some(5), 2), (None, 1)]);
     let no_matches = visible.refine(Talk::ID.is_in([]));
     assert_eq!(tx.aggregate(&no_matches, totals).await?, (0, None, None));
     assert!(
-        tx.grouped(no_matches.group_by(Talk::EVENT), totals)
+        tx.grouped(no_matches.group_by_expr(Talk::EVENT), totals)
             .await?
             .is_empty()
     );

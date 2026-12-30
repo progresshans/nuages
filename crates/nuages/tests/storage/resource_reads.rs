@@ -67,6 +67,8 @@ async fn masked_page(
     ));
     let mut fixed = selection.refine(Filter::all()).select::<StockValue>();
     assert!(matches!(fixed.first().await, Err(Error::Invalid(_))));
+    assert!(matches!(fixed.count().await, Err(Error::Invalid(_))));
+    assert!(matches!(fixed.exists().await, Err(Error::Invalid(_))));
     assert!(matches!(
         fixed.get_many(&[Key::new(1)?]).await,
         Err(Error::Invalid(_))
@@ -130,7 +132,12 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        selection.grouped(Item::STOCK, Item::ID.count()).await,
+        selection
+            .refine(Filter::all())
+            .group_by(|i| i.stock)
+            .annotate(|i| i.id.count())
+            .all()
+            .await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(

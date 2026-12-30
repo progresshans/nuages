@@ -704,29 +704,6 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             .await
     }
 
-    /// Return all groups ordered by their visible key columns.
-    pub async fn grouped<K: Columns<M>, A: Measures<M>>(
-        &self,
-        keys: K,
-        measures: A,
-    ) -> Result<Vec<(K::Output, A::Output)>> {
-        Ok(self
-            .groups(Groups::new((), keys).annotate(measures), None)
-            .await?
-            .items)
-    }
-
-    /// Paginate groups after reduction, using the view's page size.
-    pub async fn grouped_page<K: Columns<M>, A: Measures<M>>(
-        &self,
-        keys: K,
-        measures: A,
-        page: impl Into<PageRequest> + Send,
-    ) -> Result<Page<(K::Output, A::Output)>> {
-        self.groups(Groups::new((), keys).annotate(measures), Some(page.into()))
-            .await
-    }
-
     /// Read the visible items positionally, on one request snapshot even
     /// when the keys require multiple batches. See [crate::ResourceQuery::get_many].
     pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {

@@ -64,10 +64,9 @@ pub(super) async fn pending_queue<S: ReadScope<Purchase>>(orders: S) -> Result<(
 
 async fn suppliers(view: ListView<Purchase>) -> Result<Response> {
     let (pending, orders) = pending_queue(view.objects()).await?;
-    let p = Purchase::cols();
     let groups = orders
-        .group_by(p.supplier)
-        .annotate((p.quantity.count(), p.quantity.sum()))
+        .group_by(|p| p.supplier)
+        .annotate(|p| (p.quantity.count(), p.quantity.sum()))
         .page(view.page()?)
         .await?;
     let suppliers = groups.map(|(supplier, (orders, units))| {
