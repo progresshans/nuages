@@ -230,6 +230,9 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         let present = format!("$present{level}");
         self.columns.extend(targets.columns);
         self.joins.push(Box::new(move |tx, sql| {
+            // A named target may supply its own filtered nested reference.
+            // Its predicate still cannot observe a hidden column.
+            query.validate_child()?;
             let target = tx.prepare(&query)?;
             sql.push(format!(
                 " LEFT JOIN {} AS q{level} ON {on} AND ",

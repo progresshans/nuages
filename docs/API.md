@@ -104,7 +104,7 @@ fn posts() -> Resource<Article> {
         .view(Route::list("mine", "/api/mine/", views::mine))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
-        .order_by(Article::ID.desc())
+        .order_by(|a| a.id)
         .page_size(10)
         .action(PUBLISH, "publish", publish)
         .notify(PUBLISH);
@@ -682,7 +682,7 @@ pub fn preview_route() -> Route {
 
 [열 선택과 벡터](MODELS.md#필요한-열을-벡터로-받기) · [SQL 미리보기와 실행 계획](MODELS.md#sql-실행-횟수와-계획-확인하기) · [실제 비용과 개발 도구](ORM_PERFORMANCE.md)
 
-`Item::filter(|i| i.stock.gt(0)).asc(|i| i.stock)`으로 조회를 선언하고 `query.project_with(|i| (i.id, i.sku)).limit(20).all(&mut tx).await?`로 필요한 값만 가져온다. 기존 상수, `cols()`와 클로저가 같은 열을 가리킨다. 모델 필드를 추가해도 API의 공개 필드와 쓰기 권한은 그대로 유지한다.
+`Item::filter(|i| i.stock.gt(0)).order_by(|i| i.stock.asc())`으로 조회를 선언하고 `query.project_with(|i| (i.id, i.sku)).limit(20).all(&mut tx).await?`로 필요한 값만 가져온다. 기존 상수, `cols()`와 클로저가 같은 열을 가리킨다. 모델 필드를 추가해도 API의 공개 필드와 쓰기 권한은 그대로 유지한다.
 
 저장 전용 모델에서 새로 시작할 때는 [조건과 정렬](MODELS.md#모델에서-조건과-정렬-선택하기)을 지정한다. 이미 등록된 뷰는 현재 사용자의 `ctx.objects()`에서 이어 간다. 실패할 수 있는 사용자 키 조회는 조건을 만들기 전에 처리한다.
 
@@ -730,8 +730,7 @@ let (urgent, count, first) = ctx.read(async |db| {
     let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
     let mut items = db.resource::<Item>("inventory.items")?
         .filter_expr(low)
-        .order_by(Item::STOCK.asc())
-        .then_by(Item::ID.asc());
+        .order_by(|i| (i.stock.asc(), i.id.asc()));
     let urgent = items.refine(Item::STOCK.eq(0)).exists().await?;
     let count = items.count().await?;
     Ok((urgent, count, items.page(1).await?))
@@ -743,7 +742,7 @@ let next = first.next_number();
 - `page(1)`은 다음 페이지가 있는지 확인한다. `offset(2).limit(3).all()`은 허용된 두 행을 지나 세 행까지만 요청한다. 보이는 필드가 행마다 달라질 수 있는 JSON과 고정 결과 모두 [실행 전에 크기를 확인](MODELS.md#권한이-적용된-정확한-범위)한다.
 - `get(id)`는 필터까지 일치하는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수, `exists()`는 보이는 결과가 있는지를 반환한다. 페이지의 각 행은 권한이 적용된 값이다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
 - `ResourceQuery`는 트랜잭션을 가변으로 빌린다. 같은 조건으로 여러 번 읽을 때는 `let mut`에 담는다. `refine`은 부모를 잠시 빌려 조건을 추가하고 끝나면 부모를 다시 쓸 수 있다. 조회마다 같은 트랜잭션의 범위를 확인한다. 결과를 캐시하거나 다른 조직으로 바꾸지 않는다.
-- `order_by`는 호출할 때마다 정렬을 교체한다. `then_by`는 현재 명시한 기준 뒤에 동점 기준을 덧붙인다. 명시한 기준이 없으면 두 메서드 모두 새 정렬을 시작한다. `clear_ordering()`으로 등록된 기본 순서를 복원한다. 필터와 명시한 정렬 열은 공개된 열이어야 하며, 추가 정렬 열을 특정 행에서 가리면 그 행은 건수와 페이지에서도 제외한다. HTTP에서 요청자가 지정하는 `sort`는 관리자와 일반 목록에 각각 선언한 허용 목록을 따른다.
+- `order_by`는 호출할 때마다 정렬을 교체한다. 동점 기준도 함께 지정한다. 방향 없는 열은 내림차순이다. `clear_ordering()`으로 등록된 기본 순서를 복원한다. 필터와 명시한 정렬 열은 공개된 열이어야 하며, 추가 정렬 열을 특정 행에서 가리면 그 행은 건수와 페이지에서도 제외한다. HTTP에서 요청자가 지정하는 `sort`는 관리자와 일반 목록에 각각 선언한 허용 목록을 따른다.
 - 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 동적 페이지와 건수 계산에서 해당 행을 제외한다. 사용자가 볼 수 있는 열을 행마다 Rust 코드로 판단해야 한다면 고정된 타입의 집계는 거절한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
 - [기존 저장소를 API와 함께 쓰는 사례](../crates/nuages/tests/storage/resource_reads.rs)는 이력 변경 없이 옮긴다. 앱이 받는 요청과 로컬 조회의 주체 구분은 [서비스 권한](SECURITY.md#서비스의-읽기와-쓰기)을 따른다.
 
@@ -759,9 +758,9 @@ let next = first.next_number();
 ```rust
 let mut report = ctx.snapshot().await?;
 let posts = report.resource::<Article>("board.cards")?
-    .desc(|a| a.id).load_page(ctx.page()?).await?;
+    .order_by(|a| a.id).load_page(ctx.page()?).await?;
 let comments = report.resource::<Comment>("board.comments")?
-    .desc(|c| c.id);
+    .order_by(|c| c.id);
 let threads = posts
     .prefetch_with(comments, Comment::POST, 2, Comment::ID.count())
     .await?
@@ -1106,7 +1105,7 @@ let total = p.total_minor.sum().named("total");
 let groups = approved
     .group_by((p.currency, p.buyer))
     .annotate((p.id.count(), total))
-    .order_by(total.desc())
+    .order_by_expr(total.desc())
     .top_per(p.currency, 10);
 let rows = cmd.run(groups.all()).await?;
 ```
@@ -1325,7 +1324,7 @@ report.commit().await?;
 | 고정된 열로 목록 읽기 | 저장 조회의 `select::<T>().page(n, size)`, 리소스의 `page_as::<T>(n)` | 두 경로 모두 `select::<T>().limit(20).all()`을 지원한다. 리소스는 허용된 로컬 열과 등록된 페이지 크기 이내의 명시적 상한이 필요하다. [목록·커서](MODELS.md#이름-있는-조회-결과와-관계) |
 | 권한이 있는 비용표 | [Orchard 0.6](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)의 `COSTS.read(&mut snapshot)`과 명시적 종료 | [Orchard 0.7](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)은 `ctx.read(…)`에서 받은 명령으로 같은 관리 전용 리소스를 조회한다. |
 | 다대다 관계 변경 | `cmd.through(…)`에 양쪽 조회와 두 참조를 전달 | [Shop](../examples/shop/src/catalog.rs)은 `Product::TAGS`를 카드와 `.edit(&mut cmd, id)?.add(&tags)`에 공유한다. 별도 업무 값이나 필수 감사가 있는 연결은 [직접 명령](MODELS.md#같은-다대다-관계-읽고-변경하기)에서 바꾼다. |
-| 집계 후 조건과 정렬 | `tx.grouped(groups, measures)` | `group_by(keys).annotate(measures).having(condition).order_by(order)` 뒤에 `all()` 또는 `page(…)`를 쓴다. [관리 화면과 저장 조회](MODELS.md#조건부-집계와-상위-그룹)에 같은 그룹 연산을 적용한다. |
+| 집계 후 조건과 정렬 | `tx.grouped(groups, measures)` | `group_by(keys).annotate(measures).having(condition).order_by_expr(order)` 뒤에 `all()` 또는 `page(…)`를 쓴다. [관리 화면과 저장 조회](MODELS.md#조건부-집계와-상위-그룹)에 같은 그룹 연산을 적용한다. |
 | 관계 편집 | 키 입력과 중첩 응답에는 `nested`, 선택기에는 `relation` | [Books](../examples/books/src/book.rs)는 `nested_with_picker`로 하나의 출판사 조회를 중첩 응답과 검색·선택에 공유한다. |
 | 앱의 비밀번호 설정 | `Accounts::username()`으로 시작하고 저장 방식은 고정 | 기본 Argon2id는 7 MiB·5회다. `password_profile`로 다른 방식을 선택한다. [실패 제한과 계산 용량](SECURITY.md#로그인-실패와-서버-과부하)은 따로 설정한다. 기존 계정에는 [전환 순서](SECURITY.md#비밀번호-저장-정책-전환)를 적용한다. |
 
