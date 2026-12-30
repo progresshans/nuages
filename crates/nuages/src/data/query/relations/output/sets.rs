@@ -165,10 +165,16 @@ impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
         out.finish(page, self.options.limit)
     }
 
+    fn scalar(&self, tx: &mut Transaction, prefix: &'static str) -> Result<Outputs> {
+        let mut out = self.combined(tx, db::query(prefix))?;
+        out.selected_order(None, &self.options)?;
+        out.sql.push(") AS set_rows");
+        Ok(out)
+    }
+
     /// Count result rows, including duplicates retained by union_all.
     pub async fn count(&self, tx: &mut Transaction) -> Result<i64> {
-        let mut out = self.combined(tx, db::query("SELECT COUNT(*) FROM ("))?;
-        out.sql.push(") AS set_rows");
+        let out = self.scalar(tx, "SELECT COUNT(*) FROM (")?;
         out.check_binds()?;
         let count = out
             .sql
@@ -182,9 +188,9 @@ impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
     }
 
     pub async fn exists(&self, tx: &mut Transaction) -> Result<bool> {
-        let mut out = self.combined(tx, db::query("SELECT 1 FROM ("))?;
+        let mut out = self.scalar(tx, "SELECT 1 FROM (")?;
         out.sql
-            .push(") AS set_rows LIMIT ")
+            .push(" LIMIT ")
             .push_bind(i64::from(self.options.limit.unwrap_or(1).min(1)));
         out.check_binds()?;
         Ok(out.sql.fetch_optional(tx.connection_mut()).await?.is_some())

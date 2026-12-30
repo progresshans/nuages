@@ -79,28 +79,76 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
         .order_by(text.asc());
     assert!(!calculated.preview_stream(tx)?.sql.contains("private input"));
     assert_eq!(calculated.page(tx, 1, 10).await?.items.len(), 4);
-    assert!(
-        entries
+    assert_eq!(calculated.count(tx).await?, 4);
+    assert!(calculated.exists(tx).await?);
+    invalid_plans(tx, entries).await
+}
+
+// Reject an invalid final order or either branch before reading any rows,
+// including on an empty slice. Count and existence must not skip validation
+// when the optimizer could discard a sort or an expression.
+async fn invalid_plans(tx: &mut Transaction, entries: &Query<Entry>) -> Result<()> {
+    let e = Entry::cols();
+    let (result, stats) = nuages::data::measure_queries(async {
+        let bad_order = entries
             .project(e.id)
             .union(entries.project(e.id))
-            .order_by(e.group.asc())
-            .preview_stream(tx)
-            .is_err()
-    );
-    assert!(matches!(
-        entries
+            .order_by((e.id.asc(), e.group.desc()));
+        assert!(matches!(
+            bad_order.preview_stream(tx),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            bad_order.page(tx, 1, 1).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(bad_order.all(tx).await, Err(Error::Invalid(_))));
+        assert!(matches!(bad_order.count(tx).await, Err(Error::Invalid(_))));
+        assert!(matches!(bad_order.exists(tx).await, Err(Error::Invalid(_))));
+
+        let rhs = e.label.upper().named("other_label");
+        let wrong_alias = entries
+            .project(e.label.lower().named("first_label"))
+            .intersection(entries.project(rhs.clone()))
+            .order_by(rhs.asc())
+            .limit(0);
+        assert!(matches!(
+            wrong_alias.count(tx).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            wrong_alias.exists(tx).await,
+            Err(Error::Invalid(_))
+        ));
+
+        let invalid_input = entries
             .project(e.label)
-            .union(a.project(e.note))
-            .preview_stream(tx),
-        Err(Error::Forbidden)
-    ));
-    let hidden = Hidden::query();
-    assert!(matches!(
-        entries
-            .project(e.label)
-            .difference(hidden.project(Hidden::LABEL))
-            .preview_stream(tx),
-        Err(Error::Forbidden)
-    ));
+            .union_all(entries.project(e.label.substr(0, 1)));
+        assert!(matches!(
+            invalid_input.count(tx).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            invalid_input.exists(tx).await,
+            Err(Error::Invalid(_))
+        ));
+        let hidden = Hidden::query();
+        for denied in [
+            entries
+                .project(e.label)
+                .union(entries.project(e.note.trim())),
+            entries
+                .project(e.label)
+                .difference(hidden.project(Hidden::LABEL)),
+        ] {
+            assert!(matches!(denied.preview_stream(tx), Err(Error::Forbidden)));
+            assert!(matches!(denied.count(tx).await, Err(Error::Forbidden)));
+            assert!(matches!(denied.exists(tx).await, Err(Error::Forbidden)));
+        }
+        Ok::<_, Error>(())
+    })
+    .await;
+    result?;
+    assert_eq!(stats.statements, 0);
     Ok(())
 }

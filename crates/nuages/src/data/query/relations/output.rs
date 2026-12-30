@@ -158,16 +158,14 @@ impl Outputs {
             ))
     }
 
-    fn order<M: Model>(&mut self, query: Option<&Query<M>>, options: &Options<M>) -> Result<()> {
-        self.sql.push(" ORDER BY ");
-        let inherited = query.filter(|_| options.inherit_order);
-        if !options.distinct && options.order.is_empty() {
-            if let Some(source) = inherited {
-                return source.order_terms(&mut self.sql, self.dialect, 0);
-            }
-            Query::<M>::implicit_order(&mut self.sql, 0);
-            return Ok(());
-        }
+    // Resolve the user's complete order independently of emitting SQL.
+    // A set count or existence check has the same selected-key contract,
+    // even though sorting would not change the answer.
+    fn selected_order<M: Model>(
+        &self,
+        inherited: Option<&Query<M>>,
+        options: &Options<M>,
+    ) -> Result<Vec<(usize, SortDirection)>> {
         let mut terms = Vec::new();
         let mut seen = vec![false; self.names.len()];
         let mut add = |index: usize, direction| {
@@ -178,7 +176,7 @@ impl Outputs {
         };
         if options.distinct {
             // A distinct result has no hidden source columns.
-            for term in inherited.into_iter().flat_map(|q| &q.order) {
+            for term in inherited.into_iter().flat_map(|q| &q.source.order) {
                 add(
                     self.position(&SortKey::Column(term.field()))?,
                     term.direction(),
@@ -199,6 +197,20 @@ impl Outputs {
         {
             return Err(Error::Invalid("JSON document ordering"));
         }
+        Ok(terms)
+    }
+
+    fn order<M: Model>(&mut self, query: Option<&Query<M>>, options: &Options<M>) -> Result<()> {
+        self.sql.push(" ORDER BY ");
+        let inherited = query.filter(|_| options.inherit_order);
+        if !options.distinct && options.order.is_empty() {
+            if let Some(source) = inherited {
+                return source.order_terms(&mut self.sql, self.dialect, 0);
+            }
+            Query::<M>::implicit_order(&mut self.sql, 0);
+            return Ok(());
+        }
+        let terms = self.selected_order(inherited, options)?;
         if !options.distinct
             && let Some(source) = inherited
             && source.explicit_order(&mut self.sql, self.dialect, 0)?

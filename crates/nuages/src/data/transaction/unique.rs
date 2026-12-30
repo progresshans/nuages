@@ -108,7 +108,7 @@ impl Transaction {
         let target = Unique::new(fields, action == OnConflict::Update)?;
         target.validate_batch(&rows)?;
         // Validate the scope even if the input is empty.
-        Query::<M>::new(Filter::all()).in_scope(self.scope)?;
+        let _ = Query::<M>::new(Filter::all()).in_scope(self.scope)?;
         if rows.is_empty() {
             return Ok(0);
         }
