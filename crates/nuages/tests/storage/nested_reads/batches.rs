@@ -24,7 +24,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     // one snapshot does not eliminate either visibility check.
     let parents = tx
         .resource::<Talk>("directory.Titles")?
-        .asc(|t| t.id)
+        .order_by(|t| t.id.asc())
         .load_page(1)
         .await?;
     assert_eq!(&parents.keys()[..2], &[data.first, data.second]);
