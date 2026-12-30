@@ -66,7 +66,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 assert!(matches!(visible.one().await, Err(Error::MultipleObjects)));
                 let inner = atomic(offer("third")).await?;
                 assert_eq!(available.clone().limit(1).all().await?[0].id, inner.id);
-                assert_eq!(available.aggregate(Offer::STOCK.sum()).await?, Some(9));
+                assert_eq!(available.aggregate(|o| o.stock.sum()).await?, Some(9));
                 assert!(matches!(
                     app.scope(Offer::get(first.id)).await,
                     Err(Error::Schema(_))

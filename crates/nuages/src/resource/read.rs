@@ -658,9 +658,11 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             .await
     }
 
+    crate::data::aggregate_selector!(pub for M);
+
     /// Reduce this view's selection, including parent and admin restrictions.
     /// Every metric input must be visible and permitted for aggregation.
-    pub async fn aggregate<A: Measures<M>>(&self, measures: A) -> Result<A::Output> {
+    pub async fn aggregate_expr<A: Measures<M>>(&self, measures: A) -> Result<A::Output> {
         self.read(async |selected, db| selected.aggregate(db, measures).await)
             .await
     }

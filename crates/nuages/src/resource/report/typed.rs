@@ -211,10 +211,12 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         selected.project(columns)?.stream_on(db, visit).await
     }
 
+    crate::data::aggregate_selector!(pub for M, mut);
+
     /// Reduce this selection without paging. Every metric input, including
     /// conditional expressions, must be visible and allowed for aggregation.
     /// Per-record masks on any participating field block this SQL reduction.
-    pub async fn aggregate<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
+    pub async fn aggregate_expr<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
         let (db, selected) = self.prepare().await?;
         selected.aggregate(db, measures).await
     }

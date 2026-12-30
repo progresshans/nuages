@@ -225,7 +225,7 @@ pub(super) async fn compare_flags(app: &Application, expected: Value) -> Result<
         (count?, stats.statements, stats.rows_returned),
         (4200, 1, 1)
     );
-    assert_eq!(visible.aggregate(Offer::ID.count()).await?, 4200);
+    assert_eq!(visible.aggregate(|o| o.id.count()).await?, 4200);
     assert_eq!(visible.page(200).await?.into_json(), expected);
     let mut hidden = visible.refine(Offer::TITLE.eq("prod-0007"));
     assert!(!hidden.exists().await?);
@@ -343,7 +343,7 @@ async fn affected_columns(app: &Application) -> Result<()> {
         last.project_page(Offer::TITLE, 1).await?.items,
         ["prod-0007"]
     );
-    assert_eq!(last.aggregate(Offer::ID.count()).await?, 1);
+    assert_eq!(last.aggregate(|o| o.id.count()).await?, 1);
     // Excluding a nonmatch must still require visibility of the input.
     let mut excluded = last
         .refine(Filter::all())
@@ -373,7 +373,7 @@ async fn affected_columns(app: &Application) -> Result<()> {
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            hidden.aggregate(Offer::ID.count()).await,
+            hidden.aggregate(|o| o.id.count()).await,
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
@@ -385,17 +385,17 @@ async fn affected_columns(app: &Application) -> Result<()> {
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            last.aggregate(Offer::MEMO.count()).await,
+            last.aggregate(|o| o.memo.count()).await,
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            last.aggregate(Offer::ID.count().filter(Offer::MEMO.eq("review")))
+            last.aggregate(|o| o.id.count().filter(o.memo.eq("review")))
                 .await,
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
             last.order_by(Offer::MEMO.asc())
-                .aggregate(Offer::ID.count())
+                .aggregate(|o| o.id.count())
                 .await,
             Err(Error::Invalid(_))
         ));
