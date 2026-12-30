@@ -24,6 +24,7 @@ mod tests;
 mod text_rule;
 mod transaction;
 mod types;
+mod values;
 
 mod selectors;
 mod sql;
@@ -91,6 +92,7 @@ pub use scope::{QueryScope, QuerySet};
 pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};
+pub use values::ValueRows;
 
 #[doc(hidden)]
 pub use serde_json::Value as Json;
@@ -680,6 +682,14 @@ pub trait Model: Entity + Sized {
     /// Select a named projection, including explicitly requested relations.
     fn select<V: FromQuery<Self>>() -> Selected<Self, V> {
         Self::query().select()
+    }
+
+    /// Start a read of a scalar, expression or tuple of values.
+    fn values<S: Projected<Self>>(select: impl FnOnce(&Self::Columns) -> S) -> ValueRows<Self, S>
+    where
+        Self: HasColumns,
+    {
+        Self::query().values(select)
     }
 
     /// Insert using the same assignment checks as [Transaction::insert].

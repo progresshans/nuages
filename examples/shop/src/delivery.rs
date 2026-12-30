@@ -312,7 +312,11 @@ async fn history(ctx: Context) -> Result<Page<Notice>> {
         .await?;
     let notices = DeliveryNotice::filter(|r| r.purchase.belongs_to(order.id)).desc(|r| r.id);
     let rows = cmd
-        .run(notices.project_page_with(ctx.page()?, PAGE_SIZE, |n| (n.id, n.status)))
+        .run(
+            notices
+                .values(|n| (n.id, n.status))
+                .page((ctx.page()?, PAGE_SIZE)),
+        )
         .await?;
     Ok(rows.map(|(id, status)| Notice { id, status }))
 }
