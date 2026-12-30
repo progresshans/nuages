@@ -165,4 +165,23 @@ macro_rules! column_selectors {
         $crate::data::sort_selectors!($vis for $model => Self);
     };
 }
-pub(crate) use {column_selectors, order_methods, sort_selectors};
+
+// Evaluate the selector once, before opening a connection or constructing
+// the future. The receiver keeps its own snapshot and authorization rules.
+macro_rules! aggregate_selector {
+    ($vis:vis for $model:ident $(, $mutable:ident)?) => {
+        /// Reduce the matching rows in SQL. Select one measure or a tuple
+        /// from the model's columns. Use [Self::aggregate_expr] for a
+        /// previously constructed measure or tuple of measures.
+        $vis fn aggregate<A: $crate::data::Measures<$model>>(
+            &$($mutable)? self,
+            select: impl FnOnce(&<$model as $crate::data::HasColumns>::Columns) -> A,
+        ) -> impl Future<Output = $crate::Result<A::Output>> + Send
+        where
+            $model: $crate::data::HasColumns,
+        {
+            self.aggregate_expr(select(<$model as $crate::data::Model>::cols()))
+        }
+    };
+}
+pub(crate) use {aggregate_selector, column_selectors, order_methods, sort_selectors};
