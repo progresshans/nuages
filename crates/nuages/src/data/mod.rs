@@ -73,6 +73,7 @@ pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 #[doc(hidden)]
 pub use query::SqlFunction;
 pub use query::load::{Loaded, LoadedRow};
+pub use query::{Annotated, BatchProjection, JsonLookup, PathMeasure};
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, ComputedMeasure, Correlated, CursorKey,
     CursorPage, Filter, Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure,
@@ -80,7 +81,6 @@ pub use query::{
     RelatedPage, Rows, Selection, Summable, ValueExpr, Window, WindowExpr, WindowFunctions,
     WindowRow, WindowRows,
 };
-pub use query::{BatchProjection, JsonLookup};
 pub(crate) use query::{BoundMeasures, JoinedLeaf, ListWindow, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use query::{ScalarSubquery, Subquery, load, paths};
