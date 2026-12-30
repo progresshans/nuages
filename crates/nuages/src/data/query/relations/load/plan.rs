@@ -91,6 +91,7 @@ impl<T: Model> ChildQuery<T> {
             && a.order.len() == b.order.len()
             && a.order.iter().zip(&b.order).all(|(a, b)| {
                 a.field() == b.field()
+                    && a.path_id() == b.path_id()
                     && a.direction().descending == b.direction().descending
                     && a.direction().nulls_first == b.direction().nulls_first
             })

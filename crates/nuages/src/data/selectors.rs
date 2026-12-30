@@ -4,7 +4,7 @@
 
 use super::{
     Column, MeasureOrder, Order, ProjectionOrder,
-    paths::{FieldPath, Root},
+    paths::{FieldPath, Path},
 };
 
 mod sealed {
@@ -55,13 +55,14 @@ where
         order.push(self.desc().into());
     }
 }
-impl<M: super::Model, T, const I: usize> sealed::Terms for FieldPath<Root<M>, T, I> {}
-impl<M: super::Model, T, Out, const I: usize> OrderTerms<Out> for FieldPath<Root<M>, T, I>
+impl<P: Path, T, const I: usize> sealed::Terms for FieldPath<P, T, I> {}
+impl<P: Path, T: super::Store + 'static, Out, const I: usize> OrderTerms<Out> for FieldPath<P, T, I>
 where
-    Order<M>: Into<Out>,
+    Self: super::Projected<P::Root>,
+    Order<P::Root>: Into<Out>,
 {
     fn append_to(self, order: &mut Vec<Out>) {
-        self.column().append_to(order);
+        order.push(self.desc().into());
     }
 }
 // Dynamic sorts are assembled before replacing the order. Resource checks

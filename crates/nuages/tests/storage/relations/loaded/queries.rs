@@ -41,6 +41,16 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     ));
     assert_eq!(previews.get(first).await?.tickets.len(), 1);
 
+    // Identical leaf metadata does not make two different paths interchangeable.
+    let tickets = Ticket::query();
+    let by_team = tickets.clone().order_by(|t| t.team.name);
+    let by_show = tickets.order_by(|t| t.show.team.name);
+    let conflict = Show::with(|s| s.tickets.query(by_team)).prefetch(|s| s.tickets.query(by_show));
+    assert!(matches!(
+        assert_queries(0, conflict.get(first)).await,
+        Err(Error::Invalid(_))
+    ));
+
     let none = Show::with(|s| s.tickets.query(Ticket::query().limit(0)));
     let row = assert_queries(1, none.get(first)).await?;
     assert!(row.tickets.is_empty());
