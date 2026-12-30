@@ -1,5 +1,8 @@
 use nuages::{Client, data::assert_queries, prelude::*};
-use shop_app::{catalog::ProductView, models::*};
+use shop_app::{
+    catalog::{NamedRef, ProductView},
+    models::*,
+};
 
 use super::{Fixture, product};
 
@@ -109,6 +112,16 @@ pub(super) async fn check(
             let pen = products.get(fixture.pen).await?;
             assert!(pen.category.is_none());
             assert_eq!(pen.tags.len(), 1);
+
+            // Both declarations reuse the public card from the app crate.
+            let tags = Tag::select::<NamedRef>().asc(|tag| tag.name).limit(1);
+            let labels = Product::with(|p| p.category.query(Category::select::<NamedRef>()))
+                .prefetch(|p| p.tags.query(tags));
+            let item = assert_queries(2, labels.get(fixture.notebook)).await?;
+            assert_eq!(item.category.as_ref().unwrap().name, "Notebooks");
+            assert_eq!(item.tags.len(), 1);
+            assert_eq!(item.tags[0].name, "Paper");
+            assert_eq!(item.tags[0].id, notebook.tags[1].id.to_string());
             Ok(())
         })
         .await?;

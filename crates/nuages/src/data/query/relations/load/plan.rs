@@ -1,10 +1,11 @@
 //! Query configuration stays on this branch's immutable plan. A node can
 //! exist solely to address a descendant. No rows, connections or authorization
 //! decisions are cached here.
+use super::selection::{End, Pick};
 use crate::{
     Error, Result,
     data::{
-        BoundedRows, Bounds, Model, QuerySet,
+        BatchResult, BoundedRows, Bounds, Model, QuerySet, Selected,
         paths::{Collection, Declared, FieldPath, Path, Reference, Slot as FieldSlot},
     },
 };
@@ -105,30 +106,56 @@ impl<T: Model> From<QuerySet<T>> for ChildQuery<T> {
         }
     }
 }
-impl<T: Model> From<BoundedRows<T>> for ChildQuery<T> {
-    fn from(rows: BoundedRows<T>) -> Self {
-        Self {
-            query: rows.query,
-            bounds: rows.bounds,
-        }
-    }
+/// A child query belongs to exactly one relationship. Plain model rows
+/// and a reusable child result share the same filtering and paging plan.
+pub struct Configured<P: Path, Tail> {
+    pub(super) child: ChildQuery<P::Target>,
+    marker: PhantomData<fn() -> (P, Tail)>,
 }
 
-/// A child query belongs to this path, not the parent filter.
-pub struct Configured<P: Path> {
-    pub(super) child: ChildQuery<P::Target>,
-    marker: PhantomData<fn() -> P>,
+#[doc(hidden)]
+pub trait Target<T: Model> {
+    type Tail;
+    fn child_query(self) -> ChildQuery<T>;
+}
+#[doc(hidden)]
+pub trait Single<T: Model>: Target<T> {}
+
+impl<T: Model> Target<T> for QuerySet<T> {
+    type Tail = End;
+    fn child_query(self) -> ChildQuery<T> {
+        self.into()
+    }
+}
+impl<T: Model> Single<T> for QuerySet<T> {}
+
+impl<T: Model, V: BatchResult<T> + Sync> Target<T> for Selected<T, V> {
+    type Tail = Pick<V>;
+    fn child_query(self) -> ChildQuery<T> {
+        self.source.into()
+    }
+}
+impl<T: Model, V: BatchResult<T> + Sync> Single<T> for Selected<T, V> {}
+
+impl<T: Model, Q: Single<T>> Target<T> for BoundedRows<T, Q> {
+    type Tail = Q::Tail;
+    fn child_query(self) -> ChildQuery<T> {
+        ChildQuery {
+            query: self.query.child_query().query,
+            bounds: self.bounds,
+        }
+    }
 }
 
 impl<P: Path, R: Reference, const I: usize> FieldPath<P, R, I>
 where
     P::Target: FieldSlot<R, I>,
 {
-    /// Apply a target query inside the join or forced batch. A filtered-out
-    /// reference yields None even when the original FK was required.
-    pub fn query(self, target: QuerySet<R::Target>) -> Configured<Self> {
+    /// Filter or select a single child. A configured child can be absent
+    /// even when the stored foreign key was required.
+    pub fn query<Q: Single<R::Target>>(self, target: Q) -> Configured<Self, Q::Tail> {
         Configured {
-            child: target.into(),
+            child: target.child_query(),
             marker: PhantomData,
         }
     }
@@ -138,11 +165,11 @@ impl<P: Path, T: Model, const I: usize> Collection<P, T, I>
 where
     P::Target: Declared<T, I>,
 {
-    /// Apply the child query independently to every selected parent.
-    /// Offset and limit are per parent in the child's deterministic order.
-    pub fn query(self, targets: impl Into<ChildQuery<T>>) -> Configured<Self> {
+    /// Apply a model or named result query independently to every parent.
+    /// Offset and limit use the child's deterministic order.
+    pub fn query<Q: Target<T>>(self, targets: Q) -> Configured<Self, Q::Tail> {
         Configured {
-            child: targets.into(),
+            child: targets.child_query(),
             marker: PhantomData,
         }
     }

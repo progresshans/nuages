@@ -3,6 +3,7 @@
 //! calls. Prefetch wins over a join in either order.
 use super::{
     Layout, LoadModel, Missing,
+    input::View,
     plan::{Configured, Key, Plan},
 };
 use crate::data::{
@@ -50,11 +51,21 @@ pub trait Place<Key> {
 }
 
 pub struct End;
+pub trait Empty {}
+pub struct Pick<V>(PhantomData<fn() -> V>);
 pub trait Add<Shape> {
     type Result;
 }
 impl<S> Add<S> for End {
     type Result = S;
+}
+// A named result owns its nested shape. Do not discard a path already
+// selected below it, or mix two unrelated results for the same slot.
+impl<S: Empty, V> Add<S> for Pick<V> {
+    type Result = View<V>;
+}
+impl<V> Add<View<V>> for Pick<V> {
+    type Result = View<V>;
 }
 
 pub struct Step<Key, Kind, Rest>(PhantomData<fn() -> (Key, Kind, Rest)>);
@@ -114,6 +125,11 @@ where
 trait Destination {
     fn leaf(plan: &mut Plan) -> &mut Plan;
 }
+impl<V> Destination for Pick<V> {
+    fn leaf(plan: &mut Plan) -> &mut Plan {
+        plan
+    }
+}
 impl Destination for End {
     fn leaf(plan: &mut Plan) -> &mut Plan {
         plan
@@ -149,9 +165,9 @@ where
 
     fn register(self, _: &mut Option<Arc<Plan>>) {}
 }
-impl<P, M: Model, S, Mode> Request<M, S, Mode> for Configured<P>
+impl<P, M: Model, S, Mode, Tail> Request<M, S, Mode> for Configured<P, Tail>
 where
-    P: Path<Root = M> + Route<(Mode, Filtered), End>,
+    P: Path<Root = M> + Route<(Mode, Filtered), Tail>,
     P::Changes: Add<S> + Destination,
     <P::Changes as Add<S>>::Result: Layout<M>,
 {
