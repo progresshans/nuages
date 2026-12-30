@@ -115,7 +115,7 @@ async fn independent_metrics() -> Result<()> {
                 e.talks.rating.avg().filter(|t| t.visible),
             )
         })
-        .order_by(Event::TITLE.asc());
+        .order_by(|e| e.title.asc());
     let rows = assert_queries(1, events.all()).await?;
     let values = rows
         .into_iter()

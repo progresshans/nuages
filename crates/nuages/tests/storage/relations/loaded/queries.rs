@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     let [first, second, third, _] = schedule.ids;
-    let valid = Ticket::filter(|t| t.valid).desc(|t| t.seat);
+    let valid = Ticket::filter(|t| t.valid).order_by(|t| t.seat);
     let previews =
         Show::prefetch(|s| s.tickets.query(valid.clone().limit(1))).with(|s| s.tickets.team);
     let (rows, stats) = measure_queries(previews.all()).await;
@@ -59,7 +59,9 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
 
     // The parent query still selects the complete team, while its nested
     // collection sees only the configured child and that child's own slice.
-    let tickets = Ticket::filter(|t| t.valid).asc(|t| t.seat).limit(1);
+    let tickets = Ticket::filter(|t| t.valid)
+        .order_by(|t| t.seat.asc())
+        .limit(1);
     let filtered = Team::with(|t| t.shows.query(Show::filter(|s| s.id.eq(first))))
         .prefetch(|t| t.shows.tickets.query(tickets));
     let team = assert_queries(3, filtered.get(schedule.team)).await?;
