@@ -1,17 +1,21 @@
 //! A load plan is a named projection whose output type is determined by the
 //! chosen paths. It shares Selected's execution, branching and cardinality
 //! checks. Only the decoded result owns any records.
-use super::{JoinedQuery, Model, Row, SelectedFields, Transaction};
+use super::{JoinedQuery, Model, Row, Transaction};
 use crate::{
     Error, Result,
     data::{FromQuery, HasColumns, Page, ProjectionWindow, QuerySet, Selected},
 };
 use std::{marker::PhantomData, ops::Deref, pin::Pin, slice::Iter};
 
+mod input;
+#[doc(hidden)]
+pub use input::Full;
+use input::Input;
 mod plan;
-pub use plan::{ChildQuery, Configured, Plan};
+pub use plan::{ChildQuery, Configured, Plan, Single, Target};
 mod selection;
-pub use selection::{Auto, Batch, Forward, Place, Request, Reverse};
+pub use selection::{Auto, Batch, Empty, Forward, Place, Request, Reverse};
 mod slots;
 pub use slots::{CollectionSource, Slot};
 
@@ -36,11 +40,16 @@ pub type Expansion<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
 #[doc(hidden)]
 pub trait Layout<M: Model>: 'static {
+    type Input: Input<M>;
     type Draft: Send + 'static;
-    type Row: LoadedRow<M> + Send + Sync + 'static;
+    type Row: Send + Sync + 'static;
     const BATCH: bool;
+    const NEEDS_KEY_ALIAS: bool;
+    fn key(draft: &Self::Draft, row: &Row) -> Result<M::Id>;
     fn check(source: &QuerySet<M>, tx: &mut Transaction) -> Result<()>;
-    fn join(plan: JoinedQuery<'_, M, M>) -> Result<JoinedQuery<'_, M, Self::Draft>>;
+    fn join(
+        plan: JoinedQuery<'_, M, <Self::Input as Input<M>>::Value>,
+    ) -> Result<JoinedQuery<'_, M, Self::Draft>>;
     fn expand<'a>(
         tx: &'a mut Transaction,
         source: &'a QuerySet<M>,
@@ -66,7 +75,10 @@ impl<M: Model, S: Layout<M>> Deref for Loaded<M, S> {
         &self.0
     }
 }
-impl<M: Model, S: Layout<M>> Loaded<M, S> {
+impl<M: Model, S: Layout<M>> Loaded<M, S>
+where
+    S::Row: LoadedRow<M>,
+{
     pub fn model(&self) -> &M {
         self.0.model()
     }
@@ -78,21 +90,11 @@ impl<M: Model, S: Layout<M>> Loaded<M, S> {
     }
 }
 
-// This internal selection reads every field of a storage row. Only the
-// directly authorized root has ordinary whole-model visibility. A target
-// also needs every column selectable; use a named subset otherwise.
 fn record<M: LoadModel, S: Layout<M>>(
     query: &QuerySet<M>,
     level: usize,
 ) -> Result<JoinedQuery<'_, M, S::Draft>> {
-    let fields = SelectedFields::new(level, &format!("load{level}_"), M::FIELDS.iter().collect());
-    S::join(JoinedQuery::from_fields(
-        query,
-        super::Selected {
-            fields,
-            decode: M::__decode_loaded,
-        },
-    ))
+    S::join(S::Input::project(query, level)?)
 }
 
 fn check_target<M: LoadModel, S: Layout<M>>(
@@ -105,9 +107,7 @@ fn check_target<M: LoadModel, S: Layout<M>>(
     query.validate_child()?;
     let mut sql = crate::db::query("");
     checked.predicates(&mut sql, tx.connection_mut().dialect())?;
-    for field in M::FIELDS {
-        super::super::change::readable::<M>(field)?;
-    }
+    S::Input::check(query, tx)?;
     S::check(query, tx)
 }
 
