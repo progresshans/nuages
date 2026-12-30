@@ -1,5 +1,6 @@
 //! Relation fixtures share the storage runner's real application and database.
 mod annotations;
+mod deferred;
 mod eager;
 mod loaded;
 mod named;
@@ -383,12 +384,14 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 
     let mut snapshot = app.snapshot().await?;
     snapshot.scope(schedule.team)?;
-    snapshot
+    let escaped = snapshot
         .run(async {
             paths::values().await?;
-            loaded::exercise(&schedule).await
+            loaded::exercise(&schedule).await?;
+            deferred::exercise().await
         })
         .await?;
+    deferred::invalidation(app, &schedule, escaped).await?;
 
     let mut tx = app.transaction().await?;
     tx.scope(schedule.other_team)?;
@@ -422,6 +425,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
         .await?;
     tx.run(async {
         loaded::batches().await?;
+        deferred::batches().await?;
         named::selected(first, second, local).await
     })
     .await
