@@ -131,7 +131,7 @@ fn name_error(ident: &Ident) -> Option<Error> {
         "filter" | "filter_with" | "exclude" | "exclude_with" | "order_by" | "then_by"
         | "clear_ordering" | "asc" | "desc" | "then_asc" | "then_desc" => "QueryScope",
         "refine" | "get" | "one" | "first" | "all" | "count" | "exists" | "keys" | "page"
-        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "project"
+        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "values" | "project"
         | "project_with" | "aggregate" | "group_by" | "subquery" | "related" | "referenced_by"
         | "related_count" | "related_first" | "related_measure" | "update" | "delete" => "Query",
         "get_many" | "load_page" | "prefetch" | "project_page" | "project_page_with"

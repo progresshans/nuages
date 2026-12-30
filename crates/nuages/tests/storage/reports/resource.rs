@@ -4,6 +4,8 @@ use nuages::{
     prelude::*,
 };
 
+mod values;
+
 #[derive(Model)]
 #[model(name = "stock.Item", table = "stock_item")]
 #[schema(fields(id, category, units, reserve, price, note))]
@@ -139,6 +141,7 @@ async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(S
 }
 
 async fn report(view: ListView<Item>) -> Result<Response> {
+    values::visible(view.objects()).await?;
     let mut items = view.objects().stocked();
     let page = view.page()?;
     let named = visible_page(items.refine(Filter::all()), page).await?;
@@ -250,6 +253,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     tx.commit().await?;
     storage_batches(app, &ids).await?;
     app.scope(view_starters(&ids)).await?;
+    app.scope(values::storage()).await?;
     // Reuse the same annotated selection for all groups and a bounded
     // page. The unlisted ten-unit item must not affect the result.
     let total = c.units.sum();
@@ -671,6 +675,8 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
         Err(Error::Forbidden)
     ));
     let mut tx = app.snapshot().await?;
+    values::visible(STOCK.read(&mut tx)?).await?;
+    values::restricted(app, &mut tx).await?;
     grouped_reads(&mut tx).await?;
     ordered_reads(&mut tx).await?;
     restricted_reads(&mut tx).await?;

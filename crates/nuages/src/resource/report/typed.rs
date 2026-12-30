@@ -2,6 +2,7 @@
 //! actor's row scope, organization and additional local predicates.
 use super::{Field, Policy, ResourceQuery, Selection};
 use crate::PageRequest;
+use crate::resource::scope::ValueWindow;
 use crate::{
     Error, Result,
     data::{
@@ -41,11 +42,58 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
     }
 
     fn project<S: Columns<M>>(&self, columns: S) -> Result<Projection<'_, M, S>> {
-        let check = self.check_fields(false)?;
+        self.checked_projection(columns, false)
+    }
+
+    fn checked_projection<S: Columns<M>>(
+        &self,
+        columns: S,
+        aggregate: bool,
+    ) -> Result<Projection<'_, M, S>> {
+        let check = self.check_fields(aggregate)?;
         for field in fields(columns)? {
             check(field)?;
         }
         Ok(self.query.project(columns))
+    }
+
+    fn value_source(mut self, distinct: bool) -> Self {
+        // A resource's default row order may include the primary key. A
+        // distinct tuple instead uses the selected values as tie-breakers.
+        // Explicit caller ordering must be selected and is still validated.
+        if distinct && !self.explicit_order {
+            self.query = self.query.clear_ordering();
+        }
+        self
+    }
+
+    pub(in crate::resource) async fn project_values<S: Columns<M>>(
+        self,
+        conn: &mut Conn,
+        columns: S,
+        distinct: bool,
+        window: ValueWindow,
+    ) -> Result<Page<S::Output>> {
+        let source = self.value_source(distinct);
+        let projection = source.checked_projection(columns, distinct)?;
+        let window = window.checked(source.resource.size)?;
+        projection
+            .window_on(&source.query, conn, window, distinct)
+            .await
+    }
+
+    pub(in crate::resource) async fn project_cardinality<S: Columns<M>>(
+        self,
+        conn: &mut Conn,
+        columns: S,
+        distinct: bool,
+        probe: bool,
+    ) -> Result<i64> {
+        let source = self.value_source(distinct);
+        source
+            .checked_projection(columns, true)?
+            .cardinality_on(conn, distinct, probe)
+            .await
     }
 
     pub(super) fn bind<'a, A: Measures<M>>(
@@ -102,7 +150,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
             }
             _ => {}
         }
-        projection.window_on(&self.query, conn, window).await
+        projection.window_on(&self.query, conn, window, false).await
     }
 
     pub(in crate::resource) async fn project_cursor<S: Columns<M>>(
@@ -161,6 +209,28 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
+    pub(in crate::resource) async fn project_values<S: Columns<M>>(
+        &mut self,
+        columns: S,
+        distinct: bool,
+        window: ValueWindow,
+    ) -> Result<Page<S::Output>> {
+        let (db, selected) = self.prepare().await?;
+        selected.project_values(db, columns, distinct, window).await
+    }
+
+    pub(in crate::resource) async fn project_cardinality<S: Columns<M>>(
+        &mut self,
+        columns: S,
+        distinct: bool,
+        probe: bool,
+    ) -> Result<i64> {
+        let (db, selected) = self.prepare().await?;
+        selected
+            .project_cardinality(db, columns, distinct, probe)
+            .await
+    }
+
     pub(in crate::resource) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
         &mut self,
         ids: &[M::Id],
