@@ -23,9 +23,12 @@ pub(super) async fn download(view: ListView<Ticket>) -> Result<Response> {
     Response::json_attachment("repair-queue.json", queue_totals(view.objects()).await?)
 }
 
-async fn queue_totals(mut tickets: impl ReadScope<Ticket>) -> Result<Value> {
+async fn queue_totals(tickets: impl ReadScope<Ticket>) -> Result<Value> {
+    let t = Ticket::cols();
     let groups = tickets
-        .grouped_with(|t| ((t.status, t.priority), (t.id.count(), t.asset_tag.count())))
+        .group_by((t.status, t.priority))
+        .annotate((t.id.count(), t.asset_tag.count()))
+        .all()
         .await?
         .into_iter()
         .map(|((status, priority), (count, tagged))| {

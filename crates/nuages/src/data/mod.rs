@@ -29,7 +29,7 @@ mod values;
 mod selectors;
 mod sql;
 pub use selectors::OrderTerms;
-pub(crate) use selectors::{column_selectors, order_methods, sort_selectors};
+pub(crate) use selectors::{aggregate_selector, column_selectors, order_methods, sort_selectors};
 pub use sql::{ReadSql, SqlParam, SqlRow};
 
 pub use crate::db::{PlanNode, QueryPlan};

@@ -135,7 +135,7 @@ impl<M: Model, Q: ReadScope<M>> ReadRange<M, Q> {
 /// struct Stock { id: Key<Self>, units: i64 }
 ///
 /// async fn totals(mut stock: impl ReadScope<Stock>) -> Result<(i64, Option<i64>)> {
-///     stock.aggregate_with(|s| (s.id.count(), s.units.sum())).await
+///     stock.aggregate(|s| (s.id.count(), s.units.sum())).await
 /// }
 /// ```
 ///
@@ -318,8 +318,10 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         }
     }
 
-    /// Reduce all matches, including any per-measure filters, in SQL.
-    fn aggregate<A: Measures<M>>(
+    crate::data::aggregate_selector!(for M, mut);
+
+    /// Reduce all matches with existing measures and their filters in SQL.
+    fn aggregate_expr<A: Measures<M>>(
         &mut self,
         measures: A,
     ) -> impl Future<Output = Result<A::Output>> + Send;
@@ -363,42 +365,6 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         M: HasColumns,
     {
         self.project_page(select(M::cols()), number)
-    }
-
-    /// Build a single reduction from the model's column handles.
-    fn aggregate_with<A: Measures<M>>(
-        &mut self,
-        select: impl FnOnce(&M::Columns) -> A,
-    ) -> impl Future<Output = Result<A::Output>> + Send
-    where
-        M: HasColumns,
-    {
-        self.aggregate(select(M::cols()))
-    }
-
-    /// Return all groups with keys and measures built together.
-    fn grouped_with<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        select: impl FnOnce(&M::Columns) -> (K, A),
-    ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send
-    where
-        M: HasColumns,
-    {
-        let (keys, measures) = select(M::cols());
-        self.grouped(keys, measures)
-    }
-
-    /// Return the group keys and measures from one column selector.
-    fn grouped_page_with<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        number: impl Into<PageRequest> + Send,
-        select: impl FnOnce(&M::Columns) -> (K, A),
-    ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send
-    where
-        M: HasColumns,
-    {
-        let (keys, measures) = select(M::cols());
-        self.grouped_page(keys, measures, number)
     }
 }
 
@@ -656,8 +622,8 @@ macro_rules! source {
             ) -> Result<CursorPage<S::Output>> {
                 $source::project_cursor(self, columns, key, after).await
             }
-            async fn aggregate<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
-                $source::aggregate(self, measures).await
+            async fn aggregate_expr<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
+                $source::aggregate_expr(self, measures).await
             }
             async fn __groups<K: Selection<M>, A: Measures<M>>(
                 &mut self,
