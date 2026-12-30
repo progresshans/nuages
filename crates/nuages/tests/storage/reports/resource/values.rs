@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) async fn storage() -> Result<()> {
-    let base = Item::filter(|i| i.live).stocked().desc(|i| i.units);
+    let base = Item::filter(|i| i.live).stocked().order_by(|i| i.units);
     let mixed = base
         .clone()
         .values(|i| (i.category, i.units, i.note.length()));
@@ -67,7 +67,7 @@ pub(super) async fn visible(mut source: impl ReadScope<Item>) -> Result<()> {
     assert_eq!(categories.count().await?, 2);
     assert!(categories.exists().await?);
     assert_eq!(categories.offset(1).limit(1).await?, ["B"]);
-    let visible = source.refine(all()).stocked().desc(|i| i.units);
+    let visible = source.refine(all()).stocked().order_by(|i| i.units);
     let mut values = visible.values(|i| (i.category, i.units));
     assert_eq!(values.count().await?, 4);
     assert_eq!(values.page((1, 1)).await?.items, [("B".into(), 7)]);
@@ -108,7 +108,7 @@ pub(super) async fn restricted(app: &Application, tx: &mut Transaction) -> Resul
         assert!(matches!(denied.page(1).await, Err(Error::Forbidden)));
         let mut invalid = STOCK
             .read(tx)?
-            .asc(|i| i.units)
+            .order_by(|i| i.units.asc())
             .values(|i| i.category)
             .distinct();
         assert!(matches!(invalid.exists().await, Err(Error::Invalid(_))));

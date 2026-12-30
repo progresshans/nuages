@@ -87,13 +87,8 @@ impl<M: Model, S, Q: QueryScope<M>> QueryScope<M> for ValueRows<M, S, Q> {
         self
     }
 
-    fn order_by(mut self, order: impl OrderTerms<Order<M>>) -> Self {
-        self.source.query = self.source.query.order_by(order);
-        self
-    }
-
-    fn then_by(mut self, order: impl OrderTerms<Order<M>>) -> Self {
-        self.source.query = self.source.query.then_by(order);
+    fn order_by_expr(mut self, order: impl OrderTerms<Order<M>>) -> Self {
+        self.source.query = self.source.query.order_by_expr(order);
         self
     }
 

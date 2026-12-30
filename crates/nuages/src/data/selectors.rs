@@ -127,8 +127,8 @@ macro_rules! sort_selectors {
         /// Replace the order. A bare column sorts descending. Use a tuple
         /// for ties, and column.asc() for ascending order.
         #[must_use]
-        $vis fn order_by<K>(self, keys: impl FnOnce(&<$model as $crate::data::HasColumns>::Filters) -> K) -> $result
-        where $model: $crate::data::HasColumns, K: $crate::data::OrderTerms<$term> {
+        $vis fn order_by<SortKeys>(self, keys: impl FnOnce(&<$model as $crate::data::HasColumns>::Filters) -> SortKeys) -> $result
+        where $model: $crate::data::HasColumns, SortKeys: $crate::data::OrderTerms<$term> {
             self.order_by_expr(keys(<$model as $crate::data::HasColumns>::filter_columns()))
         }
     };
