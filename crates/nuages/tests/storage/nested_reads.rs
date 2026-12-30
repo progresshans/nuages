@@ -545,7 +545,7 @@ async fn previews(app: &Application, data: &Directory) -> Result<()> {
         assert!(pages[&key].items.is_empty() && !pages[&key].has_next);
     }
     let opening = talks
-        .refine(Talk::TITLE.eq("Opening".into()))
+        .refine(Talk::TITLE.eq("Opening"))
         .prefetch(Talk::SPEAKER, &speakers, 1)
         .await?;
     assert_eq!(opening[&data.speaker].items[0]["title"], "Opening");

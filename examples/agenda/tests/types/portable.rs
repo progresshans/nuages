@@ -197,7 +197,7 @@ async fn fees(app: &Application, client: &mut Client, event: &str) -> Result<()>
         "0.90"
     );
     let old = tx
-        .one(&Query::new(Charge::AMOUNT.eq("0.10".parse()?)))
+        .one(&Query::new(Charge::AMOUNT.eq("0.10".parse::<Usd>()?)))
         .await?;
     assert_eq!(old.amount.scaled(), 10);
     tx.rollback().await?;

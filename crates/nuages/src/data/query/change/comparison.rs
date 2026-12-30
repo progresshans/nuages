@@ -3,7 +3,7 @@ use super::*;
 use std::ops::{BitAnd, BitOr};
 
 // Only a non-nullable flag can stand alone. Optional flags keep their
-// explicit eq(Some(...)) and is_null() semantics.
+// explicit equality and is_null() semantics.
 impl<M> From<Column<M, bool>> for Filter<M> {
     fn from(flag: Column<M, bool>) -> Self {
         flag.eq(true)
@@ -112,18 +112,18 @@ impl<M: Model, T: Store> ValueExpr<M, T> {
         })))
     }
 
-    fn equality(self, op: Compare, value: T) -> Filter<M> {
-        let scalar = value.scalar();
+    fn equality(self, op: Compare, value: impl QueryLiteral<T>) -> Filter<M> {
+        let scalar = value.into_literal().scalar();
         self.test(
             op,
             (scalar != Scalar::Null).then_some(Node::Literal(scalar)),
         )
     }
 
-    pub fn eq(self, value: T) -> Filter<M> {
+    pub fn eq(self, value: impl QueryLiteral<T>) -> Filter<M> {
         self.equality(Compare::Eq, value)
     }
-    pub fn ne(self, value: T) -> Filter<M> {
+    pub fn ne(self, value: impl QueryLiteral<T>) -> Filter<M> {
         self.equality(Compare::Ne, value)
     }
 }
@@ -142,16 +142,28 @@ impl<M: Model, T: Ordered> ValueExpr<M, T> {
     pub fn compare_expr(self, op: Compare, rhs: impl Into<Self>) -> Filter<M> {
         self.test(op, Some(rhs.into().node))
     }
-    pub fn lt(self, value: T::Bound) -> Filter<M> {
-        self.test(Compare::Lt, Some(Node::Literal(value.scalar())))
+    pub fn lt(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
+        self.test(
+            Compare::Lt,
+            Some(Node::Literal(value.into_literal().scalar())),
+        )
     }
-    pub fn lte(self, value: T::Bound) -> Filter<M> {
-        self.test(Compare::Lte, Some(Node::Literal(value.scalar())))
+    pub fn lte(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
+        self.test(
+            Compare::Lte,
+            Some(Node::Literal(value.into_literal().scalar())),
+        )
     }
-    pub fn gt(self, value: T::Bound) -> Filter<M> {
-        self.test(Compare::Gt, Some(Node::Literal(value.scalar())))
+    pub fn gt(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
+        self.test(
+            Compare::Gt,
+            Some(Node::Literal(value.into_literal().scalar())),
+        )
     }
-    pub fn gte(self, value: T::Bound) -> Filter<M> {
-        self.test(Compare::Gte, Some(Node::Literal(value.scalar())))
+    pub fn gte(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
+        self.test(
+            Compare::Gte,
+            Some(Node::Literal(value.into_literal().scalar())),
+        )
     }
 }

@@ -315,7 +315,7 @@ async fn batch(app: &Application, depot: UuidKey<Depot>) -> Result<()> {
             .await?,
         1
     );
-    let before = tx.one(&Depot::filter(|d| d.code.eq("A".into()))).await?;
+    let before = tx.one(&Depot::filter(|d| d.code.eq("A"))).await?;
     assert_eq!((before.id, before.units), (depot, 3));
     assert_eq!(
         tx.insert_many_on_conflict(
@@ -333,12 +333,7 @@ async fn batch(app: &Application, depot: UuidKey<Depot>) -> Result<()> {
     let after = tx.get(&Depot::query(), depot).await?;
     assert_eq!(after.units, 40);
     assert_eq!(after.alternate.as_deref(), Some("north"));
-    assert_eq!(
-        tx.one(&Depot::filter(|d| d.code.eq("D".into())))
-            .await?
-            .units,
-        12
-    );
+    assert_eq!(tx.one(&Depot::filter(|d| d.code.eq("D"))).await?.units, 12);
 
     // The first shape starts a separate SQL group. A later collision on
     // another key must undo the insertion and any earlier update.

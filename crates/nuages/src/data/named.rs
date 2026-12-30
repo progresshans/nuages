@@ -1,4 +1,7 @@
-use super::{Model, Page, Projected, ProjectionWindow, Query, Result, Selection, Transaction};
+use super::{
+    CursorKey, CursorPage, Filter, HasColumns, Model, Order, OrderTerms, Page, Projected,
+    ProjectionWindow, Query, Result, Selected, Selection, Transaction,
+};
 use std::marker::PhantomData;
 
 /// Internal type selector for `projection!`. A slot is local to its generated
@@ -155,6 +158,115 @@ pub trait FromQuery<M: Model>: Send + Sized + 'static {
         window: ProjectionWindow,
         require_one: bool,
     ) -> impl Future<Output = Result<Page<Self>>> + Send;
+}
+
+/// A single-source result can start a read just like its model. Both
+/// `projection!` and `#[derive(FromQuery)]` implement this trait. Filters and
+/// ordering use the model's columns, including those omitted from the result.
+/// All reads use the same storage checks as `Model::select::<View>()`. For a
+/// mounted resource, call [crate::ReadScope::select] on the authorized scope.
+///
+/// ```no_run
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item { id: Key<Self>, title: String, stock: i64 }
+/// projection!(Card for Item { title });
+/// # async fn example(id: Key<Item>) -> Result<()> {
+/// let item = Card::get(id).await?;
+/// let cards = Card::filter(|i| i.stock.gt(0)).asc(|i| i.title).all().await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// A result shared by several models needs an explicit source.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item { id: Key<Self>, title: String }
+/// #[derive(Model)]
+/// #[model(name = "store.Book", table = "book")]
+/// struct Book { id: Key<Self>, title: String }
+/// #[derive(FromQuery)]
+/// #[from_query(Item, Book)]
+/// struct Card { title: String }
+/// let items = Item::select::<Card>();
+/// let _ = Card::query();
+/// ```
+///
+/// Views have no write methods.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item { id: Key<Self>, title: String }
+/// projection!(Card for Item { title });
+/// let _ = Card::create([Item::TITLE.set("new".into())]);
+/// ```
+pub trait QueryView<M: Model>: FromQuery<M> {
+    fn query() -> Selected<M, Self> {
+        M::select()
+    }
+
+    fn filter<P: Into<Filter<M>>>(predicate: impl FnOnce(&M::Filters) -> P) -> Selected<M, Self>
+    where
+        M: HasColumns,
+    {
+        M::filter(predicate).select()
+    }
+
+    fn exclude<P: Into<Filter<M>>>(predicate: impl FnOnce(&M::Filters) -> P) -> Selected<M, Self>
+    where
+        M: HasColumns,
+    {
+        M::exclude(predicate).select()
+    }
+
+    fn order_by(order: impl OrderTerms<Order<M>>) -> Selected<M, Self> {
+        M::order_by(order).select()
+    }
+
+    fn get(id: M::Id) -> impl Future<Output = Result<Self>> + Send {
+        async move { Self::query().get(id).await }
+    }
+
+    /// Fetch scalar views in input order, preserving duplicates and gaps.
+    fn get_many(ids: &[M::Id]) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send
+    where
+        Self: FlatProjection<M>,
+    {
+        async move { Self::query().get_many(ids).await }
+    }
+
+    fn first() -> impl Future<Output = Result<Option<Self>>> + Send {
+        async { Self::query().first().await }
+    }
+
+    fn one() -> impl Future<Output = Result<Self>> + Send {
+        async { Self::query().one().await }
+    }
+
+    fn all() -> impl Future<Output = Result<Vec<Self>>> + Send {
+        async { Self::query().all().await }
+    }
+
+    fn page(number: u32, size: u32) -> impl Future<Output = Result<Page<Self>>> + Send {
+        async move { Self::query().page(number, size).await }
+    }
+
+    fn cursor_page(
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> impl Future<Output = Result<CursorPage<Self>>> + Send
+    where
+        Self: FlatProjection<M>,
+    {
+        async move { Self::query().cursor_page(key, after, size).await }
+    }
 }
 
 impl<M: Model> Query<M> {

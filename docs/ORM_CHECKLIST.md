@@ -1,5 +1,7 @@
 # ORM·마이그레이션 검수표
 
+[공개 QuerySet 재설계 목표와 예시](QUERYSET.md) · [진행 단계](ROADMAP.md#지금) · [이전 안내](UPGRADING.md)
+
 [개발 순서](ROADMAP.md#orm과-마이그레이션) · [연구 기준](RESEARCH.md#queryset-공통화-전-조사) · [공통화 결정](DECISIONS.md#조회와-저장의-공통-규칙) · [책임 분리](ARCHITECTURE.md#조건부터-실행까지)
 
 [기준 커밋](https://github.com/progresshans/nuages/tree/b5d96130b895065a869b20a1446cc77c18776cb4)의 검토 항목 34개를 원래 식별자로 추적한다. Q34는 읽기와 함께 검토한다. 오른쪽 열은 구현과 관찰 경로다. [검증 결과](#검증-결과)에서 이번에 실행한 범위를 확인한다. 각 항목은 변경으로부터 지킬 의미이며, 이 문서가 있다는 사실로 구현·실행 완료를 판정하지 않는다. [검증 분담](DELIVERY.md#orm-변경을-검증하는-방법)에 따라 달라진 부분을 선택한다.

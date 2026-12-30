@@ -43,7 +43,7 @@ use change::Node;
 pub use change::ValueExpr;
 mod comparison;
 use comparison::Operand;
-pub use comparison::{Compare, Ordered};
+pub use comparison::{Compare, Ordered, QueryLiteral};
 
 type Marker<M> = PhantomData<fn() -> M>;
 type Joined<M> = (M, BTreeMap<&'static str, String>);
@@ -72,8 +72,8 @@ impl<M, T> Column<M, T> {
 }
 
 impl<M, T: Store> Column<M, T> {
-    pub fn eq(self, value: T) -> Filter<M> {
-        Filter::new(Expr::Eq(self.0, value.scalar()))
+    pub fn eq(self, value: impl QueryLiteral<T>) -> Filter<M> {
+        Filter::new(Expr::Eq(self.0, value.into_literal().scalar()))
     }
 
     pub fn is_in(self, values: impl IntoIterator<Item = T>) -> Filter<M> {

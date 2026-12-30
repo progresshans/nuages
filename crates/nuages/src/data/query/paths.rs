@@ -165,14 +165,20 @@ where
 }
 
 impl<P: Path, T: Store, const I: usize> FieldPath<P, T, I> {
-    pub fn eq(self, value: impl Into<T>) -> Filter<P::Root> {
-        wrap::<P>(self.0.eq(value.into()))
+    pub fn eq(self, value: impl super::QueryLiteral<T>) -> Filter<P::Root> {
+        wrap::<P>(self.0.eq(value))
     }
-    pub fn ne(self, value: impl Into<T>) -> Filter<P::Root> {
-        wrap::<P>(self.0.ne(value.into()))
+    pub fn ne(self, value: impl super::QueryLiteral<T>) -> Filter<P::Root> {
+        wrap::<P>(self.0.ne(value))
     }
-    pub fn is_in(self, values: impl IntoIterator<Item = T>) -> Filter<P::Root> {
-        wrap::<P>(self.0.is_in(values))
+    pub fn is_in(
+        self,
+        values: impl IntoIterator<Item = impl super::QueryLiteral<T>>,
+    ) -> Filter<P::Root> {
+        wrap::<P>(
+            self.0
+                .is_in(values.into_iter().map(super::QueryLiteral::into_literal)),
+        )
     }
 }
 impl<P: Path, T, const I: usize> FieldPath<P, Option<T>, I> {
@@ -203,10 +209,10 @@ belongs_to!(UuidRef, UuidKey);
 macro_rules! ordered {
     ($($name:ident),+) => {
         impl<P: Path, T: Ordered, const I: usize> FieldPath<P, T, I> {
-            $(pub fn $name(self, value: T::Bound) -> Filter<P::Root> {
+            $(pub fn $name(self, value: impl super::QueryLiteral<T::Bound>) -> Filter<P::Root> {
                 wrap::<P>(self.0.$name(value))
             })+
-            pub fn between(self, lower: T::Bound, upper: T::Bound) -> Filter<P::Root> {
+            pub fn between(self, lower: impl super::QueryLiteral<T::Bound>, upper: impl super::QueryLiteral<T::Bound>) -> Filter<P::Root> {
                 wrap::<P>(self.0.between(lower, upper))
             }
         }
@@ -219,6 +225,12 @@ macro_rules! text_search {
         impl<P: Path, const I: usize> FieldPath<P, $t, I> {
             pub fn contains(self, value: &str) -> Filter<P::Root> {
                 wrap::<P>(self.0.contains(value))
+            }
+            pub fn starts_with(self, prefix: &str) -> Filter<P::Root> {
+                wrap::<P>(self.0.starts_with(prefix))
+            }
+            pub fn ends_with(self, suffix: &str) -> Filter<P::Root> {
+                wrap::<P>(self.0.ends_with(suffix))
             }
             pub fn icontains(self, value: &str) -> Filter<P::Root> {
                 wrap::<P>(self.0.icontains(value))
