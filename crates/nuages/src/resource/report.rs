@@ -227,6 +227,7 @@ pub(super) struct Selection<'a, M, Site> {
     resource: &'a Resource<M, Site>,
     actor: Option<&'a Actor>,
     query: Query<M>,
+    explicit_order: bool,
     inputs: Inputs<'static>,
     columns: Option<Vec<&'static Field>>,
 }
@@ -256,6 +257,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
             resource,
             actor,
             query,
+            explicit_order: !order.is_empty(),
             inputs,
             columns,
         })

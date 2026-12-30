@@ -131,10 +131,10 @@ fn name_error(ident: &Ident) -> Option<Error> {
         "filter" | "filter_with" | "exclude" | "exclude_with" | "order_by" | "then_by"
         | "clear_ordering" | "asc" | "desc" | "then_asc" | "then_desc" => "QueryScope",
         "refine" | "get" | "one" | "first" | "all" | "count" | "exists" | "keys" | "page"
-        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "project"
-        | "project_with" | "aggregate" | "aggregate_expr" | "group_by" | "subquery" | "related"
-        | "referenced_by" | "related_count" | "related_first" | "related_measure" | "update"
-        | "delete" => "Query",
+        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "values" | "distinct"
+        | "project" | "project_with" | "aggregate" | "aggregate_expr" | "group_by" | "subquery"
+        | "related" | "referenced_by" | "related_count" | "related_first" | "related_measure"
+        | "update" | "delete" => "Query",
         "get_many" | "load_page" | "prefetch" | "project_page" | "project_page_with"
         | "aggregate_for" | "grouped" | "grouped_page" => "ReadScope",
         "narrow" | "for_parent" => "Objects",
