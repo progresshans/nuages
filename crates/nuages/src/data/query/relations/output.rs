@@ -4,6 +4,7 @@ use super::super::{Marker, Order, ValueExpr, change::read_result};
 use super::*;
 use crate::data::{QueryPlan, SqlPreview};
 use std::marker::PhantomData;
+mod paths;
 mod sets;
 pub use sets::SetQuery;
 
@@ -24,6 +25,7 @@ pub struct Outputs {
     names: Vec<String>,
     slots: Vec<Slot>,
     prefix: &'static str,
+    joins: Option<crate::data::paths::ScalarJoins>,
 }
 
 struct Slot {
@@ -57,6 +59,7 @@ impl Outputs {
             names: vec![],
             slots: vec![],
             prefix: "p",
+            joins: None,
         };
         selection.write(&mut out)?;
         Ok(out)
@@ -64,6 +67,9 @@ impl Outputs {
 
     fn source<M: Model>(&mut self, query: &Query<M>) -> Result<()> {
         self.sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        if let Some(joins) = &self.joins {
+            joins.write(&mut self.sql, self.dialect, query.source.organization)?;
+        }
         query.predicates(&mut self.sql, self.dialect)
     }
 
@@ -331,6 +337,7 @@ pub(in crate::data::query) fn group_keys<M: Model, K: Projected<M>>(
         names: vec![],
         slots: vec![],
         prefix: "group",
+        joins: None,
     };
     keys.write(&mut out)?;
     let computed = out.slots.iter().any(|s| {

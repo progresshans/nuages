@@ -10,6 +10,16 @@ use super::{
 use crate::{Result, data::HasColumns};
 use std::{any::TypeId, marker::PhantomData, ops::Deref, sync::Arc};
 
+mod joins;
+pub(in crate::data) use joins::ScalarJoins;
+
+/// The SQL scalar type after following a nullable reference. A column
+/// which is already nullable retains its single Option layer.
+#[doc(hidden)]
+pub trait OptionalValue: Store {
+    type Optional: Store;
+}
+
 /// One directed foreign key, including the owner when two fields have the
 /// same target. A through collection has a reverse and then a forward edge.
 #[doc(hidden)]
