@@ -1,4 +1,4 @@
-use nuages::prelude::*;
+use nuages::{data::measure_queries, prelude::*};
 use shop_app::{
     models::*,
     orders::{self, PlaceOrder, Receipt, RequestedLine},
@@ -127,10 +127,7 @@ pub(super) async fn check(app: &Application, f: &Fixture) -> Result<()> {
     let (peer, created) = place(app, f, f.peer, "parallel", &reverse).await?;
     assert!(created && peer.id != a.id);
     assert_eq!(f.counts(app).await?, (3, 6));
-    let own = orders::list(app.command(f.buyer).await?, f.org, 1).await?;
-    assert_eq!(own.items.len(), 2);
-    assert_eq!(own.items[0], a);
-    assert_eq!(own.items[1].total_minor, "16800");
+    super::phase(|| receipt_page(app, f, &a)).await?;
 
     let mut tx = f.tx(app).await?;
     let regular = tx
@@ -181,5 +178,64 @@ pub(super) async fn check(app: &Application, f: &Fixture) -> Result<()> {
     assert_eq!(f.stock(app, regular.id).await?, 1);
     assert!(jobs.deliver_one().await?);
     assert!(!jobs.deliver_one().await?);
+    Ok(())
+}
+
+async fn receipt_page(app: &Application, f: &Fixture, newest: &Receipt) -> Result<()> {
+    // One membership, two purchases and four snapshots. The peer's order
+    // must not contribute a row to either part of this page.
+    let cmd = app.snapshot_for(f.buyer).await?;
+    let (own, stats) = measure_queries(orders::list(cmd, f.org, 1)).await;
+    let own = own?;
+    assert_eq!((stats.fetches, stats.rows_returned), (3, 7));
+    assert_eq!((own.page, own.has_next, own.items.len()), (1, false, 2));
+    assert_eq!(&own.items[0], newest);
+    assert_eq!(own.items[1].total_minor, "16800");
+    let cmd = app.snapshot_for(f.buyer).await?;
+    let (empty, stats) = measure_queries(orders::list(cmd, f.org, 2)).await;
+    let empty = empty?;
+    assert_eq!(
+        (empty.page, empty.has_next, empty.items.len()),
+        (2, false, 0)
+    );
+    assert_eq!((stats.fetches, stats.rows_returned), (2, 1));
+
+    // Stage inconsistent data in the very command that lists the receipts.
+    // Both an incorrect total and a zero-total order with no lines must
+    // abort the entire page and roll the command back.
+    let mut broken = app.command(f.buyer).await?;
+    broken.scope(f.org)?;
+    broken
+        .update(
+            &Purchase::query(),
+            newest.id,
+            None,
+            vec![Purchase::TOTAL_MINOR.set(0)],
+        )
+        .await?;
+    assert!(matches!(
+        orders::list(broken, f.org, 1).await,
+        Err(Error::Storage)
+    ));
+    let mut incomplete = app.command(f.buyer).await?;
+    incomplete.scope(f.org)?;
+    incomplete
+        .insert::<Purchase>(vec![
+            Purchase::BUYER.set(Ref::new(f.buyer)),
+            Purchase::KEY_HASH.set("0".repeat(64)),
+            Purchase::REQUEST_HASH.set("0".repeat(64)),
+            Purchase::TOTAL_MINOR.set(0),
+            Purchase::CURRENCY.set("KRW".into()),
+            Purchase::HAS_IMAGE.set(false),
+        ])
+        .await?;
+    assert!(matches!(
+        orders::list(incomplete, f.org, 1).await,
+        Err(Error::Storage)
+    ));
+    assert_eq!(f.counts(app).await?, (3, 6));
+    let saved = orders::get(app.snapshot_for(f.buyer).await?, f.org, newest.id).await?;
+    assert_eq!(&saved, newest);
+    assert_eq!(app.audit_key(Purchase::NAME, newest.id).await?.len(), 1);
     Ok(())
 }

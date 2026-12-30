@@ -4,6 +4,8 @@ mod calendar;
 pub(crate) mod current;
 pub use current::atomic;
 pub use nuages_derive::atomic;
+mod deferred;
+pub use deferred::{Deferred, DeferredField, FetchMode};
 mod execute;
 pub use execute::Selected;
 mod decimal;
@@ -569,6 +571,27 @@ pub trait Model: Entity + Sized {
     /// registration and applies the current organization at execution.
     fn query() -> Query<Self> {
         Query::new(Filter::all())
+    }
+
+    /// Read just one field through a to-one path. A plain model is a
+    /// detached value, so this rechecks its key in the current scope.
+    /// Use [Self::fetch_mode] for peer reads within a single result.
+    fn load<F: DeferredField<Self>>(
+        &self,
+        field: impl FnOnce(&<Self as HasColumns>::Filters) -> F,
+    ) -> impl Future<Output = Result<F::Output>> + Send
+    where
+        Self: HasColumns,
+    {
+        deferred::single::<Self, F>(self.id(), field(Self::filter_columns()))
+    }
+
+    /// Configure explicit deferred reads for the returned rows.
+    fn fetch_mode(mode: FetchMode) -> Selected<Self, Deferred<Self>>
+    where
+        Self: HasColumns,
+    {
+        Self::query().fetch_mode(mode)
     }
 
     /// Join to-one references and batch collections on the parent result.

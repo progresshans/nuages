@@ -1,9 +1,9 @@
 //! Model terminals compose the same Query used by explicit transactions.
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
-    Assignment, BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection,
-    FromQuery, HasColumns, Measures, Model, Order, OrderTerms, Page, Projected, ProjectionWindow,
-    Query, QueryScope, QuerySource, Result, Revision, current::access,
+    Assignment, BoundedRows, Bounds, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
+    HasColumns, Measures, Model, Order, OrderTerms, Page, Projected, ProjectionWindow, Query,
+    QueryScope, QuerySource, Result, Revision, current::access,
 };
 use crate::db::TxMode::{Snapshot, Write};
 use std::marker::PhantomData;
@@ -189,7 +189,13 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
     async fn rows(&self, bounds: Bounds) -> Result<Vec<V>> {
         let result = access(Snapshot, async |tx| {
-            V::__page(&self.source, tx, ProjectionWindow::rows(bounds), false).await
+            super::current::selection::<M, V>(
+                &self.source,
+                tx,
+                ProjectionWindow::rows(bounds),
+                false,
+            )
+            .await
         })
         .await?;
         Ok(result.items)
@@ -203,7 +209,13 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     /// Read (page number, size), preserving the order and filters.
     pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<V>> {
         access(Snapshot, async |tx| {
-            self.source.page_as::<V>(tx, number, size).await
+            super::current::selection::<M, V>(
+                &self.source,
+                tx,
+                ProjectionWindow::page(number, size),
+                false,
+            )
+            .await
         })
         .await
     }
@@ -232,8 +244,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
     /// An exact primary key narrows the parent before related rows are read.
     pub async fn get(&self, id: M::Id) -> Result<V> {
-        let id_column = Column::<M, M::Id>::__new(M::field("id")?);
-        let query = self.source.refine(id_column.eq(id));
+        let query = self.source.refine(Filter::<M>::by_id(id)?);
         single(&query).await
     }
 
@@ -255,13 +266,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     }
 
     pub async fn first(&self) -> Result<Option<V>> {
-        Ok(self
-            .rows(Bounds {
-                limit: Some(1),
-                offset: None,
-            })
-            .await?
-            .pop())
+        Ok(self.rows(Bounds::FIRST).await?.pop())
     }
 
     /// Require one parent. Detect a duplicate before loading collections.
@@ -272,7 +277,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
 async fn single<M: Model, V: FromQuery<M>>(query: &Query<M>) -> Result<V> {
     let page = access(Snapshot, async |tx| {
-        V::__page(query, tx, ProjectionWindow::page(1, 1), true).await
+        super::current::selection::<M, V>(query, tx, ProjectionWindow::page(1, 1), true).await
     })
     .await?;
     page.exactly_one()

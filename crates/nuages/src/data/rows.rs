@@ -133,6 +133,11 @@ impl ProjectionWindow {
 }
 
 impl Bounds {
+    pub(crate) const FIRST: Self = Self {
+        limit: Some(1),
+        offset: None,
+    };
+
     pub(crate) fn resource_limit(self, maximum: u32) -> crate::Result<u32> {
         let size = self
             .limit

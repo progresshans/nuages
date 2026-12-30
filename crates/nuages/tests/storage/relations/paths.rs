@@ -66,6 +66,8 @@ pub(super) async fn values() -> Result<()> {
             Some(true)
         )
     );
+    assert_eq!(passes.first().await?.as_ref(), rows.first());
+    assert!(matches!(passes.one().await, Err(Error::MultipleObjects)));
     let key = CursorKey::generate()?;
     let first = assert_queries(1, passes.cursor_page(&key, (None, 2))).await?;
     assert_eq!(first.items, rows[..2]);
@@ -101,6 +103,10 @@ pub(super) async fn values() -> Result<()> {
     // A protected intermediate target must fail before an empty table
     // or a zero-row request can turn the same path into an existence probe.
     let protected = ReviewLink::values(|link| link.review.speaker.name);
+    assert!(matches!(
+        assert_queries(0, protected.first()).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         assert_queries(0, protected.cursor_page(&key, (None, 1))).await,
         Err(Error::Forbidden)

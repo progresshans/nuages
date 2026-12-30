@@ -258,7 +258,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     tx.commit().await?;
     storage_batches(app, &ids).await?;
     app.scope(view_starters(&ids)).await?;
-    app.scope(values::storage()).await?;
+    app.scope(values::storage(&ids)).await?;
     // Reuse the same annotated selection for all groups and a bounded
     // page. The unlisted ten-unit item must not affect the result.
     let total = c.units.sum();

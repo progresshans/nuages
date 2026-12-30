@@ -93,6 +93,7 @@ impl Product {
 
 #[derive(Model)]
 #[model(name = "shop.Purchase", table = "shop_purchase", scope = organization,
+        has_many(lines = Line::PURCHASE),
         unique(organization, buyer, key_hash), index(organization, buyer, id))]
 pub struct Purchase {
     pub id: Key<Purchase>,

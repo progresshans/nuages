@@ -82,3 +82,32 @@ let products = Product::with(|p| p.category.query(Category::select::<NamedRef>()
 [Shop의 `NamedRef`](../examples/shop/src/catalog.rs)는 분류와 태그에서 표시용 ID와 이름만 읽는다. 이름 있는 자식 결과에는 단일 관계도 포함할 수 있다. 해당 결과에 여러 자식이 필요한 경우에는 모델 경로로 컬렉션을 따로 지정한다. 이미 선택한 하위 경로를 다른 결과 타입으로 덮어쓸 수 없다.
 
 자식의 입력·정렬·반환 열은 각각 접근 권한을 확인한다. 비공개 열이 있는 모델도 허용된 열만 선택할 수 있다. 선택한 결과에 키가 없을 때는 일괄 조회가 연결에 필요한 키를 따로 읽으며 결과 타입에 필드를 추가하지 않는다.
+
+## 필요할 때 한 열 읽기
+
+```rust
+let product = Product::get(id).await?;
+let slug = product.load(|p| p.category.organization.slug).await?;
+
+let products = Product::filter(|p| p.stock.gt(0))
+    .order_by(|p| p.id.asc())
+    .fetch_mode(FetchMode::Peers)
+    .limit(20)
+    .await?;
+if let Some(product) = products.first() {
+    let name = product.load(|p| p.category.name).await?;
+}
+```
+
+일반 모델의 `load`는 현재 앱과 권한에서 모델의 키로 한 건을 다시 조회한다. 과거에 모델을 읽은 조건과 연결을 보관하지 않는다. 원래 조건까지 보존하려면 조회를 실행하기 전에 `fetch_mode`를 지정한다. [Shop의 분류와 조직](../examples/shop/tests/commerce/isolation.rs)처럼 선택 관계를 지날 때는 결과가 `Option`이다.
+
+| 선택 | 같은 경로를 처음 읽을 때 | 같은 실행 범위에서 다시 읽을 때 |
+| --- | --- | --- |
+| 일반 모델의 `load` | 현재 키로 한 건 | 새 조회 |
+| `FetchMode::Single` | 해당 행과 최초 조건으로 한 건 | 그 행의 성공한 결과 사용 |
+| `FetchMode::Peers` | 반환한 부모 범위의 같은 열을 바인드 예산에 맞춰 일괄 조회 | 같은 묶음에 한해 재사용 |
+| `FetchMode::Strict` | 추가 조회를 거절 | 같은 오류 |
+
+세 모드를 지정한 결과는 `Deferred<M>`이다. 일반 열을 읽어도 추가 SQL을 실행하지 않는다. 한 묶음이 같은 필드를 동시에 요청하면 첫 읽기를 공유한다. 초기화가 실패하거나 취소되면 미완성 결과를 보관하지 않는다. 트랜잭션 자체가 중단된 경우 다시 연 트랜잭션에서 새 쿼리를 실행해야 한다. 쓰기와 저장점 경계에서는 기존 값을 무효화한다. 다른 작업이 이미 커밋한 값을 자동으로 추적하지 않는다.
+
+이 기능은 직접 저장 모델의 단일 관계에 사용한다. 명시적인 트랜잭션에서는 `tx.run(async { ... })` 안에서 조회와 접근을 마친다. 다른 실행 범위에 캐시를 전달하거나 별도의 `page_as` 연결에 붙일 수 없다. `into_model()`로 분리하면 결과 묶음이 분리되고 일반 모델을 얻는다. 컬렉션은 `with` 또는 `prefetch`를 사용한다. 권한에 따라 출력이 달라지는 화면에는 해당 리소스의 미리보기를 사용한다.
