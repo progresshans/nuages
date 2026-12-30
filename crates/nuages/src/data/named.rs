@@ -194,6 +194,13 @@ impl<T> ProjectionDefault for T {
 /// struct Card { stock: bool }
 /// ```
 pub trait FromQuery<M: Model>: Send + Sized + 'static {
+    /// Check additional storage dependencies even when a parent-only
+    /// operation does not materialize the result.
+    #[doc(hidden)]
+    fn __validate(_query: &super::QuerySet<M>, _tx: &mut Transaction) -> Result<()> {
+        Ok(())
+    }
+
     #[doc(hidden)]
     fn __page(
         query: &Query<M>,

@@ -142,6 +142,18 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     assert_eq!(profile.friends.len(), 1);
     assert_eq!(profile.friends[0].id, first);
     snapshot.commit().await?;
+    app.snapshot()
+        .await?
+        .run(async {
+            let people = Person::with(|p| p.friends.friends);
+            let me = nuages::data::assert_queries(3, people.get(author)).await?;
+            assert_eq!(me.friends.len(), 2);
+            let friend = me.friends.iter().find(|friend| friend.id == first).unwrap();
+            assert_eq!(friend.friends.len(), 1);
+            assert_eq!(friend.friends[0].id, author);
+            Ok(())
+        })
+        .await?;
 
     let mut tx = app.transaction().await?;
     assert!(matches!(
