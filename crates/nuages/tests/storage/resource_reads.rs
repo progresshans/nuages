@@ -122,7 +122,7 @@ async fn masked_page(
 async fn stock_view(view: ListView<Item>) -> Result<Response> {
     let selection = view
         .objects()
-        .filter_with(|i| i.listed)
+        .filter(|i| i.listed)
         .asc(|i| i.stock)
         .then_desc(|i| i.title);
     // A SQL aggregate or typed projection must not skip the dynamic mask.
@@ -150,11 +150,11 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
 async fn typed_reads(tx: &mut Transaction, ids: &[Key<Item>]) -> Result<()> {
     let item = Item::cols();
     let old = Item::query()
-        .filter(Item::LISTED.eq(true) & Item::STOCK.gt(0))
+        .filter_expr(Item::LISTED.eq(true) & Item::STOCK.gt(0))
         .order_by(Item::STOCK.asc())
         .then_by(Item::ID.desc());
     let named = Item::query()
-        .filter(item.listed & item.stock.gt(0))
+        .filter_expr(item.listed & item.stock.gt(0))
         .order_by((item.stock.asc(), item.id.desc()));
     let minimum = 0;
     let short = Item::filter(|i| i.listed & i.stock.gt(minimum))
@@ -173,9 +173,9 @@ async fn typed_reads(tx: &mut Transaction, ids: &[Key<Item>]) -> Result<()> {
 
     // Combining a closure with an existing predicate must preserve that predicate.
     let name = String::from("In store");
-    let only = ordered.filter_with(|i| i.title.eq(name) | !i.listed);
+    let only = ordered.filter(|i| i.title.eq(name) | !i.listed);
     assert_eq!(tx.keys(&only).await?, [ids[0]]);
-    assert_eq!(tx.count(&Item::query().filter(item.listed)).await?, 2);
+    assert_eq!(tx.count(&Item::query().filter_expr(item.listed)).await?, 2);
     assert_eq!(tx.count(&Item::filter(|i| !i.listed)).await?, 1);
     assert_eq!(
         tx.count(&Item::filter(|i| i.stock.gt(0) & i.listed))
@@ -287,7 +287,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     ));
     assert!(matches!(
         tx.resource::<Item>(items)?
-            .filter(Item::query().subquery::<Item>().exists())
+            .filter_expr(Item::query().subquery::<Item>().exists())
             .count()
             .await,
         Err(Error::Forbidden)
@@ -314,7 +314,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     // batch, an explicit filter, and a single-key resource query.
     let filtered = tx
         .resource::<Item>(items)?
-        .filter(Item::ID.eq(ids[1]))
+        .filter_expr(Item::ID.eq(ids[1]))
         .first()
         .await?;
     assert_eq!(filtered, rows[0]);
@@ -384,12 +384,25 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert!(empty?.is_empty());
     assert_eq!(stats.statements, 0);
     let low = || Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
-    assert_eq!(tx.resource::<Item>(items)?.filter(low()).count().await?, 1);
-    let first = tx.resource::<Item>(items)?.filter(low()).page(1).await?;
+    assert_eq!(
+        tx.resource::<Item>(items)?
+            .filter_expr(low())
+            .count()
+            .await?,
+        1
+    );
+    let first = tx
+        .resource::<Item>(items)?
+        .filter_expr(low())
+        .page(1)
+        .await?;
     assert_eq!(first.items[0]["id"], json!(ids[0]));
     assert!(!first.has_next);
     assert!(matches!(
-        tx.resource::<Item>(items)?.filter(low()).get(ids[1]).await,
+        tx.resource::<Item>(items)?
+            .filter_expr(low())
+            .get(ids[1])
+            .await,
         Err(Error::NotFound)
     ));
     assert!(matches!(
@@ -409,7 +422,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert_eq!(ROW_CHECKS.load(Ordering::Relaxed), 1);
     let mut ordered = tx
         .resource::<Item>(items)?
-        .filter_with(|i| i.stock.gt(0))
+        .filter(|i| i.stock.gt(0))
         .asc(|i| i.stock)
         .then_desc(|i| i.title);
     assert_eq!(
@@ -445,7 +458,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     let cards = "catalog.cards";
     assert!(matches!(
         tx.resource::<Item>(cards)?
-            .filter_with(|i| i.listed)
+            .filter(|i| i.listed)
             .count()
             .await,
         Err(Error::Forbidden)
@@ -479,21 +492,24 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     .eq(1);
     assert_eq!(
         tx.resource::<Item>(items)?
-            .filter(replenishment.clone())
+            .filter_expr(replenishment.clone())
             .count()
             .await?,
         1
     );
     assert!(matches!(
         tx.resource::<Item>(cards)?
-            .filter(replenishment)
+            .filter_expr(replenishment)
             .exists()
             .await,
         Err(Error::Forbidden)
     ));
     // A hidden column on either side of a comparison may not be inferred from counts.
     assert!(matches!(
-        tx.resource::<Item>(cards)?.filter(!low()).count().await,
+        tx.resource::<Item>(cards)?
+            .filter_expr(!low())
+            .count()
+            .await,
         Err(Error::Forbidden)
     ));
     tx.commit().await?;
@@ -556,7 +572,7 @@ async fn admin_only_reports_do_not_grant_anonymous_access() -> Result<()> {
     ));
     assert!(matches!(
         cmd.resource::<Item>(Item::NAME)?
-            .filter(Item::TARGET.lt(3))
+            .filter_expr(Item::TARGET.lt(3))
             .page(1)
             .await,
         Err(Error::Forbidden)

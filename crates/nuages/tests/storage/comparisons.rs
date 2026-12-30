@@ -43,7 +43,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         tx.count(
             &base
                 .clone()
-                .filter(Filter::eq(Session::REMAINING.field(), "-1".into())?)
+                .filter_expr(Filter::eq(Session::REMAINING.field(), "-1".into())?)
         )
         .await?,
         0
@@ -65,55 +65,58 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     assert_eq!(tx.one(&bounded).await?.remaining, 5);
     let open = base
         .clone()
-        .filter(Session::REMAINING.between(1, 5))
-        .filter(Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY));
+        .filter_expr(Session::REMAINING.between(1, 5))
+        .filter_expr(Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY));
     assert_eq!(tx.one(&open).await?.remaining, 3);
     // Ratings are NULL, zero and five. SQL NOT preserves unknown, whereas
     // excluding a match keeps a row with a missing rating.
     let five = Session::RATING.eq(Some(5));
-    assert_eq!(tx.count(&base.clone().filter(!five.clone())).await?, 1);
-    assert_eq!(tx.count(&base.clone().exclude(five.clone())).await?, 2);
+    assert_eq!(tx.count(&base.clone().filter_expr(!five.clone())).await?, 1);
+    assert_eq!(tx.count(&base.clone().exclude_expr(five.clone())).await?, 2);
     assert_eq!(tx.count(&Session::exclude(|s| s.rating.gt(0))).await?, 2);
     assert_eq!(
-        tx.count(&Session::exclude_with(|s| s.rating.is_null()))
-            .await?,
+        tx.count(&Session::exclude(|s| s.rating.is_null())).await?,
         2
     );
-    let scoped = Session::filter_with(|s| s.remaining.gt(0));
+    let scoped = Session::filter(|s| s.remaining.gt(0));
     assert_eq!(
-        tx.one(&scoped.exclude_with(|s| s.rating.gt(0)))
-            .await?
-            .remaining,
+        tx.one(&scoped.exclude(|s| s.rating.gt(0))).await?.remaining,
         3
     );
     let combined = base
         .clone()
-        .exclude(five.clone() | Session::REMAINING.eq(0));
+        .exclude_expr(five.clone() | Session::REMAINING.eq(0));
     assert_eq!(tx.one(&combined).await?.remaining, 3);
     assert_eq!(
-        tx.count(&base.clone().exclude(five & Session::REMAINING.eq(0)))
+        tx.count(&base.clone().exclude_expr(five & Session::REMAINING.eq(0)))
             .await?,
         3
     );
-    assert_eq!(tx.count(&base.clone().exclude(Filter::all())).await?, 0);
-    assert_eq!(tx.count(&base.clone().exclude(Filter::none())).await?, 3);
+    assert_eq!(
+        tx.count(&base.clone().exclude_expr(Filter::all())).await?,
+        0
+    );
+    assert_eq!(
+        tx.count(&base.clone().exclude_expr(Filter::none())).await?,
+        3
+    );
     let range = Session::STARTS
         .gte(a)
         .and(Session::STARTS.lt(b))
         .and(Session::PRICE.lte("9.90".parse::<Decimal<8, 2>>()?))
         .and(Session::RATING.is_null().or(Session::RATING.gt(3)));
-    assert_eq!(tx.one(&base.clone().filter(range)).await?.remaining, 0);
+    assert_eq!(tx.one(&base.clone().filter_expr(range)).await?.remaining, 0);
     assert_eq!(
         tx.count(
             &base
                 .clone()
-                .filter(Session::RATING.is_not_null().and(!Session::RATING.gt(0)))
+                .filter_expr(Session::RATING.is_not_null().and(!Session::RATING.gt(0)))
         )
         .await?,
         1
     );
     assert_eq!(
-        tx.count(&base.clone().filter(Session::REMAINING.between(4, 1)))
+        tx.count(&base.clone().filter_expr(Session::REMAINING.between(4, 1)))
             .await?,
         0
     );
@@ -127,23 +130,24 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         ("", 3),
     ] {
         assert_eq!(
-            tx.count(&base.clone().filter(Session::TOPIC.icontains(needle)))
+            tx.count(&base.clone().filter_expr(Session::TOPIC.icontains(needle)))
                 .await?,
             n
         );
     }
     assert_eq!(
-        tx.count(&base.clone().filter(Session::CAPTION.icontains("noon")))
+        tx.count(&base.clone().filter_expr(Session::CAPTION.icontains("noon")))
             .await?,
         1
     );
     assert_eq!(
-        tx.count(&base.clone().filter(Session::CAPTION.contains("noon")))
+        tx.count(&base.clone().filter_expr(Session::CAPTION.contains("noon")))
             .await?,
         0
     );
     assert!(matches!(
-        tx.count(&base.filter(Session::TOPIC.icontains("\0"))).await,
+        tx.count(&base.filter_expr(Session::TOPIC.icontains("\0")))
+            .await,
         Err(Error::Invalid(_))
     ));
     tx.rollback().await

@@ -169,7 +169,7 @@ pub(super) async fn reopen(app: &Application, saved: Published, password: &str) 
     let mut tx = app.snapshot().await?;
     let mut cards = tx
         .resource::<board_app::Article>("board.cards")?
-        .filter(board_app::Article::TITLE.contains("Board"))
+        .filter_expr(board_app::Article::TITLE.contains("Board"))
         .order_by(board_app::Article::TITLE.desc());
     let card = json!({"id":article["id"],"title":article["title"],"author":article["author"]});
     let cards_page = cards.page(1).await?;

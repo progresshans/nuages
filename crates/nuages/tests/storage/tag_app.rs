@@ -56,7 +56,7 @@ async fn one_application_connection_for_typed_crud_and_rollback() -> Result<()> 
         .await?;
     let linked = all
         .clone()
-        .filter(Filter::related(Link::TAG, Filter::all()));
+        .filter_expr(Filter::related(Link::TAG, Filter::all()));
     assert_eq!(tx.keys(&linked).await?, vec![tag.id]);
     assert_eq!(tx.get(&all, tag.id).await?.name, "news");
     assert_eq!(tx.page(&all, 1, 10).await?.items[0].id, tag.id);
@@ -144,10 +144,10 @@ async fn direct_storage_rejects_unregistered_mounted_and_audited_types_even_in_s
     ));
     let probe = Filter::related(Link::TAG, Filter::related(Mounted::LINK, Filter::all()));
     assert!(matches!(
-        tx.exists(&Tag::query().exclude(probe.clone())).await,
+        tx.exists(&Tag::query().exclude_expr(probe.clone())).await,
         Err(Error::Forbidden)
     ));
-    let nested = Query::<Tag>::new(Filter::all()).filter(Filter::none().or(!probe));
+    let nested = Query::<Tag>::new(Filter::all()).filter_expr(Filter::none().or(!probe));
     assert!(matches!(tx.exists(&nested).await, Err(Error::Forbidden)));
     tx.rollback().await?;
     app.close().await;

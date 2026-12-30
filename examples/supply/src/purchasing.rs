@@ -58,7 +58,7 @@ impl Policy for Purchase {
 // The stock desk only needs the number. The purchasing download groups the
 // same filtered rows on its already authorized staff snapshot.
 pub(super) async fn pending_queue<S: ReadScope<Purchase>>(orders: S) -> Result<(i64, S)> {
-    let mut queue = orders.filter_with(|p| p.status.eq("pending"));
+    let mut queue = orders.filter(|p| p.status.eq("pending"));
     Ok((queue.count().await?, queue))
 }
 

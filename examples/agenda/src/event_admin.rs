@@ -36,7 +36,7 @@ async fn inbox(view: ListView<Event>) -> Result<Response> {
 async fn pending(view: ListView<Event>) -> Result<Response> {
     let pending = view
         .objects()
-        .filter(Event::APPROVED.is_null())
+        .filter_expr(Event::APPROVED.is_null())
         .page(view.page()?)
         .await?;
     Response::json_attachment("pending-events.json", pending)

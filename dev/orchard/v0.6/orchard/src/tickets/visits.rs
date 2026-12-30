@@ -29,7 +29,7 @@ async fn schedule(tickets: impl ReadScope<Ticket>, page: u32) -> Result<Schedule
     let t = Ticket::cols();
     let groups = tickets
         .open_repairs()
-        .filter_with(|t| t.follow_up.is_not_null())
+        .filter(|t| t.follow_up.is_not_null())
         .group_by(t.follow_up)
         .annotate((t.id.count(), t.id.count().filter(t.priority.eq(1))))
         .page(page)

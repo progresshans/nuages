@@ -96,7 +96,7 @@ pub(super) async fn upgrade(app: &Application, keys: Keys) -> Result<Key<Tag>> {
     let second = tx.insert::<Tag>(add("other")).await?;
     let last = tx.insert::<Tag>(add("last")).await?;
 
-    let unnamed = all.clone().filter(Tag::SLUG.is_null());
+    let unnamed = all.clone().filter_expr(Tag::SLUG.is_null());
     let set = |slug: &str| vec![Tag::SLUG.set(Some(slug.into()))];
     let changed = tx.update(&unnamed, kept.id, None, set("b")).await?;
     assert_eq!(changed.slug.as_deref(), Some("b"));
@@ -119,13 +119,13 @@ pub(super) async fn upgrade(app: &Application, keys: Keys) -> Result<Key<Tag>> {
     assert!(!page.has_next);
     assert_eq!(page.items[0].id, second.id);
     assert_eq!(
-        tx.one(&all.clone().filter(Tag::NAME.contains("%_?")))
+        tx.one(&all.clone().filter_expr(Tag::NAME.contains("%_?")))
             .await?
             .id,
         kept.id
     );
     assert!(
-        !tx.exists(&all.clone().filter(Tag::NAME.contains("café")))
+        !tx.exists(&all.clone().filter_expr(Tag::NAME.contains("café")))
             .await?
     );
 
@@ -163,7 +163,7 @@ pub(super) async fn upgrade(app: &Application, keys: Keys) -> Result<Key<Tag>> {
     }
     let parents = all
         .clone()
-        .filter(Filter::related(Link::TAG, Filter::all()));
+        .filter_expr(Filter::related(Link::TAG, Filter::all()));
     assert_eq!(tx.keys(&parents).await?, vec![kept.id]);
     tx.commit().await?;
 

@@ -70,7 +70,7 @@ async fn mine(ctx: ListView<Book>) -> Result<Response> {
     let owner = me.key_for::<User>().ok_or(Error::Forbidden)?;
     let page = ctx
         .objects()
-        .filter_with(|b| b.owner.belongs_to(owner))
+        .filter(|b| b.owner.belongs_to(owner))
         .page(ctx.page()?)
         .await?;
     ctx.json(page)

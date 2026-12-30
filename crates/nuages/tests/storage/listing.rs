@@ -219,7 +219,7 @@ pub(super) async fn compare_flags(app: &Application, expected: Value) -> Result<
     let mut tx = app.snapshot().await?;
     let mut visible = tx
         .resource_for::<Offer, Flags>("catalog.feedback")?
-        .filter(Offer::MEMO.eq("review"));
+        .filter_expr(Offer::MEMO.eq("review"));
     let (count, stats) = measure_queries(visible.count()).await;
     assert_eq!(
         (count?, stats.statements, stats.rows_returned),
@@ -244,7 +244,7 @@ pub(super) async fn exercise(app: &Application) -> Result<(Value, Value)> {
     let filter = || Offer::ENABLED.eq(true);
     RETURNED.store(0, Relaxed);
     CHECKS.store(0, Relaxed);
-    let mut offers = tx.resource::<Offer>(name)?.filter(filter());
+    let mut offers = tx.resource::<Offer>(name)?.filter_expr(filter());
     assert_eq!(offers.count().await?, 4800);
     assert_eq!(RETURNED.swap(0, Relaxed), 1);
     assert!(offers.exists().await?);
@@ -258,7 +258,7 @@ pub(super) async fn exercise(app: &Application) -> Result<(Value, Value)> {
     assert_eq!(CHECKS.load(Relaxed), 20);
     assert!(matches!(
         tx.resource::<Offer>(name)?
-            .filter(Offer::NOTE.eq("internal"))
+            .filter_expr(Offer::NOTE.eq("internal"))
             .count()
             .await,
         Err(Error::Forbidden)
@@ -347,13 +347,13 @@ async fn affected_columns(app: &Application) -> Result<()> {
     // Excluding a nonmatch must still require visibility of the input.
     let mut excluded = last
         .refine(Filter::all())
-        .exclude_with(|o| o.memo.eq("different"));
+        .exclude(|o| o.memo.eq("different"));
     assert_eq!(excluded.count().await?, 0);
     assert!(matches!(excluded.get(id).await, Err(Error::NotFound)));
     drop(excluded);
     assert!(matches!(
         last.refine(Filter::all())
-            .exclude(Offer::NOTE.eq("other"))
+            .exclude_expr(Offer::NOTE.eq("other"))
             .count()
             .await,
         Err(Error::Forbidden)

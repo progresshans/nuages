@@ -130,7 +130,7 @@ macro_rules! column_selectors {
     ($vis:vis for $model:ident) => {
         /// Add a predicate built once from the model's typed columns.
         #[must_use]
-        $vis fn filter_with<P>(
+        $vis fn filter<P>(
             self,
             predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Filters) -> P,
         ) -> Self
@@ -138,20 +138,20 @@ macro_rules! column_selectors {
             $model: $crate::data::HasColumns,
             P: Into<$crate::data::Filter<$model>>,
         {
-            self.filter(predicate(<$model as $crate::data::HasColumns>::filter_columns()))
+            self.filter_expr(predicate(<$model as $crate::data::HasColumns>::filter_columns()))
         }
 
         /// Remove matching rows. Unknown (SQL NULL) is a non-match.
         /// The predicate cannot undo the input's scope or field restrictions.
         #[must_use]
-        $vis fn exclude(self, condition: impl Into<$crate::data::Filter<$model>>) -> Self {
+        $vis fn exclude_expr(self, condition: impl Into<$crate::data::Filter<$model>>) -> Self {
             let condition: $crate::data::Filter<$model> = condition.into();
-            self.filter(condition.non_matches())
+            self.filter_expr(condition.non_matches())
         }
 
         /// Build an exclusion once using this model's typed columns.
         #[must_use]
-        $vis fn exclude_with<P>(
+        $vis fn exclude<P>(
             self,
             predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Filters) -> P,
         ) -> Self
@@ -159,7 +159,7 @@ macro_rules! column_selectors {
             $model: $crate::data::HasColumns,
             P: Into<$crate::data::Filter<$model>>,
         {
-            self.exclude(predicate(<$model as $crate::data::HasColumns>::filter_columns()))
+            self.exclude_expr(predicate(<$model as $crate::data::HasColumns>::filter_columns()))
         }
 
         $crate::data::sort_selectors!($vis for $model => Self);

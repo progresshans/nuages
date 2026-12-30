@@ -572,7 +572,7 @@ impl<M: Entity> Query<M> {
     }
 
     #[must_use]
-    pub fn filter(mut self, condition: impl Into<Filter<M>>) -> Self {
+    pub fn filter_expr(mut self, condition: impl Into<Filter<M>>) -> Self {
         self.source.filters.push(condition.into());
         self
     }

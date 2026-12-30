@@ -64,7 +64,7 @@ impl<P: Model, L: Model, T: Model> ManyToMany<P, L, T> {
     /// separately when the parent is a mounted resource.
     pub fn links_for(self, id: P::Id) -> Result<Query<L>> {
         reference::<L, P>(self.from)?;
-        Ok(self.links().filter(self.from.eq(id.reference())))
+        Ok(self.links().filter_expr(self.from.eq(id.reference())))
     }
 
     /// Match each parent once when at least one link leads to a target.
