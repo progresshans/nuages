@@ -9,7 +9,7 @@ mod statement;
 pub use statement::{PlanNode, QueryPlan};
 
 pub use connection::Database;
-pub(crate) use connection::{Conn, Open, Pool, Tx};
+pub(crate) use connection::{Conn, Open, Pool, TransactionState, Tx};
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) use ddl::module_ddl;
 pub(crate) use row::Row;

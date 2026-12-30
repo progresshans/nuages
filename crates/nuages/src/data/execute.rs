@@ -209,7 +209,13 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
     async fn rows(&self, bounds: Bounds) -> Result<Vec<V>> {
         let result = access(Snapshot, async |tx| {
-            V::__page(&self.source, tx, ProjectionWindow::rows(bounds), false).await
+            super::current::selection::<M, V>(
+                &self.source,
+                tx,
+                ProjectionWindow::rows(bounds),
+                false,
+            )
+            .await
         })
         .await?;
         Ok(result.items)
@@ -223,7 +229,13 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     /// Read (page number, size), preserving the order and filters.
     pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<V>> {
         access(Snapshot, async |tx| {
-            self.source.page_as::<V>(tx, number, size).await
+            super::current::selection::<M, V>(
+                &self.source,
+                tx,
+                ProjectionWindow::page(number, size),
+                false,
+            )
+            .await
         })
         .await
     }
@@ -285,7 +297,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
 async fn single<M: Model, V: FromQuery<M>>(query: &Query<M>) -> Result<V> {
     let page = access(Snapshot, async |tx| {
-        V::__page(query, tx, ProjectionWindow::page(1, 1), true).await
+        super::current::selection::<M, V>(query, tx, ProjectionWindow::page(1, 1), true).await
     })
     .await?;
     page.exactly_one()
