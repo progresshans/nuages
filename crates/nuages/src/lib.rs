@@ -8,7 +8,7 @@ compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 extern crate self as nuages;
 mod db;
 mod deadline;
-pub use data::{QuerySet, atomic};
+pub use data::{Deferred, FetchMode, QuerySet, atomic};
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
@@ -94,8 +94,8 @@ pub mod prelude {
     pub use crate::data::{
         DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
     };
+    pub use crate::data::{Deferred, FetchMode, QueryScope, QuerySet, queryset};
     pub use crate::data::{FromQuery, Lookup, ModelField, QueryView, projection};
-    pub use crate::data::{QueryScope, QuerySet, queryset};
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,

@@ -66,7 +66,7 @@ where
             edges: P::edges,
             validate: |field| selected(Column::<P::Target, T>::__new(field)).map(drop),
         });
-        Order(self.column().field(), direction, PhantomData, path)
+        super::super::Order(self.column().field(), direction, PhantomData, path)
     }
 }
 

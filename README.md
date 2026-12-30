@@ -64,7 +64,7 @@ fn posts() -> Resource<Article> {
         .view(Route::list("mine", "/api/mine/", views::mine))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
-        .order_by(Article::ID.desc())
+        .order_by(|a| a.id)
         .page_size(10)
         .action(PUBLISH, "publish", publish)
         .notify(PUBLISH);
@@ -89,9 +89,9 @@ Use a query directly in an application command or an authorized storage service.
 ```rust
 let product = Product::get(id).await?;
 let offers = Product::filter(|p| p.is_active & p.stock.gt(0))
-    .desc(|p| p.price)
+    .order_by(|p| p.price)
     .limit(20)
-    .all().await?;
+    .await?;
 ```
 
 위 코드는 활성 여부·재고·가격을 가진 일반 상품 모델을 가정한다. 조직별 [Shop](examples/shop/src/catalog.rs)은 먼저 회원 자격을 확인한다. [기본 실행과 트랜잭션](docs/MODELS.md#모델에서-조회하고-실행하기) · [사용자 정의 조회](docs/MODELS.md#자주-쓰는-조회에-이름-붙이기) · [앱별 변경 의존성](docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)
