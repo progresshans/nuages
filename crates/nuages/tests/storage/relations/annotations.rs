@@ -62,7 +62,7 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
         let first = assert_queries(1, annotated.page(1, 2)).await?;
         assert!(first.has_next);
         assert_eq!(first.items[1].0.id, preview);
-        let branched = annotated.clone().filter(Show::ID.eq(opening)).all().await?;
+        let branched = annotated.clone().filter(|s| s.id.eq(opening)).all().await?;
         assert_eq!(branched.len(), 1);
         assert_eq!(branched[0].1.0, 3);
         let subset = annotated.offset(2).limit(1).await?;

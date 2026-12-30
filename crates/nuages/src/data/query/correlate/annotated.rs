@@ -30,8 +30,8 @@ impl<M: Model, A: Annotations<M> + Clone> Clone for Annotated<M, A> {
 impl<M: Model, A: Annotations<M>> QuerySource<M> for Annotated<M, A> {}
 
 impl<M: Model, A: Annotations<M>> QueryScope<M> for Annotated<M, A> {
-    fn filter(mut self, condition: impl Into<Filter<M>>) -> Self {
-        self.source.query = self.source.query.filter(condition);
+    fn filter_expr(mut self, condition: impl Into<Filter<M>>) -> Self {
+        self.source.query = self.source.query.filter_expr(condition);
         self
     }
     fn order_by(mut self, order: impl OrderTerms<Order<M>>) -> Self {
