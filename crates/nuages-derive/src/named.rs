@@ -22,8 +22,8 @@ enum Through {
 pub(super) struct Options {
     pub(super) column: Option<Ident>,
     pub(super) display: bool,
-    pub(super) one: Option<Path>,
-    pub(super) many: Option<Path>,
+    pub(super) one: Option<Type>,
+    pub(super) many: Option<Type>,
     via: Option<Ident>,
     through: Option<Through>,
     query: Option<Path>,
@@ -31,7 +31,24 @@ pub(super) struct Options {
 }
 
 impl Options {
-    pub(super) fn parse(field: &syn::Field) -> Result<Self> {
+    pub(super) fn shorthand(field: &mut syn::Field, relation: Option<&Type>) -> Result<Self> {
+        let mut options = Self::attributes(field)?;
+        if let Some(ty) = relation
+            && options.one.is_none()
+            && options.many.is_none()
+        {
+            if wrapped(ty, "Vec").is_some() {
+                options.many = Some(syn::parse_quote!(_));
+                field.attrs.push(syn::parse_quote!(#[from_query(many)]));
+            } else {
+                options.one = Some(syn::parse_quote!(_));
+                field.attrs.push(syn::parse_quote!(#[from_query(one)]));
+            }
+        }
+        options.validate(field)
+    }
+
+    fn attributes(field: &syn::Field) -> Result<Self> {
         let mut options = Self::default();
         let mut seen = BTreeSet::new();
         for attr in field
@@ -43,8 +60,18 @@ impl Options {
                 match option_name(&meta, &mut seen)?.as_str() {
                     "column" => options.column = Some(meta.value()?.parse()?),
                     "display" => options.display = true,
-                    "one" => options.one = Some(meta.value()?.parse()?),
-                    "many" => options.many = Some(meta.value()?.parse()?),
+                    "one" | "many" => {
+                        let target = if meta.input.peek(Token![=]) {
+                            meta.value()?.parse()?
+                        } else {
+                            syn::parse_quote!(_)
+                        };
+                        if meta.path.is_ident("one") {
+                            options.one = Some(target);
+                        } else {
+                            options.many = Some(target);
+                        }
+                    }
                     "via" => options.via = Some(meta.value()?.parse()?),
                     "query" => options.query = Some(meta.value()?.parse()?),
                     "links" => options.links = Some(meta.value()?.parse()?),
@@ -73,6 +100,11 @@ impl Options {
                 Ok(())
             })?;
         }
+        Ok(options)
+    }
+
+    fn validate(self, field: &syn::Field) -> Result<Self> {
+        let options = self;
         let fail = |message| Error::new_spanned(field, message);
         if options.one.is_some() && options.many.is_some() {
             return Err(fail("choose one or many for a relation"));
@@ -100,7 +132,7 @@ impl Options {
     }
 }
 
-fn child_type<'a>(ty: &'a Type, wrapper: &str) -> Result<&'a Type> {
+fn wrapped<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
     if let Type::Path(path) = ty
         && let Some(segment) = path.path.segments.last()
         && segment.ident == wrapper
@@ -108,12 +140,9 @@ fn child_type<'a>(ty: &'a Type, wrapper: &str) -> Result<&'a Type> {
         && args.args.len() == 1
         && let Some(GenericArgument::Type(inner)) = args.args.first()
     {
-        return Ok(inner);
+        return Some(inner);
     }
-    Err(Error::new_spanned(
-        ty,
-        format!("expected {wrapper}<RelatedView>"),
-    ))
+    None
 }
 
 // The underlying Selection supports tuples of up to eight elements, including
@@ -127,7 +156,7 @@ fn tuple(values: &[Tokens]) -> Tokens {
     quote!((#(#head,)* #tail))
 }
 
-fn query(rt: &Tokens, model: &Path, factory: &Option<Path>) -> Tokens {
+fn query(rt: &Tokens, model: &impl quote::ToTokens, factory: &Option<Path>) -> Tokens {
     match factory {
         Some(path) => quote!(#path()),
         None => quote!(<#model as #rt::Model>::query()),
@@ -182,7 +211,7 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
     for (i, field) in fields.named.iter().enumerate() {
         let output = field.ident.as_ref().expect("named field");
         let binding = format_ident!("__nuages_value_{i}");
-        let opts = Options::parse(field)?;
+        let opts = Options::attributes(field)?.validate(field)?;
         let column = opts.column.as_ref().unwrap_or(output);
         let Some(target) = opts.one.as_ref().or(opts.many.as_ref()) else {
             columns.push(quote!(__nuages_parent.#column));
@@ -194,19 +223,35 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
             });
             continue;
         };
-        let wrapper = if opts.one.is_some() { "Option" } else { "Vec" };
-        let view = child_type(&field.ty, wrapper)?;
+        let optional = wrapped(&field.ty, "Option");
+        let view = if opts.one.is_some() {
+            optional.unwrap_or(&field.ty)
+        } else {
+            wrapped(&field.ty, "Vec").ok_or_else(|| {
+                Error::new_spanned(&field.ty, "expected Vec<RelatedView> for many")
+            })?
+        };
         let fields = format_ident!("__nuages_fields_{i}");
         let targets = format_ident!("__nuages_query_{i}");
         let source = query(&rt, target, &opts.query);
-        setup.extend(quote! { let #targets: #rt::Query<#target> = #source; });
-        if opts.one.is_some() {
+        let child_columns = if matches!(target, Type::Infer(_)) {
             setup.extend(quote! {
-                let #fields = <#view as #rt::FlatProjection<#target>>::__fields();
+                let (#targets, #fields) = #rt::ProjectionRoot::source::<#view>(#source);
             });
-            joins.extend(quote!(.select_related(__nuages_parent.#column, #targets.project(#fields.columns))?));
+            quote!(#fields)
+        } else {
+            setup.extend(quote! { let #targets: #rt::Query<#target> = #source; });
+            quote!(<#target as #rt::Model>::cols())
+        };
+        if opts.one.is_some() {
+            let join = if optional.is_some() {
+                quote!(__optional)
+            } else {
+                quote!(__required)
+            };
+            joins.extend(quote!(.#join::<#target, #view>(__nuages_parent.#column, &#targets)?));
             joined.push(binding.clone());
-            outputs.push(quote!(#output: #binding.map(#fields.build)));
+            outputs.push(quote!(#output: #binding));
         } else {
             let projection = quote!(&#targets.select::<#view>());
             if let Some(Through::Relation(relation)) = &opts.through {
@@ -237,7 +282,7 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
             } else {
                 let via = opts.via.as_ref().expect("checked collection");
                 batches.extend(quote! {
-                    .prefetch(<#target as #rt::Model>::cols().#via, #projection).await?
+                    .prefetch(#child_columns.#via, #projection).await?
                 });
             }
             fetched.push(binding.clone());
@@ -265,17 +310,22 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
         )
     };
     let mut out = Tokens::new();
+    // Starting at the result type is meaningful only if its declaration
+    // identifies a single source. Shared results still work with select().
+    if let [model] = models.as_slice() {
+        out.extend(quote! { impl #rt::QueryView<#model> for #name {} });
+    }
     for model in models {
         let parent = quote!(let __nuages_parent = <#model as #rt::Model>::cols(););
         let build = quote!(|#pattern| Self { #(#outputs,)* });
         if fetched.is_empty() {
             out.extend(quote! {
                 impl #rt::BatchResult<#model> for #name {
-                    fn __joined(__nuages_query: &#rt::Query<#model>)
+                    fn __plan(__nuages_root: #rt::ProjectionRoot<'_, #model>)
                         -> #rt::Result<#rt::JoinedQuery<'_, #model, Self>> {
                         #parent
                         #setup
-                        let plan = __nuages_query.project(#columns).__joined()? #joins;
+                        let plan = __nuages_root.project(#columns)? #joins;
                         ::core::result::Result::Ok(plan.__map(move #build))
                     }
                 }
@@ -301,10 +351,11 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
                     .__window(__nuages_tx, __nuages_window).await
             }
         } else {
+            let start = (!joined.is_empty()).then(|| quote!(.__joined()?));
             quote! {
                 #parent
                 #setup
-                let rows = __nuages_query.project(#columns) #joins #load;
+                let rows = __nuages_query.project(#columns) #start #joins #load;
                 ::core::result::Result::Ok(rows.map(#build))
             }
         };

@@ -59,9 +59,12 @@ pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use migration::{
     DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
 };
-pub use named::FromQuery;
 #[doc(hidden)]
-pub use named::{BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionSlot};
+pub use named::{
+    BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionRoot,
+    ProjectionSlot,
+};
+pub use named::{FromQuery, QueryView};
 #[doc(hidden)]
 pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
