@@ -1,5 +1,5 @@
 #![cfg(feature = "sqlite")]
-use notes_app::{QUESTIONS, Question, Topic, app};
+use notes_app::{QUESTIONS, Question, QuestionQueries, Topic, app, suggestions};
 use nuages::{
     Client,
     data::{QueryStats, measure_queries},
@@ -292,7 +292,36 @@ async fn an_extra_row_does_not_issue_an_extra_topic_query() -> Result<()> {
         series.push(stats.fetches);
         assert_eq!((stats.fetches, stats.rows_returned), (1, n as u64));
         counts(&format!("resource-{n}"), stats);
+        let (labels, stats) = measure_queries(suggestions(questions, "Light ")).await;
+        let labels = labels?;
+        assert_eq!(stats.fetches, 1);
+        assert_eq!(labels.len(), n.min(5));
+        assert_eq!(labels[0].1, format!("Light {n}"));
+        let latest = labels[0].0;
+        let mut subjects = QUESTIONS
+            .read(&mut db)?
+            .matching_subject("Light ")
+            .values(|q| q.subject);
+        assert_eq!(subjects.get(latest).await?, labels[0].1);
         db.commit().await?;
+
+        // A matching term or a valid ID cannot reveal a different owner's row.
+        let peer = site.test_user(&format!("other{n}")).await?;
+        let mut other = peer.snapshot().await?;
+        assert!(
+            suggestions(QUESTIONS.read(&mut other)?, "Light ")
+                .await?
+                .is_empty()
+        );
+        assert!(matches!(
+            QUESTIONS
+                .read(&mut other)?
+                .values(|q| q.subject)
+                .get(latest)
+                .await,
+            Err(Error::NotFound)
+        ));
+        other.commit().await?;
         if let Some(before) = baseline {
             assert_eq!(series, before);
         }
