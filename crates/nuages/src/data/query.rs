@@ -443,6 +443,12 @@ impl<M> std::ops::Not for Filter<M> {
 }
 
 impl<M: Model> Filter<M> {
+    // Keep key lookup in the ordinary filter path, including the resource
+    // check for key visibility when the output omits the primary key.
+    pub(crate) fn by_id(id: M::Id) -> Result<Self> {
+        Ok(Column::<M, M::Id>::__new(M::field("id")?).eq(id))
+    }
+
     /// A user-facing filter can depend only on fields visible on the current
     /// model. Related subqueries require a separately authorized scope.
     pub(crate) fn local_fields(&self) -> Result<Vec<&'static Field>> {
