@@ -243,9 +243,6 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
             setup.extend(quote! { let #targets: #rt::Query<#target> = #source; });
             quote!(<#target as #rt::Model>::cols())
         };
-        if opts.query.is_some() {
-            setup.extend(quote! { #rt::ProjectionRoot::check_input(&#targets)?; });
-        }
         if opts.one.is_some() {
             let join = if optional.is_some() {
                 quote!(__optional)
@@ -256,6 +253,11 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
             joined.push(binding.clone());
             outputs.push(quote!(#output: #binding));
         } else {
+            // Joined targets validate their own predicates in the SQL
+            // writer. A collection factory is a separate query.
+            if opts.query.is_some() {
+                setup.extend(quote! { #rt::ProjectionRoot::check_input(&#targets)?; });
+            }
             let projection = quote!(&#targets.select::<#view>());
             if let Some(Through::Relation(relation)) = &opts.through {
                 let links = format_ident!("__nuages_links_{i}");

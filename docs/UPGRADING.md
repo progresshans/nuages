@@ -130,17 +130,18 @@ P58까지 같은 동작을 제공하던 다음 호출을 한 가지 표기로 �
 
 ## P60 정렬 호출 옮기기
 
-P58까지 사용하던 단일 정렬은 유지한다. **여러 번 지정한 정렬은 컴파일이 성공해도 결과 순서가 달라질 수 있다.** 저장 구조와 이력은 바뀌지 않는다.
+`order_by`는 매번 정렬을 교체한다. 열을 그대로 전달하면 내림차순이다. 정렬을 지정하지 않은 조회의 기본 키 방향은 기존 페이지와 커서를 위해 유지한다. 저장 구조와 이력은 바뀌지 않는다.
 
-| 기존 의도 | P60 작성법 |
+| 의도 | 현재 호출 |
 | --- | --- |
-| 이름순, 동점은 품번순 | `query.order_by((p.name.asc(), p.sku.asc()))` 또는 `query.asc(\|p\| p.name).then_asc(\|p\| p.sku)` |
-| 기존 정렬을 가격순으로 교체 | `query.order_by(p.price.desc())` 또는 `query.desc(\|p\| p.price)` |
-| 호출자가 고른 정렬 뒤에 동점 기준 추가 | `query.then_by(p.id.desc())` 또는 `query.then_desc(\|p\| p.id)` |
-| 명시적 정렬을 지우고 기본값 복원 | `query.clear_ordering()` |
+| 이름순, 동점은 품번순 | `query.order_by(\|p\| (p.name.asc(), p.sku.asc()))` |
+| 높은 가격순으로 교체 | `query.order_by(\|p\| p.price)` |
+| 선택한 정렬에 동점 기준 포함 | `query.order_by_expr((choice, Product::ID.desc()))` |
+| 동적으로 만든 목록 | `query.order_by_expr(keys.as_slice())` |
+| 등록 기본값 복원 | `query.clear_ordering()` |
 
-1. 모델, 리소스 등록, 요청·트랜잭션 보고서, 그룹, 선택 결과와 집합에서 `order_by`, `asc`, `desc`를 거듭 쓰는 곳을 찾는다. 기존 순서를 유지하려면 두 번째부터 `then_by`, `then_asc`, `then_desc`로 바꾼다. [Supply 상품 목록](../examples/supply/src/inventory.rs)처럼 고정 순서는 튜플이 간결하다.
-2. [공용 보고서](../crates/nuages/tests/storage/reports/resource.rs)에서 호출자의 정렬을 유지할 때는 첫 호출부터 `then_by`를 쓴다. `project` 뒤에서 새로 `order_by`를 호출하면 원래 조회의 정렬도 교체된다. 결과 정렬 뒤에 원래 기준까지 유지하려면 필요한 열을 선택하고 그 순서대로 명시한다.
+1. 쿼리에 이어 쓴 `asc`, `desc`, `then_by`, `then_asc`, `then_desc`를 한 튜플에 모은다. 열의 `asc()`, `desc()`, `nulls_last()` 등은 유지한다.
+2. [공용 보고서](../crates/nuages/tests/storage/reports/resource.rs)는 수신한 순서를 그대로 쓰거나, 호출자가 선택한 정렬식을 받아 마지막 기준까지 한 번에 지정한다. 결과에 새 정렬을 지정하면 물려받은 정렬도 교체된다.
 3. 동일한 값과 NULL을 포함한 페이지 경계, 집계의 동점과 목록에서 가린 열을 확인한다. 최종 정렬이 바뀌면 기존 커서로 이어 읽을 수 없으므로 첫 페이지에서 다시 시작한다. [커서·순위 검사](../crates/nuages/tests/storage/seek/ordering.rs)
 
 ## P60 공통 조회와 앱 메서드

@@ -75,7 +75,7 @@ fn questions() -> Resource<Question> {
         .default_api()
         .default_pages()
         .admin(Admin::default().label("Questions"))
-        .order_by(Question::ID.desc())
+        .order_by(|q| q.id)
         .notify_on_create()
 }
 ```

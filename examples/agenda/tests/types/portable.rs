@@ -186,9 +186,7 @@ async fn fees(app: &Application, client: &mut Client, event: &str) -> Result<()>
         .map(|s| Ok(vec![Charge::AMOUNT.set(s.parse()?)]))
         .collect::<Result<Vec<_>>>()?;
     tx.insert_many(entries).await?;
-    let rows = tx
-        .all(&Query::new(Filter::all()).order_by(|row| row.amount.asc()))
-        .await?;
+    let rows = tx.all(&Charge::order_by(|c| c.amount.asc())).await?;
     let charges: Vec<_> = rows.into_iter().map(|charge| charge.amount).collect();
     assert_eq!(charges.len(), 4);
     assert_eq!(charges[0].to_string(), "-9007199254740992.01");

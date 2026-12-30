@@ -6,7 +6,10 @@ use std::{collections::HashMap, sync::Arc};
 use super::{ResourceQuery, Selection};
 use crate::{
     Error, Result,
-    data::{Column, Field, KeyedPage, Measures, Model, ObjectId, Page, RecordKey, Relation, Store},
+    data::{
+        ChildPreview, Column, Field, KeyedPage, Measures, Model, ObjectId, Page, RecordKey,
+        Relation, Store,
+    },
     db::Conn,
     resource::{Policy, ReadScope, read::Visible},
 };
@@ -23,7 +26,8 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         selection.load_page(db, number.into()).await
     }
 
-    /// Read the first `size` projected matches per parent in batches. The
+    /// Read a bounded preview per parent, optionally narrowed by a
+    /// [crate::data::ReadSchema::preview] from the child model. The
     /// reference must be registered with [crate::Resource::nested]. Hidden
     /// parents, omitted IDs and missing rows all give an empty first page.
     /// Repeated keys share one result. Use a snapshot to compose this with
@@ -32,10 +36,12 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         &mut self,
         via: Column<M, impl Relation<T> + Store + 'static>,
         parents: &[T::Id],
-        size: u32,
+        preview: impl Into<ChildPreview<M>> + Send,
     ) -> Result<HashMap<T::Id, Page<Value>>> {
         let (db, selection) = self.prepare().await?;
-        selection.prefetch::<T>(db, via, parents, size).await
+        selection
+            .prefetch::<T>(db, via, parents, preview.into())
+            .await
     }
 
     /// Reduce visible child rows in SQL by a registered nested parent.
@@ -89,13 +95,31 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         db: &mut Conn,
         via: Column<M, impl Relation<T> + Store + 'static>,
         parents: &[T::Id],
-        size: u32,
+        preview: ChildPreview<M>,
     ) -> Result<HashMap<T::Id, Page<Value>>> {
         let via = self.resource.parent_column::<T>(via)?;
+        let size = preview.size;
         if size == 0 {
             return Err(Error::Invalid("page"));
         }
+        // The nested edge is an authorized input even when the named
+        // output omits it. Never widen an admin's original projection.
         self.require_parent(via)?;
+        if let Some(names) = preview.fields {
+            let mut columns = Vec::with_capacity(names.len());
+            for &name in names {
+                let field = M::field(name)?;
+                if self.resource.readable(field)
+                    && self
+                        .columns
+                        .as_ref()
+                        .is_none_or(|allowed| allowed.contains(&field))
+                {
+                    columns.push(field);
+                }
+            }
+            self.columns = Some(columns);
+        }
         let mut pages = parents
             .iter()
             .map(|&id| {
@@ -192,33 +216,39 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         // need the complete field mask even with a SQL limit per parent.
         let limit = self.inputs.row_rule::<M, Site>().is_none().then_some(size);
         let rule = crate::resource::mask::rule::<M, Site>();
+        // Keep the grouping edge for the nested parent's visibility check.
+        // Other omitted relations cannot contribute to the response.
+        let needed = |field: &Field| {
+            field == via
+                || self
+                    .columns
+                    .as_ref()
+                    .is_none_or(|columns| columns.contains(&field))
+        };
+        let mut usernames = self.resource.username_joins();
+        usernames.retain(|(field, _)| needed(field));
         self.query
-            .parent_rows(
-                db,
-                via,
-                keys,
-                &self.resource.username_joins(),
-                limit,
-                |pair| {
-                    let access = match rule {
-                        Some(rule) => Arc::new(base.with_row(&pair.0, self.actor, rule)),
-                        None => base.clone(),
-                    };
-                    if !self.inputs.permits(&pair.0, &access) {
-                        return Ok(());
-                    }
-                    let parent =
-                        serde_json::from_value(pair.0.value(via)).map_err(|_| Error::Storage)?;
-                    let count = counts.entry(parent).or_default();
-                    if *count <= size as usize {
-                        rows.push(Visible::new(pair, access));
-                        *count += 1;
-                    }
-                    Ok(())
-                },
-            )
+            .parent_rows(db, via, keys, &usernames, limit, |pair| {
+                let access = match rule {
+                    Some(rule) => Arc::new(base.with_row(&pair.0, self.actor, rule)),
+                    None => base.clone(),
+                };
+                if !self.inputs.permits(&pair.0, &access) {
+                    return Ok(());
+                }
+                let parent =
+                    serde_json::from_value(pair.0.value(via)).map_err(|_| Error::Storage)?;
+                let count = counts.entry(parent).or_default();
+                if *count <= size as usize {
+                    rows.push(Visible::new(pair, access));
+                    *count += 1;
+                }
+                Ok(())
+            })
             .await?;
-        self.resource.expand(db, self.actor, &mut rows).await?;
+        self.resource
+            .expand_matching(db, self.actor, &mut rows, needed)
+            .await?;
         Ok(rows)
     }
 }
@@ -231,9 +261,9 @@ impl<M: Model, V> KeyedPage<M, V> {
         self,
         mut children: impl ReadScope<C>,
         via: Column<C, impl Relation<M> + Store + 'static>,
-        size: u32,
+        preview: impl Into<ChildPreview<C>> + Send,
     ) -> Result<KeyedPage<M, (V, Page<Value>)>> {
-        let mut pages = children.prefetch(via, self.keys(), size).await?;
+        let mut pages = children.prefetch(via, self.keys(), preview).await?;
         self.attach(|id| pages.remove(&id).ok_or(Error::Storage))
     }
 
@@ -244,10 +274,10 @@ impl<M: Model, V> KeyedPage<M, V> {
         self,
         mut children: impl ReadScope<C>,
         via: Column<C, impl Relation<M> + Store + Send + 'static>,
-        size: u32,
+        preview: impl Into<ChildPreview<C>> + Send,
         measures: A,
     ) -> Result<KeyedPage<M, (V, (Page<Value>, Option<A::Output>))>> {
-        let mut pages = children.prefetch(via, self.keys(), size).await?;
+        let mut pages = children.prefetch(via, self.keys(), preview).await?;
         let mut totals = children.aggregate_for(via, self.keys(), measures).await?;
         self.attach(|id| {
             Ok((
