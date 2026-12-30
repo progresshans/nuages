@@ -1,4 +1,5 @@
 //! Relation fixtures share the storage runner's real application and database.
+mod annotations;
 mod eager;
 mod named;
 mod paths;
@@ -400,6 +401,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     );
     tx.commit().await?;
 
+    annotations::exercise(app, &schedule).await?;
     let mut tx = app.transaction().await?;
     tx.scope(schedule.team)?;
     check_batches(&mut tx, schedule.host).await?;

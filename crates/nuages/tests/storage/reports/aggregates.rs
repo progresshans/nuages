@@ -33,6 +33,7 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
         ]
     );
     tx.run(async {
+        independent_metrics().await?;
         let calls = std::cell::Cell::new(0);
         let total = talks.aggregate(|t| {
             calls.set(calls.get() + 1);
@@ -103,6 +104,44 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
         Ok(())
     })
     .await
+}
+
+async fn independent_metrics() -> Result<()> {
+    let events = Event::filter(|e| e.published)
+        .annotate(|e| {
+            (
+                e.attendance.id.count().filter(|a| a.checked_in),
+                e.talks.price.sum().filter(|t| t.visible),
+                e.talks.rating.avg().filter(|t| t.visible),
+            )
+        })
+        .order_by(Event::TITLE.asc());
+    let rows = assert_queries(1, events.all()).await?;
+    let values = rows
+        .into_iter()
+        .map(|(event, (checked, sum, rating))| {
+            (
+                event.title,
+                checked,
+                sum,
+                rating.map(|avg| (avg.sum_units(), avg.count())),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [
+            ("Blues".into(), 0, Some("9.99".parse()?), None),
+            ("Festival".into(), 2, Some("40.00".parse()?), Some((14, 3))),
+            ("Later".into(), 0, None, None),
+        ]
+    );
+    let unregistered = Event::query().annotate(|e| e.pending.count());
+    assert!(matches!(
+        assert_queries(0, unregistered.all()).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
 }
 
 pub(super) async fn exercise(

@@ -1634,6 +1634,25 @@ let amount = mean.map(|m| m.decimal::<12, 2>(Rounding::HalfEven)).transpose()?;
 
 #### 여러 관계의 독립 집계
 
+[행사 모델](../crates/nuages/tests/storage/reports.rs)에 `has_many(talks = Talk::EVENT)`와 `has_many(attendance = Attendance::EVENT)`를 선언하면 행사별 입장 인원, 공개 발표 금액과 평균 평점을 함께 읽을 수 있다.
+
+```rust
+let events = Event::filter(|e| e.published).annotate(|e| (
+    e.attendance.id.count().filter(|a| a.checked_in),
+    e.talks.price.sum().filter(|t| t.visible),
+    e.talks.rating.avg().filter(|t| t.visible),
+));
+let rows = events.limit(20).await?;
+```
+
+각 행은 `(event, (checked_in, total, rating))`이다. [공개 발표 세 건과 입장 두 건](../crates/nuages/tests/storage/reports/aggregates.rs)이 있는 행사에서 발표 금액이 19.99, 19.99, 0.02라면 총액은 40.00이다.
+
+- `all()`, `page(1, 20)`, `offset(10).limit(20)`은 부모 행에 적용한다. 집계별 필터는 다른 집계나 부모를 제거하지 않는다. 대상이 없으면 건수는 0이고 합계와 평균은 `None`이다.
+- [다대다 경로](../crates/nuages/tests/storage/relations/annotations.rs)의 `team.shows.speakers.count()`에서 여러 공연에 나온 발표자는 한 번 센다. `sum()`은 서로 다른 대상의 값이 같아도 각각 더한다. 같은 값까지 한 번만 더하려면 `sum().distinct()`를 쓴다.
+- 경로의 중간 모델과 마지막 모델 모두 직접 읽기 권한과 현재 조직 범위를 확인한다. 등록된 리소스의 자식 지표에는 [권한이 적용된 묶음 조회](#리소스-페이지에-자식과-집계-연결하기)를 쓴다.
+
+미리 조립한 지표는 `annotate_expr(metrics)`로 넘긴다. 부모의 일부 열만 선택하는 명시적 트랜잭션에서는 `tx.annotate_page`로 읽는다.
+
 [상관 서브쿼리](../crates/nuages/src/data/query/correlate.rs)는 부모 한 건마다 조건을 만족하는 자식의 값을 구한다. 여러 결과를 요청해도 부모 페이지 전체를 한 SQL 문으로 읽는다. 아래의 세 값은 출석한 사람 수, 보이는 발표의 총액, 가장 비싼 발표의 제목이다.
 
 ```rust

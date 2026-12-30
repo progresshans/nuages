@@ -321,7 +321,7 @@ impl<M, T, I> Measure<M, T, I> {
         }
     }
 
-    fn term(&self) -> Term<M>
+    pub(super) fn term(&self) -> Term<M>
     where
         I: Clone + Into<AggregateInput<M>>,
     {
