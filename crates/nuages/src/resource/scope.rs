@@ -47,7 +47,22 @@ impl PageRequest {
 }
 
 mod sealed {
+    use crate::data::{FlatProjection, FromQuery, Model};
+    // Preserve the borrow of the request or the active transaction. No
+    // request-bound future is promoted to 'static for IntoFuture.
     pub trait Source {
+        type Entity: Model;
+        type RangeFuture<V: Send + 'static>: Future<Output = crate::Result<Vec<V>>> + Send;
+        fn collect_range(
+            self,
+            limit: Option<u32>,
+            offset: Option<u32>,
+        ) -> Self::RangeFuture<serde_json::Value>;
+        fn collect_typed<V: FromQuery<Self::Entity> + FlatProjection<Self::Entity>>(
+            self,
+            limit: Option<u32>,
+            offset: Option<u32>,
+        ) -> Self::RangeFuture<V>;
         fn read_range(
             &mut self,
             limit: Option<u32>,
@@ -92,7 +107,7 @@ impl<M: Model, Q: ReadScope<M>> ReadRange<M, Q> {
 /// struct Stock { id: Key<Self>, units: i64 }
 ///
 /// async fn totals(mut stock: impl ReadScope<Stock>) -> Result<(i64, Option<i64>)> {
-///     stock.aggregate_with(|s| (s.id.count(), s.units.sum())).await
+///     stock.aggregate(|s| (s.id.count(), s.units.sum())).await
 /// }
 /// ```
 ///
@@ -100,7 +115,7 @@ impl<M: Model, Q: ReadScope<M>> ReadRange<M, Q> {
 /// and admin columns) remain in effect. Typed operations reject masked
 /// inputs or results. Use [Self::page] for row-specific JSON output.
 /// A shared function does not turn separate reads into a snapshot.
-pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
+pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send {
     /// Read a filtered branch, leaving this scope reusable. The branch
     /// keeps the same connection or request and all prior restrictions.
     #[must_use]
@@ -263,8 +278,10 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
         }
     }
 
-    /// Reduce all matches, including any per-measure filters, in SQL.
-    fn aggregate<A: Measures<M>>(
+    crate::data::aggregate_selector!(for M, mut);
+
+    /// Reduce all matches with existing measures and their filters in SQL.
+    fn aggregate_expr<A: Measures<M>>(
         &mut self,
         measures: A,
     ) -> impl Future<Output = Result<A::Output>> + Send;
@@ -309,42 +326,6 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     {
         self.project_page(select(M::cols()), number)
     }
-
-    /// Build a single reduction from the model's column handles.
-    fn aggregate_with<A: Measures<M>>(
-        &mut self,
-        select: impl FnOnce(&M::Columns) -> A,
-    ) -> impl Future<Output = Result<A::Output>> + Send
-    where
-        M: HasColumns,
-    {
-        self.aggregate(select(M::cols()))
-    }
-
-    /// Return all groups with keys and measures built together.
-    fn grouped_with<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        select: impl FnOnce(&M::Columns) -> (K, A),
-    ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send
-    where
-        M: HasColumns,
-    {
-        let (keys, measures) = select(M::cols());
-        self.grouped(keys, measures)
-    }
-
-    /// Return the group keys and measures from one column selector.
-    fn grouped_page_with<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        number: impl Into<PageRequest> + Send,
-        select: impl FnOnce(&M::Columns) -> (K, A),
-    ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send
-    where
-        M: HasColumns,
-    {
-        let (keys, measures) = select(M::cols());
-        self.grouped_page(keys, measures, number)
-    }
 }
 
 // These terminals only accept scalar fields and never call FromQuery::__page,
@@ -355,7 +336,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
         &mut self,
         condition: impl Into<Filter<M>>,
     ) -> Selected<M, V, impl ReadScope<M> + '_> {
-        self.query.refine(condition.into()).select::<V>()
+        self.source.refine(condition.into()).select::<V>()
     }
 
     /// Read a numbered page at the default or a smaller size, with lookahead.
@@ -363,7 +344,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
         &mut self,
         number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<Page<V>>> + Send {
-        self.query.page_as::<V>(number)
+        self.source.page_as::<V>(number)
     }
 
     /// Return the first visible match without fetching a whole page.
@@ -390,7 +371,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
     /// the key even if the fixed result omits it. Explicit key batches are
     /// independent of the page size. Row-dependent output masks require JSON.
     pub async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<V>>> {
-        self.query.__project_many::<V>(ids).await
+        self.source.__project_many::<V>(ids).await
     }
 
     /// Require one matching record and detect duplicates at the SQL boundary.
@@ -402,7 +383,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
 
     async fn window(&mut self, window: ProjectionWindow) -> Result<Page<V>> {
         let fields = V::__fields();
-        let page = self.query.__project_window(fields.columns, window).await?;
+        let page = self.source.__project_window(fields.columns, window).await?;
         Ok(page.map(fields.build))
     }
 
@@ -415,7 +396,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
     ) -> Result<CursorPage<V>> {
         let fields = V::__fields();
         let page = self
-            .query
+            .source
             .__project_cursor(fields.columns, key, after)
             .await?;
         Ok(page.map(fields.build))
@@ -457,7 +438,30 @@ impl<M: Model, K: Selection<M>, Q: ReadScope<M>, A: Measures<M>> Groups<M, K, Q,
 // parent checks and membership refresh, then uses the same typed reader.
 macro_rules! source {
     ($source:ident) => {
-        impl<M: Policy<Site>, Site: 'static> sealed::Source for $source<'_, M, Site> {
+        impl<'a, M: Policy<Site>, Site: 'static> sealed::Source for $source<'a, M, Site> {
+            type Entity = M;
+            type RangeFuture<V: Send + 'static> =
+                std::pin::Pin<Box<dyn Future<Output = Result<Vec<V>>> + Send + 'a>>;
+            fn collect_range(
+                mut self,
+                limit: Option<u32>,
+                offset: Option<u32>,
+            ) -> Self::RangeFuture<Value> {
+                Box::pin(async move { self.read_range(limit, offset).await })
+            }
+            fn collect_typed<V: FromQuery<M> + FlatProjection<M>>(
+                self,
+                limit: Option<u32>,
+                offset: Option<u32>,
+            ) -> Self::RangeFuture<V> {
+                Box::pin(async move {
+                    let mut rows = Selected::<M, V, _>::new(self);
+                    Ok(rows
+                        .window(ProjectionWindow::rows(Bounds { limit, offset }))
+                        .await?
+                        .items)
+                })
+            }
             async fn read_range(
                 &mut self,
                 limit: Option<u32>,
@@ -552,8 +556,8 @@ macro_rules! source {
             ) -> Result<CursorPage<S::Output>> {
                 $source::project_cursor(self, columns, key, after).await
             }
-            async fn aggregate<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
-                $source::aggregate(self, measures).await
+            async fn aggregate_expr<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
+                $source::aggregate_expr(self, measures).await
             }
             async fn __groups<K: Selection<M>, A: Measures<M>>(
                 &mut self,
@@ -582,3 +586,25 @@ macro_rules! source {
 }
 source!(Objects);
 source!(ResourceQuery);
+
+impl<M: Model, Q: ReadScope<M>> IntoFuture for ReadRange<M, Q> {
+    type Output = Result<Vec<Value>>;
+    type IntoFuture = Q::RangeFuture<Value>;
+    fn into_future(self) -> Self::IntoFuture {
+        self.0
+            .query
+            .collect_range(self.0.bounds.limit, self.0.bounds.offset)
+    }
+}
+
+impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> IntoFuture
+    for BoundedRows<M, Selected<M, V, Q>>
+{
+    type Output = Result<Vec<V>>;
+    type IntoFuture = Q::RangeFuture<V>;
+    fn into_future(self) -> Self::IntoFuture {
+        self.query
+            .source
+            .collect_typed(self.bounds.limit, self.bounds.offset)
+    }
+}

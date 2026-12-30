@@ -63,7 +63,13 @@ tuple!(A:0, B:1, C:2, D:3, E:4, F:5, G:6, H:7);
 // Projections own their result ordering in Options. Clearing their order
 // must also stop inheriting any explicit order from the borrowed source.
 macro_rules! order_methods {
+    ($term:ty, source) => {
+        $crate::data::order_methods!(@body $term, source;);
+    };
     ($term:ty $(, $options:ident)?) => {
+        $crate::data::order_methods!(@body $term $(, $options)?; $($options)?);
+    };
+    (@body $term:ty $(, $options:ident)?; $($inherited:ident)?) => {
         /// Replace the explicit order with a key or a tuple of keys.
         /// Use [Self::then_by] to break ties without losing previous keys.
         #[must_use]
@@ -82,7 +88,7 @@ macro_rules! order_methods {
         #[must_use]
         pub fn clear_ordering(mut self) -> Self {
             self.$($options.)?order.clear();
-            $(self.$options.inherit_order = false;)?
+            $(self.$inherited.inherit_order = false;)?
             self
         }
     };
@@ -118,7 +124,7 @@ macro_rules! sort_selectors {
 
 macro_rules! column_selectors {
     ($model:ident) => {
-        $crate::data::order_methods!($crate::data::Order<$model>);
+        $crate::data::order_methods!($crate::data::Order<$model>, source);
         $crate::data::column_selectors!(pub for $model);
     };
     ($vis:vis for $model:ident) => {
@@ -159,4 +165,23 @@ macro_rules! column_selectors {
         $crate::data::sort_selectors!($vis for $model => Self);
     };
 }
-pub(crate) use {column_selectors, order_methods, sort_selectors};
+
+// Evaluate the selector once, before opening a connection or constructing
+// the future. The receiver keeps its own snapshot and authorization rules.
+macro_rules! aggregate_selector {
+    ($vis:vis for $model:ident $(, $mutable:ident)?) => {
+        /// Reduce the matching rows in SQL. Select one measure or a tuple
+        /// from the model's columns. Use [Self::aggregate_expr] for a
+        /// previously constructed measure or tuple of measures.
+        $vis fn aggregate<A: $crate::data::Measures<$model>>(
+            &$($mutable)? self,
+            select: impl FnOnce(&<$model as $crate::data::HasColumns>::Columns) -> A,
+        ) -> impl Future<Output = $crate::Result<A::Output>> + Send
+        where
+            $model: $crate::data::HasColumns,
+        {
+            self.aggregate_expr(select(<$model as $crate::data::Model>::cols()))
+        }
+    };
+}
+pub(crate) use {aggregate_selector, column_selectors, order_methods, sort_selectors};

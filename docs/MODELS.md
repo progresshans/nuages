@@ -15,9 +15,9 @@ projection!(ProductView for Product { id, stock, price });
 
 let product = Product::get(id).await?;
 let active = Product::filter(|p| p.is_active & p.stock.gt(0));
-let products = active.clone().desc(|p| p.price).limit(20).all().await?;
+let products = active.clone().desc(|p| p.price).limit(20).await?;
 let cards = active.select::<ProductView>().desc(|p| p.price);
-let offers = cards.clone().limit(20).all().await?;
+let offers = cards.clone().limit(20).await?;
 let card = cards.get(id).await?;
 ```
 
@@ -39,7 +39,7 @@ let card = cards.get(id).await?;
 | 직원 보고서의 고정 열 | `STOCK.read(db)?.select::<StockLine>()` | `.page(1).await?` 또는 등록된 크기 안에서 `.limit(10).all().await?`로 읽는다. [고정 열의 조건](#권한을-적용한-열-선택과-집계) |
 | 그룹과 지표 | 조건을 정한 조회의 `.group_by(keys).annotate(metrics)` | [결과 정렬과 조건](#조건부-집계와-상위-그룹)을 더한 뒤 `.all().await?` 또는 `.page(…)`로 읽는다. |
 
-`QuerySet<M>`은 `Query<M>`의 다른 이름이다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
+`QuerySet<M>`은 모델 조회, 권한 조회와 선택 결과가 공유하는 실제 구조체다. 기존 타입 이름 `Query<M>`은 일반 저장 조회를 가리킨다. 실행할 때는 `limit(20).await?`처럼 범위를 소유한 채 기다리거나 `.all().await?`로 범위를 빌린다. 전자는 계획을 소비한다. 두 경우 모두 다음 페이지용 행을 요청하지 않는다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
 
 ### 현재 앱과 트랜잭션 고르기
 
@@ -573,7 +573,7 @@ let (counts, rows, by_threshold) = ctx.read(async |db| {
     let mut products = STOCK.read(db)?.filter(low_stock());
     let p = Product::cols();
     let counts = products
-        .aggregate((p.id.count(), p.id.count().filter(p.on_hand.eq(0))))
+        .aggregate(|p| (p.id.count(), p.id.count().filter(p.on_hand.eq(0))))
         .await?;
     let rows = products.project_page((p.id, p.name, p.on_hand), 1).await?;
     let groups = products
@@ -1171,7 +1171,7 @@ let page = tracks.page(&mut tx, 1, 20).await?;
 
 두 `project`의 결과가 같은 Rust 타입이면 모델이 달라도 결합할 수 있다. `union`은 합집합, `union_all`은 중복을 보존한 결합, `intersection`은 교집합, `difference`는 왼쪽에서 오른쪽의 값을 뺀 차집합이다. `a.union(b).intersection(c)`는 `(a ∪ b) ∩ c` 순서로 계산한다. 각 입력의 권한·범위·필터를 따로 확인한다.
 
-입력별 정렬은 결합 결과에 전달되지 않는다. 결합 후 첫 조회의 열 또는 이름을 붙인 계산식으로 순서를 지정한다. 동점은 남은 결과 열로 정한다. 중복 여부는 선택한 결과 열만으로 판단한다. `limit`은 전체 결과에 적용하고 `count`와 `exists`에도 반영한다. `page`, `stream`, `preview_stream`을 지원한다. JSON 문서 전체는 결합할 수 없다. [중복·NULL·여러 모델 검사](../crates/nuages/tests/storage/seek/projected/sets.rs)
+입력별 정렬은 결합 결과에 전달되지 않는다. 결합 후 첫 조회의 열 또는 이름을 붙인 계산식으로 순서를 지정한다. `count`와 `exists`도 같은 선택 열과 정렬 키를 검사하며 SQL에서 결과를 정렬하지는 않는다. 동점은 남은 결과 열로 정한다. 중복 여부는 선택한 결과 열만으로 판단한다. `limit`은 전체 결과에 적용하고 `count`와 `exists`에도 반영한다. `page`, `stream`, `preview_stream`을 지원한다. JSON 문서 전체는 결합할 수 없다. [중복·NULL·여러 모델 검사](../crates/nuages/tests/storage/seek/projected/sets.rs)
 
 #### 선택 열 스트리밍과 커서
 
@@ -1515,18 +1515,19 @@ let matched = tx.update_where(&available, vec![
 
 #### 그룹 집계
 
-[현재 앱](#현재-앱과-트랜잭션-고르기)에서는 조회에 `aggregate`, `grouped`, `grouped_page`, `project_page`를 바로 호출한다. 각 메서드의 `_with` 형태는 열 묶음을 받아 지표나 결과를 한 번 정한다. 아래 예는 조직을 이미 선택한 스냅샷 `tx`에서 공개된 발표의 매출과 평점별 건수를 읽는다.
+[현재 앱](#현재-앱과-트랜잭션-고르기)에서는 `aggregate`에 열 묶음을 받는 함수를 전달한다. 이 함수는 조회를 구성할 때 한 번 실행한다. 지표나 지표 튜플을 미리 만들었다면 `aggregate_expr(metrics)`로 전달한다. 아래 예는 조직을 이미 선택한 스냅샷 `tx`에서 공개된 발표의 매출과 평점별 건수를 읽는다.
 
 ```rust
 let talks = Talk::filter(|t| t.visible);
 let (totals, groups) = tx.run(async {
-    let totals = talks.aggregate_with(|t| (t.id.count(), t.price.sum())).await?;
-    let groups = talks.grouped_page_with(1, 20, |t| (t.rating, t.id.count())).await?;
+    let totals = talks.aggregate(|t| (t.id.count(), t.price.sum())).await?;
+    let t = Talk::cols();
+    let groups = talks.group_by(t.rating).annotate(t.id.count()).page(1, 20).await?;
     Ok((totals, groups))
 }).await?;
 ```
 
-그룹을 모두 읽으려면 `talks.grouped_with(|t| (t.rating, t.id.count())).await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `project_page_with(번호, 크기, |n| (n.id, n.status))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
+그룹을 모두 읽으려면 `talks.group_by(t.rating).annotate(t.id.count()).all().await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `project_page_with(번호, 크기, |n| (n.id, n.status))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
 
 [행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
 

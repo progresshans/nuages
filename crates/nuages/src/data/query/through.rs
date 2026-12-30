@@ -129,6 +129,6 @@ impl<M: Model> Query<M> {
                 ]
             })
             .collect();
-        insert_many(db, rows, self.organization).await
+        insert_many(db, rows, self.source.organization).await
     }
 }

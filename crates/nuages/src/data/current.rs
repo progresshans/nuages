@@ -166,10 +166,10 @@ impl Application {
     /// [atomic]. Spawned tasks must explicitly choose their own application.
     pub fn scope<T>(
         &self,
-        work: impl Future<Output = Result<T>>,
+        work: impl IntoFuture<Output = Result<T>>,
     ) -> impl Future<Output = Result<T>> {
         let frame = Frame::Local(self.state.clone());
-        let work = Box::pin(work);
+        let work = Box::pin(async move { work.await });
         async move {
             independent()?;
             frame.bind(work).await
@@ -199,7 +199,10 @@ impl Context {
 impl Command {
     /// Use this already authenticated command, preserving actor, selected
     /// membership and read-only mode. Commit on success, roll back on error.
-    pub fn run<T>(self, work: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+    pub fn run<T>(
+        self,
+        work: impl IntoFuture<Output = Result<T>>,
+    ) -> impl Future<Output = Result<T>> {
         run_explicit(Unit::Service(self), work)
     }
 }
@@ -207,7 +210,10 @@ impl Command {
 impl Transaction {
     /// Use this transaction for model operations, with its existing scope
     /// and deadline. Commit on success, roll back on error.
-    pub fn run<T>(self, work: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+    pub fn run<T>(
+        self,
+        work: impl IntoFuture<Output = Result<T>>,
+    ) -> impl Future<Output = Result<T>> {
         run_explicit(Unit::Storage(self), work)
     }
 }
@@ -218,10 +224,10 @@ impl Transaction {
 // deferred until the future is polled.
 fn run_explicit<T>(
     unit: Unit,
-    work: impl Future<Output = Result<T>>,
+    work: impl IntoFuture<Output = Result<T>>,
 ) -> impl Future<Output = Result<T>> {
     let unit = Box::new(unit);
-    let work = Box::pin(work);
+    let work = Box::pin(async move { work.await });
     async move {
         independent()?;
         run(unit, work).await
@@ -290,10 +296,10 @@ async fn run<T>(unit: Box<Unit>, work: impl Future<Output = Result<T>>) -> Resul
 /// Nested blocks use a real database savepoint. Returning an error rolls
 /// back the block. Cancellation inside a savepoint aborts the outer unit.
 /// This never retries an application future or starts independent tasks.
-pub fn atomic<T>(work: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+pub fn atomic<T>(work: impl IntoFuture<Output = Result<T>>) -> impl Future<Output = Result<T>> {
     // Bound the layout of nested blocks. In particular, do not duplicate
     // user futures in the savepoint and root branches of every caller.
-    let work = Box::pin(work);
+    let work = Box::pin(async move { work.await });
     Box::pin(async move {
         let frame = current()?;
         if let Frame::Active(unit) = frame {

@@ -53,8 +53,8 @@ impl<M: Model> Query<M> {
         for keys in sorted.chunks(GROUP_BINDS) {
             let mut query = self.clone();
             // Do not let caller-supplied display order dictate lock order.
-            query.order.clear();
-            query.filters.push(Filter::new(Expr::In(
+            query.source.order.clear();
+            query.source.filters.push(Filter::new(Expr::In(
                 M::field("id")?,
                 keys.iter().map(|k| k.scalar()).collect(),
             )));
