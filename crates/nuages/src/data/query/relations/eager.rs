@@ -5,11 +5,19 @@ use super::{
     SortDirection, Sql, Store, Transaction, db, ident, page, reference, registered, select,
     selected,
 };
-use crate::{Error, Result, data::ProjectionWindow};
+use crate::{
+    Error, Result,
+    data::{BatchResult, ProjectionRoot, ProjectionWindow, RecordKey},
+};
 use std::collections::HashMap;
 
 type AddJoin = dyn Fn(&mut Transaction, &mut Sql) -> Result<()> + Send + Sync;
 type Read<T> = dyn Fn(&Row) -> Result<T> + Send + Sync;
+
+pub(super) enum JoinVia {
+    Forward(&'static Field),
+    Reverse(&'static Field),
+}
 
 /// A typed projection with to-one joins. The plan borrows its root query
 /// and retains each target's conditions, never a database connection.
@@ -76,7 +84,18 @@ impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
 
 impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     pub(super) fn new<S: Selection<M, Output = V>>(source: Projection<'q, M, S>) -> Result<Self> {
-        let fields = select::<M, S>(source.selection, 0, "p")?;
+        Self::at(source, 0)
+    }
+
+    pub(crate) fn at<S: Selection<M, Output = V>>(
+        source: Projection<'q, M, S>,
+        level: usize,
+    ) -> Result<Self> {
+        let fields = if level == 0 {
+            select::<M, S>(source.selection, level, "p")
+        } else {
+            select::<M, S>(source.selection, level, &format!("r{level}_"))
+        }?;
         Ok(Self {
             source: source.query,
             columns: vec![fields.fields.clone()],
@@ -103,8 +122,42 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         ordered: bool,
     ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
         let field = reference::<M, T>(via)?;
-        let on = format!("q{}.id = q0.{}", self.joins.len() + 1, ident(field.column));
-        self.join(targets, on, ordered)
+        let plan = JoinedQuery::at(targets, self.next_alias())?;
+        self.join(plan, JoinVia::Forward(field), ordered, Ok)
+    }
+
+    /// The target can contribute further to-one joins. Its filters are
+    /// attached to its own LEFT JOIN even when its parent is optional.
+    #[doc(hidden)]
+    pub fn __optional<T: Model, W: BatchResult<T>>(
+        self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        query: &Query<T>,
+    ) -> Result<JoinedQuery<'q, M, (V, Option<W>)>> {
+        let field = reference::<M, T>(via)?;
+        let plan = W::__plan(ProjectionRoot {
+            query,
+            level: self.next_alias(),
+        })?;
+        self.join(plan, JoinVia::Forward(field), true, Ok)
+    }
+
+    /// Only a required FK may produce a bare result. A target filtered
+    /// out of its own scope fails the read without dropping the parent.
+    #[doc(hidden)]
+    pub fn __required<T: Model, W: BatchResult<T>>(
+        self,
+        via: Column<M, <T::Id as RecordKey<T>>::Reference>,
+        query: &Query<T>,
+    ) -> Result<JoinedQuery<'q, M, (V, W)>> {
+        let field = reference::<M, T>(via)?;
+        let plan = W::__plan(ProjectionRoot {
+            query,
+            level: self.next_alias(),
+        })?;
+        self.join(plan, JoinVia::Forward(field), true, |row| {
+            row.ok_or(Error::NotFound)
+        })
     }
 
     /// Add the inverse of a one-to-one relation. An organization key can
@@ -123,18 +176,27 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         {
             return Err(Error::Invalid("reverse join requires a unique reference"));
         }
-        let on = format!("q{}.{} = q0.id", self.joins.len() + 1, ident(field.column));
-        self.join(targets, on, true)
+        let plan = JoinedQuery::at(targets, self.next_alias())?;
+        self.join(plan, JoinVia::Reverse(field), true, Ok)
     }
 
-    fn join<T: Model, U: Selection<T>>(
+    pub(super) fn join<T: Model, W: Send + 'static, R: Send + 'static>(
         mut self,
-        targets: Projection<'_, T, U>,
-        on: String,
+        targets: JoinedQuery<'_, T, W>,
+        via: JoinVia,
         ordered: bool,
-    ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
-        let level = self.joins.len() + 1;
-        let query = Query::clone(targets.query);
+        resolve: fn(Option<W>) -> Result<R>,
+    ) -> Result<JoinedQuery<'q, M, (V, R)>> {
+        let parent = self.columns[0].level;
+        let level = self.next_alias();
+        if targets.columns[0].level != level {
+            return Err(Error::Invalid("relation projection alias"));
+        }
+        let on = match via {
+            JoinVia::Forward(field) => format!("q{level}.id = q{parent}.{}", ident(field.column)),
+            JoinVia::Reverse(field) => format!("q{level}.{} = q{parent}.id", ident(field.column)),
+        };
+        let query = Query::clone(targets.source);
         if ordered {
             for term in &query.source.order {
                 let field = registered::<T>(term.field())?;
@@ -147,9 +209,8 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
                 }
             }
         }
-        let fields = select::<T, U>(targets.selection, level, &format!("r{level}_"))?;
         let present = format!("$present{level}");
-        self.columns.push(fields.fields.clone());
+        self.columns.extend(targets.columns);
         self.joins.push(Box::new(move |tx, sql| {
             let target = tx.prepare(&query)?;
             sql.push(format!(
@@ -158,6 +219,8 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
             ));
             target.conditions(sql, tx.connection_mut().dialect(), level)
         }));
+        self.joins.extend(targets.joins);
+        self.order.extend(targets.order);
         Ok(JoinedQuery {
             source: self.source,
             columns: self.columns,
@@ -167,7 +230,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
                 let matched = row.0.try_get::<bool>(present.as_str())?;
                 Ok((
                     (self.decode)(row)?,
-                    matched.then(|| fields.read(row)).transpose()?,
+                    resolve(matched.then(|| (targets.decode)(row)).transpose()?)?,
                 ))
             }),
         })
@@ -188,7 +251,9 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     }
 
     pub(super) fn next_alias(&self) -> usize {
-        self.joins.len() + 1
+        // A subtree starts at its parent's next free slot and occupies one
+        // alias per column group, including the subtree root.
+        self.columns[0].level + self.columns.len()
     }
 
     pub(super) fn select_sql(&self, tx: &mut Transaction, key: &str) -> Result<Sql> {

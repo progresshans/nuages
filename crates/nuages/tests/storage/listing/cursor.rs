@@ -7,7 +7,7 @@ pub(super) async fn deep_page(app: &Application, expected: &Value) -> Result<()>
     let mut tx = app.snapshot().await?;
     let mut offers = tx
         .resource_for::<Offer, Flags>("catalog.feedback")?
-        .filter(Offer::MEMO.eq("review".into()));
+        .filter(Offer::MEMO.eq("review"));
     let next = position(&mut offers, &key).await?;
     let (last, stats) = measure_queries(offers.cursor_page(&key, Some(&next))).await;
     let last = last?;
@@ -51,7 +51,7 @@ pub(super) async fn callbacks(app: &Application) -> Result<()> {
     ));
     let mut offers = tx
         .resource::<Offer>("catalog.feedback")?
-        .filter(Offer::MEMO.eq("review".into()));
+        .filter(Offer::MEMO.eq("review"));
     let first = offers.cursor_page(&key, None).await?;
     assert_eq!(first.items, offers.page(1).await?.items);
     let token = first.next.as_deref().unwrap();
@@ -81,7 +81,7 @@ pub(super) async fn callbacks(app: &Application) -> Result<()> {
     // Keep the model, policy, filters and sort identical but switch mounts.
     let mut other = tx
         .resource::<Offer>("catalog.offers")?
-        .filter(Offer::MEMO.eq("review".into()))
+        .filter(Offer::MEMO.eq("review"))
         .order_by(Offer::ID.desc());
     let (result, stats) = measure_queries(other.cursor_page(&key, Some(token))).await;
     assert!(matches!(result, Err(Error::Invalid("cursor"))));
@@ -94,7 +94,7 @@ pub(super) async fn callbacks(app: &Application) -> Result<()> {
     }
     let mut preview = tx
         .resource::<Offer>("catalog.preview")?
-        .filter(Offer::MEMO.eq("review".into()));
+        .filter(Offer::MEMO.eq("review"));
     let last = preview.cursor_page(&key, None).await?;
     assert_eq!(last.items.len(), 5);
     assert!(

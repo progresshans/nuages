@@ -69,7 +69,7 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
 
     let all = left.union(right).intersection(right);
     assert_eq!(all.page(tx, 1, 9).await?.items, [Some(1), Some(3)]);
-    let teams = Team::filter(|t| t.label.eq("A".into()));
+    let teams = Team::filter(|t| t.label.eq("A"));
     let labels = entries.project(e.label).union(teams.project(Team::LABEL));
     assert_eq!(labels.page(tx, 1, 10).await?.items.len(), 4);
     let text = e.label.concat("private input").named("tag");

@@ -74,7 +74,7 @@ schema!(AssetRecord for Ticket, fields(id, subject, status, priority, asset_tag)
 #[queryset(Ticket)]
 impl TicketQueries {
     pub(super) fn open_repairs(self) -> Self {
-        self.filter_with(|t| t.status.eq("open".into()))
+        self.filter_with(|t| t.status.eq("open"))
     }
 }
 

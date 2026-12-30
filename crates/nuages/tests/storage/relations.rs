@@ -1,6 +1,7 @@
 //! Relation fixtures share the storage runner's real application and database.
 mod eager;
 mod named;
+mod paths;
 use nuages::prelude::*;
 use std::{
     path::Path,
@@ -9,14 +10,14 @@ use std::{
 use tracing_subscriber::prelude::*;
 
 #[derive(Model)]
-#[model(name = "lineup.Team", table = "rel_team")]
+#[model(name = "lineup.Team", table = "rel_team", has_many(shows = Show::TEAM))]
 struct Team {
     id: UuidKey<Self>,
     name: String,
 }
 
 #[derive(Model)]
-#[model(name = "lineup.Speaker", table = "rel_speaker", scope = owner)]
+#[model(name = "lineup.Speaker", table = "rel_speaker", scope = owner, has_many(reviews = Review::SPEAKER))]
 struct Speaker {
     id: UuidKey<Self>,
     #[column(on_delete = Restrict)]
@@ -28,7 +29,9 @@ struct Speaker {
 }
 
 #[derive(Model)]
-#[model(name = "lineup.Show", table = "rel_show", scope = team)]
+#[model(name = "lineup.Show", table = "rel_show", scope = team,
+        has_many(tickets = Ticket::SHOW),
+        many_to_many(speakers = Speaker, through = paths::SPEAKERS))]
 struct Show {
     id: Key<Self>,
     #[column(on_delete = Restrict)]
@@ -136,6 +139,10 @@ async fn seed_schedule(
     let a = tx.insert(vec![Team::NAME.set("A".into())]).await?.id;
     let b = tx.insert(vec![Team::NAME.set("B".into())]).await?.id;
     named::without_scope(tx, shows).await?;
+    assert!(matches!(
+        nuages::data::assert_queries(0, tx.count(&Team::filter(|t| t.shows.exists()))).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         tx.join_page(projected, Show::LEAD, names, 1, 3).await,
         Err(Error::Forbidden)
@@ -363,6 +370,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     let mut tx = app.transaction().await?;
     let schedule = seed_schedule(&mut tx, &shows, &speakers).await?;
     let [first, second, ..] = schedule.ids;
+    paths::exercise(&mut tx, &schedule).await?;
     eager::staff(&mut tx).await?;
     named::program(&mut tx, &shows, schedule.ids).await?;
     eager::program(&mut tx, &shows, &speakers, &lineup, &tickets, schedule.ids).await?;
@@ -450,7 +458,7 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
     const N: usize = 905;
     tx.insert_many((0..N).map(|_| show("Series", Some(host), None)).collect())
         .await?;
-    let shows = Query::new(Show::NAME.eq("Series".into()));
+    let shows = Query::new(Show::NAME.eq("Series"));
     let ids = tx.keys(&shows).await?;
     assert_eq!(ids.len(), N);
     tx.insert_many(

@@ -5,6 +5,7 @@ mod cursor;
 pub use cursor::{CursorKey, CursorPage};
 mod correlate;
 pub use correlate::{Annotations, Correlated};
+pub mod paths;
 mod subqueries;
 pub use subqueries::{ScalarSubquery, Subquery};
 mod window;
@@ -13,7 +14,9 @@ pub use window::{
 };
 mod aggregate;
 pub(crate) use aggregate::BoundMeasures;
-pub use aggregate::{Average, Grouped, Groups, Having, Measure, MeasureOrder, Measures, Summable};
+pub use aggregate::{
+    Average, ComputedMeasure, Grouped, Groups, Having, Measure, MeasureOrder, Measures, Summable,
+};
 mod relations;
 pub use relations::{BatchProjection, Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use relations::{JoinedQuery, KeyedPage, ManyToMany, Projection, RelatedPage, Selection};
@@ -39,10 +42,10 @@ use crate::{
 mod change;
 pub use change::JsonLookup;
 use change::Node;
-pub use change::ValueExpr;
+pub use change::{SqlFunction, ValueExpr};
 mod comparison;
 use comparison::Operand;
-pub use comparison::{Compare, Ordered};
+pub use comparison::{Compare, Ordered, QueryLiteral};
 
 type Marker<M> = PhantomData<fn() -> M>;
 type Joined<M> = (M, BTreeMap<&'static str, String>);
@@ -71,8 +74,8 @@ impl<M, T> Column<M, T> {
 }
 
 impl<M, T: Store> Column<M, T> {
-    pub fn eq(self, value: T) -> Filter<M> {
-        Filter::new(Expr::Eq(self.0, value.scalar()))
+    pub fn eq(self, value: impl QueryLiteral<T>) -> Filter<M> {
+        Filter::new(Expr::Eq(self.0, value.into_literal().scalar()))
     }
 
     pub fn is_in(self, values: impl IntoIterator<Item = T>) -> Filter<M> {
@@ -899,7 +902,7 @@ fn predicate(
                 sql.push(" AND ");
             }
             predicate(sql, dialect, organization, child, next)?;
-            sql.push(")");
+            link.close(sql);
         }
     }
     sql.push(")");

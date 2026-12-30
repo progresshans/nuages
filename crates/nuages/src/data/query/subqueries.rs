@@ -38,10 +38,16 @@ fn comparisons(sql: &mut Sql, dialect: Dialect, level: usize, pairs: &[Pair]) {
     }
 }
 
+struct PathCheck {
+    validate: Reader,
+    count: Option<paths::CountComparison>,
+}
+
 enum LinkKind {
     Reference {
         via: &'static Field,
         forward: bool,
+        path: Option<PathCheck>,
     },
     Select {
         pairs: Arc<Vec<Pair>>,
@@ -59,8 +65,42 @@ pub(super) struct Link {
 impl Link {
     pub(super) fn reference<C: Model>(via: &'static Field, forward: bool) -> Self {
         Self {
-            kind: LinkKind::Reference { via, forward },
+            kind: LinkKind::Reference {
+                via,
+                forward,
+                path: None,
+            },
             read: change::readable::<C>,
+        }
+    }
+
+    pub(super) fn path(edge: paths::Edge, count: Option<paths::CountComparison>) -> Self {
+        Self {
+            kind: LinkKind::Reference {
+                via: edge.via,
+                forward: edge.forward,
+                path: Some(PathCheck {
+                    validate: edge.validate,
+                    count,
+                }),
+            },
+            read: edge.read,
+        }
+    }
+
+    fn count(&self) -> Option<paths::CountComparison> {
+        match &self.kind {
+            LinkKind::Reference {
+                path: Some(check), ..
+            } => check.count,
+            _ => None,
+        }
+    }
+
+    pub(super) fn close(&self, sql: &mut Sql) {
+        sql.push(")");
+        if let Some(count) = self.count() {
+            sql.push(count.op.sql()).push_bind(count.value);
         }
     }
 
@@ -82,6 +122,14 @@ impl Link {
                 pair.outer.expression(dialect, level),
                 pair.inner.expression(dialect, next)
             ));
+        } else if let Some(count) = self.count() {
+            sql.push("(SELECT COUNT(");
+            if let Some(target) = count.distinct {
+                sql.push(format!("DISTINCT q{next}.{}", ident(target.column)));
+            } else {
+                sql.push("*");
+            }
+            sql.push(")");
         } else {
             sql.push("EXISTS (SELECT 1");
         }
@@ -89,7 +137,11 @@ impl Link {
             .push(ident(table))
             .push(format!(" AS q{next} WHERE "));
         match &self.kind {
-            LinkKind::Reference { via, forward } => {
+            LinkKind::Reference { via, forward, path } => {
+                if let Some(check) = path {
+                    (check.validate)(via)?;
+                    child.check_subquery(Some(self.read))?;
+                }
                 let field = ident(via.column);
                 if *forward {
                     sql.push(format!("q{next}.id = q{level}.{field} AND "));
@@ -121,11 +173,16 @@ impl Expr {
             Self::Related {
                 link, predicate, ..
             } => match &link.kind {
-                LinkKind::Select { .. } => {
-                    // Each nested SELECT separately checks its own model in open().
+                LinkKind::Select { .. } | LinkKind::Reference { path: Some(_), .. } => {
+                    // Each nested selection checks its model in open(). A
+                    // resource policy has no storage authorization for paths.
                     read.map(|_| ()).ok_or(Error::Forbidden)
                 }
-                LinkKind::Reference { via, forward } => {
+                LinkKind::Reference {
+                    via,
+                    forward,
+                    path: None,
+                } => {
                     if let Some(outer) = read {
                         let check = if *forward { outer } else { link.read };
                         check(via)?;

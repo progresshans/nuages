@@ -52,6 +52,17 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         Session::assignment(Session::REMAINING.field(), "-1".into()),
         Err(Error::Invalid("remaining"))
     ));
+    let topic = String::from("Noon Café");
+    let literal =
+        Session::filter(|s| s.topic.eq(&topic) & s.caption.eq("Noon Café") & s.rating.eq(5));
+    drop(topic);
+    assert_eq!(tx.one(&literal).await?.remaining, 5);
+    let missing = Session::filter(|s| s.caption.eq(None) & s.rating.expr().eq(None));
+    assert_eq!(tx.one(&missing).await?.remaining, 0);
+    let bounded = Session::filter(|s| {
+        s.caption.between("Noon", "Noon Z") & s.caption.expr().ne("Noon") & s.rating.expr().eq(5)
+    });
+    assert_eq!(tx.one(&bounded).await?.remaining, 5);
     let open = base
         .clone()
         .filter(Session::REMAINING.between(1, 5))
@@ -89,7 +100,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     let range = Session::STARTS
         .gte(a)
         .and(Session::STARTS.lt(b))
-        .and(Session::PRICE.lte("9.90".parse()?))
+        .and(Session::PRICE.lte("9.90".parse::<Decimal<8, 2>>()?))
         .and(Session::RATING.is_null().or(Session::RATING.gt(3)));
     assert_eq!(tx.one(&base.clone().filter(range)).await?.remaining, 0);
     assert_eq!(
