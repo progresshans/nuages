@@ -212,7 +212,7 @@ impl<M: HasColumns> FromQuery<M> for Deferred<M> {
         window: ProjectionWindow,
         require_one: bool,
     ) -> Result<Page<Self>> {
-        let origin = Origin::capture()?;
+        let origin = Origin::capture(tx)?;
         let source = tx.prepare(query)?;
         let page = match window.0 {
             ProjectionSpan::Page(number, size) => {
