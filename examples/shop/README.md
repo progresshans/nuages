@@ -97,7 +97,17 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 
 [회원 확인](src/catalog.rs)은 `cmd.membership(org, Membership::USER, Membership::ACTIVE)`로 현재 계정의 가입 행을 읽는다. GET은 `ctx.snapshot()`을 사용해 자격과 목록·관계·첨부 정보를 한 시점에서 확인한다. 쓰기는 가입 행을 잠근다. 그 잠금을 기다리던 주문은 먼저 커밋된 회원 자격 회수가 반영되면 404로 종료한다. 다른 조직의 자격은 별도로 확인한다. [두 조직의 권한·대기 중 주문 검사](tests/commerce/membership.rs)
 
-목록은 페이지마다 20건과 다음 페이지 유무를 반환한다. [카탈로그](src/catalog.rs)의 목록과 상세는 [같은 관계 조회](../../docs/MODELS.md#한-페이지에-관계를-연결하기)를 쓴다. 상품과 선택 분류를 한 번에 읽은 다음 그 페이지의 상품 키로 중간 모델을 거쳐 태그를 묶어 읽는다. 분류가 없으면 `null`, 태그가 없으면 `[]`를 반환한다. 주문 항목도 해당 주문 페이지의 키로 묶어 조회한다. 같은 조직 안에서 상품 코드는 고유해야 한다. 분류·태그·주문 항목의 조직 일치는 복합 외래키로도 검사한다. 색인에 쓰는 상품 코드·분류명·태그명·조직 슬러그에는 이 예제에서 128자 상한을 두었다. 전체 값을 복합 색인에 넣을 수 있도록 [모델 선언](src/models.rs)에서 조정한다.
+목록은 페이지마다 20건과 다음 페이지 유무를 반환한다. [카탈로그](src/catalog.rs)의 목록과 상세는 [같은 관계 조회](../../docs/MODELS.md#한-페이지에-관계를-연결하기)를 쓴다. 상품과 선택 분류를 한 번에 읽은 다음 그 페이지의 상품 키로 중간 모델을 거쳐 태그를 묶어 읽는다. 분류가 없으면 `null`, 태그가 없으면 `[]`를 반환한다. 같은 조직 안에서 상품 코드는 고유해야 한다. 분류·태그·주문 항목의 조직 일치는 복합 외래키로도 검사한다. 색인에 쓰는 상품 코드·분류명·태그명·조직 슬러그에는 이 예제에서 128자 상한을 두었다. 전체 값을 복합 색인에 넣을 수 있도록 [모델 선언](src/models.rs)에서 조정한다.
+
+[주문 모델](src/models.rs)에 `has_many(lines = Line::PURCHASE)`로 주문 항목을 연결한다. [주문 목록](src/orders.rs)은 구매자 본인의 주문을 ID가 큰 순서대로 읽는다.
+
+```rust
+let orders = Purchase::owned_by(member.user)
+    .order_by(|p| p.id)
+    .prefetch(|p| p.lines);
+```
+
+회원 자격을 확인한 명령 안에서 `orders.page((page, PAGE_SIZE))`로 주문 페이지를 정한 뒤 그 페이지의 항목만 묶어 읽는다. 빈 페이지에서는 항목을 조회하지 않는다. 목록과 상세, 재전송은 모두 주문 당시 단가와 수량으로 총액을 다시 계산하고 상품 ID 순으로 항목을 표시한다. 항목이 없거나 저장된 총액과 다르면 [해당 페이지 전체를 거부한다](tests/commerce/concurrency.rs).
 
 [상품과 태그](src/models.rs)는 `Product::TAGS` 한 곳에서 중간 모델의 두 참조를 지정한다. 샘플 데이터는 `Product::TAGS.edit(&mut cmd, product.id)?.add(&tags)`로 연결하고, 상품 카드는 `#[from_query(many = Tag, through = Product::TAGS)]`로 태그를 묶어 읽는다. 같은 조직에서 직접 변경할 수 있는 연결만 이 방법으로 편집한다. [다대다 편집 조건](../../docs/MODELS.md#같은-다대다-관계-읽고-변경하기)
 
