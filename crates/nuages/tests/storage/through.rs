@@ -7,11 +7,29 @@ use nuages::{
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Model)]
-#[model(name = "graph.Person", table = "graph_person", many_to_many(friends = Self, through = FRIENDS))]
+#[model(name = "graph.Person", table = "graph_person",
+        many_to_many(friends = Self, through = FRIENDS),
+        many_to_many(endorsed = Self, through = ENDORSEMENTS))]
 struct Person {
     id: UuidKey<Self>,
     active: bool,
 }
+
+// A pair can occur more than once here. The payload remains accessible
+// on the underlying link query, while a user appears in a set only once.
+#[derive(Model)]
+#[model(name = "graph.Endorsement", table = "graph_endorsement")]
+struct Endorsement {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    source: UuidRef<Person>,
+    #[column(on_delete = Restrict)]
+    target: UuidRef<Person>,
+    score: i64,
+}
+
+const ENDORSEMENTS: ManyToMany<Person, Endorsement, Person> =
+    ManyToMany::new(Endorsement::SOURCE, Endorsement::TARGET);
 
 #[derive(Model)]
 #[model(name = "graph.Follow", table = "graph_follow", unique(source, target))]
@@ -76,6 +94,7 @@ fn active_members() -> Query<Person> {
 
 pub(super) fn register(app: App) -> App {
     app.model::<Person>()
+        .model::<Endorsement>()
         .model::<Follow>()
         .model::<Mentor>()
         .model::<Consent>()
@@ -98,6 +117,14 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     let later = tx.insert(member(false)).await?.id;
     let third = tx.insert(member(true)).await?.id;
 
+    for (target, score) in [(first, 1), (first, 2), (later, 3)] {
+        tx.insert(vec![
+            Endorsement::SOURCE.set(UuidRef::new(author)),
+            Endorsement::TARGET.set(UuidRef::new(target)),
+            Endorsement::SCORE.set(score),
+        ])
+        .await?;
+    }
     let mut friends = FRIENDS.edit(&mut tx, author)?;
     assert_eq!(
         friends.add(&[first, first, later]).await?,
@@ -145,12 +172,37 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     app.snapshot()
         .await?
         .run(async {
+            let targets = Person::query().order_by(Person::ACTIVE.desc()).limit(2);
+            let same = Person::filter(|p| p.endorsed.count().eq(2))
+                .prefetch(|p| p.endorsed.query(targets));
+            let (person, stats) = nuages::data::measure_queries(same.one()).await;
+            let person = person?;
+            assert_eq!((stats.statements, stats.rows_returned), (2, 3));
+            assert_eq!(person.id, author);
+            assert_eq!(
+                person.endorsed.iter().map(|p| p.id).collect::<Vec<_>>(),
+                [first, later]
+            );
+            assert_eq!(ENDORSEMENTS.links_for(author)?.count().await?, 3);
             let people = Person::with(|p| p.friends.friends);
             let me = nuages::data::assert_queries(3, people.get(author)).await?;
             assert_eq!(me.friends.len(), 2);
             let friend = me.friends.iter().find(|friend| friend.id == first).unwrap();
             assert_eq!(friend.friends.len(), 1);
             assert_eq!(friend.friends[0].id, author);
+            let active = Person::filter(|p| p.active).desc(|p| p.id).limit(1);
+            let selected = Person::prefetch(|p| p.friends.query(active));
+            let (rows, stats) = nuages::data::measure_queries(selected.all()).await;
+            let rows = rows?;
+            assert_eq!((stats.statements, stats.rows_returned), (2, 6));
+            assert_eq!(
+                rows.iter().find(|p| p.id == author).unwrap().friends[0].id,
+                first
+            );
+            assert_eq!(
+                rows.iter().find(|p| p.id == first).unwrap().friends[0].id,
+                author
+            );
             Ok(())
         })
         .await?;
