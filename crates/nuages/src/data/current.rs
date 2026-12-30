@@ -47,7 +47,18 @@ impl Origin {
     }
 }
 
-pub(super) fn invalidate() {
+// A cache hit must never revive a cancelled or expired transaction. Check
+// after awaiting the shared initializer so concurrent readers of the same
+// field can still coalesce while that initializer holds the only lease.
+pub(super) fn ready() -> Result<()> {
+    if let Frame::Active(unit) = current()? {
+        let mut slot = unit.try_lock().map_err(|_| busy())?;
+        transaction(&mut slot)?.check_ready()?;
+    }
+    Ok(())
+}
+
+fn invalidate() {
     let _ = CURRENT.try_with(|scope| {
         if let Some(epoch) = scope.epoch.get() {
             epoch.fetch_add(1, Ordering::AcqRel);
