@@ -2,8 +2,8 @@
 //! Keep the typed key for grouping embedded rows, independently of whether
 //! the response exposes it. Never construct a model with missing fields.
 use super::{
-    BTreeMap, Column, Conn, Dialect, Field, Joined, Json, ListWindow, Model, Page,
-    QuerySet as Query, Result, Row, Sql, Store, decode_join, decode_page, decode_relations, ident,
+    BTreeMap, Column, Conn, Dialect, Field, Joined, Json, ListWindow, Model, Page, QuerySet,
+    Result, Row, Sql, Store, decode_join, decode_page, decode_relations, ident,
     relations::bind_limit,
 };
 use crate::data::ColumnReader;
@@ -54,7 +54,7 @@ impl<M: Model> ReadColumns<M> {
 
     pub(super) fn cursor_selection(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         dialect: super::Dialect,
     ) -> Result<super::Sql> {
         query.row_selection(dialect, self.columns(), &self.joins, None)
@@ -87,7 +87,7 @@ impl<M: Model> ReadColumns<M> {
     pub(crate) async fn get(
         &self,
         conn: &mut Conn,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: M::Id,
     ) -> Result<SelectedRow<M>> {
         let sql = query.select_rows(conn.dialect(), self.columns(), &self.joins, Some(id), None)?;
@@ -97,7 +97,7 @@ impl<M: Model> ReadColumns<M> {
     pub(crate) async fn first(
         &self,
         conn: &mut Conn,
-        query: &Query<M>,
+        query: &QuerySet<M>,
     ) -> Result<Option<SelectedRow<M>>> {
         query
             .select_rows(
@@ -116,7 +116,7 @@ impl<M: Model> ReadColumns<M> {
     pub(crate) async fn page(
         &self,
         conn: &mut Conn,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         window: ListWindow,
     ) -> Result<Page<SelectedRow<M>>> {
         let sql = query.select_rows(
@@ -151,7 +151,7 @@ impl<M: Model> ReadColumns<M> {
     pub(crate) fn join<'a>(
         self,
         via: &'static Field,
-        target: Query<M>,
+        target: QuerySet<M>,
         render: impl Fn(SelectedRow<M>) -> Json + Send + Sync + 'a,
     ) -> Option<JoinedLeaf<'a>> {
         if !self.joins.is_empty() || via.target != Some(M::TABLE) {
@@ -211,7 +211,7 @@ impl JoinedLeaf<'_> {
     pub(crate) async fn read<M: Model>(
         &self,
         conn: &mut Conn,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         joins: &[(&Field, &str)],
         id: Option<M::Id>,
         window: ListWindow,

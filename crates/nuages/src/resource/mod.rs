@@ -48,7 +48,7 @@ use crate::{
     Error, Result,
     app::Registry,
     auth::Actor,
-    data::{Assignment, Column, Field, Filter, Kind, Model, Order, QuerySet as Query, ReadSchema},
+    data::{Assignment, Column, Field, Filter, Kind, Model, Order, QuerySet, ReadSchema},
     web::Context,
 };
 
@@ -593,7 +593,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .resource_scope()
     }
 
-    fn query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
+    fn query(&self, actor: Option<&Actor>) -> Result<QuerySet<M>> {
         self.query_with_order(actor, &[])
     }
 

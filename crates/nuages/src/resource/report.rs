@@ -1,6 +1,6 @@
 //! Read a mounted resource on the caller's connection. This does not construct
 //! an HTTP request and never hands a caller the unprojected model.
-use super::{Field, Filter, Order, Policy, Query, Resource, listing::Inputs};
+use super::{Field, Filter, Order, Policy, QuerySet, Resource, listing::Inputs};
 use crate::PageRequest;
 use crate::{
     Error, Result,
@@ -51,8 +51,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceHandle<M, Site> {
 
 /// A reusable selection through the named resource's projection and policy.
 /// Obtain this from [Transaction::resource] or an authenticated [crate::Command].
-pub type ResourceQuery<'a, M, Site = ()> =
-    crate::data::QuerySet<M, ReportSource<'a, M, Site>, Value>;
+pub type ResourceQuery<'a, M, Site = ()> = QuerySet<M, ReportSource<'a, M, Site>, Value>;
 
 #[doc(hidden)]
 pub struct ReportSource<'a, M, Site> {
@@ -232,7 +231,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
 pub(super) struct Selection<'a, M, Site> {
     resource: &'a Resource<M, Site>,
     actor: Option<&'a Actor>,
-    query: Query<M>,
+    query: QuerySet<M>,
     explicit_order: bool,
     inputs: Inputs<'static>,
     columns: Option<Vec<&'static Field>>,

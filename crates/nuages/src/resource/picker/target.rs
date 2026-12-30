@@ -2,7 +2,7 @@
 use super::{
     Actor, Column, Conn, Error, Field, ObjectId, Policy, RecordKey, Registry, Resource, Result,
 };
-use crate::data::{Filter, Kind, Order, Page, QuerySet as Query};
+use crate::data::{Filter, Kind, Order, Page, QuerySet};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -82,7 +82,7 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
         })
     }
 
-    fn candidates(&self, actor: &Actor) -> Result<Query<T>> {
+    fn candidates(&self, actor: &Actor) -> Result<QuerySet<T>> {
         let query = self.resource.target_query(Some(actor))?;
         match self.eligible {
             Some(eligible) => Ok(query.filter_expr(eligible(actor).resource_scope()?)),
