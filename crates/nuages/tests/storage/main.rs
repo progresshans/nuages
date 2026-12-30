@@ -45,6 +45,8 @@ mod login;
 mod nested;
 mod nested_reads;
 mod organization_routes;
+#[cfg(target_os = "linux")]
+mod peer_cost;
 mod query_flow;
 mod relations;
 mod reports;
