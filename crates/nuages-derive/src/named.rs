@@ -265,6 +265,11 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
         )
     };
     let mut out = Tokens::new();
+    // Starting at the result type is meaningful only if its declaration
+    // identifies a single source. Shared results still work with select().
+    if let [model] = models.as_slice() {
+        out.extend(quote! { impl #rt::QueryView<#model> for #name {} });
+    }
     for model in models {
         let parent = quote!(let __nuages_parent = <#model as #rt::Model>::cols(););
         let build = quote!(|#pattern| Self { #(#outputs,)* });

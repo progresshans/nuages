@@ -250,6 +250,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     );
     tx.commit().await?;
     storage_batches(app, &ids).await?;
+    app.scope(view_starters(&ids)).await?;
     // Reuse the same annotated selection for all groups and a bounded
     // page. The unlisted ten-unit item must not affect the result.
     let total = c.units.sum();
@@ -266,6 +267,30 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     let first = assert_queries(1, app.scope(groups.page(1, 1))).await?;
     assert_eq!(first.items, all[..1]);
     assert!(first.has_next);
+    Ok(())
+}
+
+async fn view_starters(ids: &[Key<Item>]) -> Result<()> {
+    // The view may omit the primary key and the columns used by a predicate.
+    let first = assert_queries(1, Entry::get(ids[0])).await?;
+    assert_eq!(first.units, "2");
+    assert_eq!(Entry::first().await?, Some(first));
+    let request = [ids[3], ids[3], Key::new(9900)?];
+    let (rows, stats) = measure_queries(Entry::get_many(&request)).await;
+    let rows = rows?;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+    assert_eq!(rows[0], rows[1]);
+    assert_eq!(rows[0].as_ref().unwrap().units, "0");
+    assert_eq!(rows[2], None);
+    let live = Labels::filter(|i| i.live).stocked().desc(|i| i.units);
+    assert_eq!(live.first().await?.unwrap().id, ids[4]);
+    assert!(matches!(live.get(ids[2]).await, Err(Error::NotFound)));
+    assert_eq!(Labels::exclude(|i| i.live).one().await?.id, ids[2]);
+    assert!(matches!(Labels::one().await, Err(Error::MultipleObjects)));
+    assert_eq!(Labels::all().await?.len(), ids.len());
+    let page = Labels::page(2, 2).await?;
+    assert!(page.has_next);
+    assert_eq!(page.items[0].id, ids[2]);
     Ok(())
 }
 
@@ -626,7 +651,11 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
 pub(crate) async fn exercise(app: &Application) -> Result<()> {
     // A mounted model cannot recover storage access through an empty batch.
     assert!(matches!(
-        assert_queries(0, app.scope(Item::select::<Entry>().get_many(&[]))).await,
+        assert_queries(0, app.scope(Entry::get_many(&[]))).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, app.scope(Labels::filter(|i| i.live).stocked().all())).await,
         Err(Error::Forbidden)
     ));
     let mut tx = app.snapshot().await?;

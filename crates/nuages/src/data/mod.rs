@@ -59,7 +59,7 @@ pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use migration::{
     DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
 };
-pub use named::FromQuery;
+pub use named::{FromQuery, QueryView};
 #[doc(hidden)]
 pub use named::{BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionSlot};
 #[doc(hidden)]
