@@ -37,7 +37,7 @@ impl<M: Model, V: Send + 'static> JoinedQuery<'_, M, V> {
         query.predicates(&mut sql, dialect)?;
         let predicates = sql.bind_count() - joins;
         sql.push(" ORDER BY ");
-        joined_order(&mut sql, dialect, &self.order, &query)?;
+        joined_order(&mut sql, dialect, &self.order, &self.aliases, &query)?;
         super::super::aggregate::check_binds(&sql, dialect)?;
         Ok((predicates, sql.bind_count()))
     }
