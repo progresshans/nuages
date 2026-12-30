@@ -110,7 +110,7 @@ combine!(
 
 impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
     crate::data::order_methods!(ProjectionOrder<M>, options);
-    crate::data::sort_selectors!(pub for M => Self);
+    crate::data::sort_selectors!(pub for M => Self,ProjectionOrder<M>);
 
     /// Cap the final combined result across all pages.
     pub fn limit(mut self, count: u32) -> Self {

@@ -41,9 +41,9 @@ projection! {
 
 pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Result<Report> {
     let member = membership(cmd, org).await?;
-    let orders = Purchase::owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
+    let orders = Purchase::owned_by(member.user).order_by(|row| row.total_minor);
     let totals = totals_by_currency(cmd, &orders).await?;
-    let lines = Line::select::<SpendingLine>().asc(|line| line.product);
+    let lines = Line::select::<SpendingLine>().order_by(|line| line.product.asc());
     let expenses = orders
         .project((
             Purchase::ID,

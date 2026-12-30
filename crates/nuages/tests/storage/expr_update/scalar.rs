@@ -82,7 +82,7 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
     );
     let result = lines
         .project((Line::AISLE, net(), tier, Line::DISCOUNT.expr().gt(0).expr()))
-        .order_by(net().desc())
+        .order_by_expr(net().desc())
         .page(&mut tx, 1, 4)
         .await?;
     assert!(!result.has_next);
@@ -98,7 +98,7 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
     let top = lines
         .project((Line::AISLE, net()))
         .distinct()
-        .order_by(net().desc())
+        .order_by_expr(net().desc())
         .limit(2);
     let first = top.page(&mut tx, 1, 1).await?;
     let second = top.page(&mut tx, 2, 1).await?;
@@ -119,7 +119,7 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
     assert_eq!(
         lines
             .project(clean.clone())
-            .order_by(clean.desc())
+            .order_by_expr(clean.desc())
             .distinct()
             .page(&mut tx, 1, 10)
             .await?
@@ -193,14 +193,14 @@ async fn guards(tx: &mut Transaction) -> Result<()> {
     ));
     assert!(matches!(
         q.project(Line::AISLE)
-            .order_by(net().asc())
+            .order_by_expr(net().asc())
             .page(tx, 1, 1)
             .await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
         Line::query()
-            .order_by(Line::ID.asc())
+            .order_by_expr(Line::ID.asc())
             .project(Line::AISLE)
             .distinct()
             .page(tx, 1, 1)
@@ -327,7 +327,7 @@ async fn integer_rates(tx: &mut Transaction) -> Result<()> {
     assert_eq!(tx.aggregate(&rows, rate.clone().count()).await?, 6);
     let best = rows
         .project(rate.clone())
-        .order_by(rate.desc())
+        .order_by_expr(rate.desc())
         .limit(1)
         .page(tx, 1, 1)
         .await?;

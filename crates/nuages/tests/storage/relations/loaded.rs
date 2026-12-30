@@ -8,7 +8,7 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     views::exercise(schedule).await?;
     let [first, second, third, _] = schedule.ids;
     let plan = assert_queries(0, async { Ticket::with(|t| (t.show.team, t.show, t.team)) }).await;
-    let tickets = assert_queries(1, plan.clone().asc(|t| t.seat).all()).await?;
+    let tickets = assert_queries(1, plan.clone().order_by(|t| t.seat.asc()).all()).await?;
     assert_eq!(tickets.len(), 6);
     assert_eq!(tickets[0].show.as_ref().unwrap().team.name, "A");
     assert_eq!(tickets[0].team.id, schedule.team);
@@ -17,7 +17,10 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
 
     // Explicit prefetch wins over with regardless of order. All three tickets
     // for the opening share the same immutable target on this page.
-    let batched = plan.prefetch(|t| t.show).with(|t| t.show).asc(|t| t.seat);
+    let batched = plan
+        .prefetch(|t| t.show)
+        .with(|t| t.show)
+        .order_by(|t| t.seat.asc());
     let (tickets, stats) = measure_queries(batched.limit(3).all()).await;
     let tickets = tickets?;
     assert_eq!((stats.statements, stats.rows_returned), (2, 4));

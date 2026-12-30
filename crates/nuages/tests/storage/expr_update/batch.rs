@@ -49,7 +49,7 @@ pub(super) fn register(app: App) -> App {
 
 pub(super) async fn exercise(app: &Application) -> Result<()> {
     let mut tx = app.transaction().await?;
-    let all = Count::query().desc(|c| c.stock);
+    let all = Count::query().order_by(|c| c.stock);
     let v1 = Some(Revision::INITIAL);
     let v2 = Some(Revision::new(2)?);
     let first = tx

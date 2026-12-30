@@ -2,7 +2,10 @@
 //! Always delegate to the receiver's own filter and order path. A fresh model
 //! query here would lose the parent's restrictions or the resource projection.
 
-use super::{MeasureOrder, Order, ProjectionOrder};
+use super::{
+    Column, MeasureOrder, Order, ProjectionOrder,
+    paths::{FieldPath, Root},
+};
 
 mod sealed {
     pub trait Terms {}
@@ -19,7 +22,7 @@ mod sealed {
 /// #[derive(Model)]
 /// #[model(name = "shop.Sale", table = "sale")]
 /// struct Sale { id: Key<Self> }
-/// let _ = Item::query().order_by((Item::NAME.asc(), Sale::ID.desc()));
+/// let _ = Item::query().order_by_expr((Item::NAME.asc(), Sale::ID.desc()));
 /// ```
 pub trait OrderTerms<T>: sealed::Terms {
     #[doc(hidden)]
@@ -41,6 +44,34 @@ macro_rules! term {
 term!(Order => Order, ProjectionOrder, MeasureOrder);
 term!(ProjectionOrder => ProjectionOrder, MeasureOrder);
 term!(MeasureOrder => MeasureOrder);
+
+// Directionless keys follow the same convention on typed and expression paths.
+impl<M, T> sealed::Terms for Column<M, T> {}
+impl<M, T, Out> OrderTerms<Out> for Column<M, T>
+where
+    Order<M>: Into<Out>,
+{
+    fn append_to(self, order: &mut Vec<Out>) {
+        order.push(self.desc().into());
+    }
+}
+impl<M: super::Model, T, const I: usize> sealed::Terms for FieldPath<Root<M>, T, I> {}
+impl<M: super::Model, T, Out, const I: usize> OrderTerms<Out> for FieldPath<Root<M>, T, I>
+where
+    Order<M>: Into<Out>,
+{
+    fn append_to(self, order: &mut Vec<Out>) {
+        self.column().append_to(order);
+    }
+}
+// Dynamic sorts are assembled before replacing the order. Resource checks
+// still validate every key, including the suffix after an explicit ID.
+impl<M> sealed::Terms for &[Order<M>] {}
+impl<M> OrderTerms<Order<M>> for &[Order<M>] {
+    fn append_to(self, order: &mut Vec<Order<M>>) {
+        order.extend_from_slice(self);
+    }
+}
 
 macro_rules! tuple {
     ($($key:ident : $index:tt),+) => {
@@ -70,18 +101,12 @@ macro_rules! order_methods {
         $crate::data::order_methods!(@body $term $(, $options)?; $($options)?);
     };
     (@body $term:ty $(, $options:ident)?; $($inherited:ident)?) => {
-        /// Replace the explicit order with a key or a tuple of keys.
-        /// Use [Self::then_by] to break ties without losing previous keys.
+        /// Replace the explicit order with a prepared key or tuple of keys.
         #[must_use]
-        pub fn order_by(self, order: impl $crate::data::OrderTerms<$term>) -> Self {
-            self.clear_ordering().then_by(order)
-        }
-
-        /// Append a key or a tuple of keys to the current explicit order.
-        #[must_use]
-        pub fn then_by(mut self, order: impl $crate::data::OrderTerms<$term>) -> Self {
-            order.append_to(&mut self.$($options.)?order);
-            self
+        pub fn order_by_expr(self, order: impl $crate::data::OrderTerms<$term>) -> Self {
+            let mut query = self.clear_ordering();
+            order.append_to(&mut query.$($options.)?order);
+            query
         }
 
         /// Drop explicit keys. The receiver's deterministic defaults still apply.
@@ -96,28 +121,15 @@ macro_rules! order_methods {
 
 macro_rules! sort_selectors {
     ($vis:vis for $model:ident => $result:ty) => {
-        $crate::data::sort_selectors!($vis for $model => $result, asc, order_by, asc,
-            "Replace the order with this column ascending.");
-        $crate::data::sort_selectors!($vis for $model => $result, desc, order_by, desc,
-            "Replace the order with this column descending.");
-        $crate::data::sort_selectors!($vis for $model => $result, then_asc, then_by, asc,
-            "Break ties with this column ascending.");
-        $crate::data::sort_selectors!($vis for $model => $result, then_desc, then_by, desc,
-            "Break ties with this column descending.");
+        $crate::data::sort_selectors!($vis for $model => $result, $crate::data::Order<$model>);
     };
-    ($vis:vis for $model:ident => $result:ty, $method:ident, $apply:ident, $direction:ident, $doc:literal) => {
-        #[doc = $doc]
+    ($vis:vis for $model:ident => $result:ty, $term:ty) => {
+        /// Replace the order. A bare column sorts descending. Use a tuple
+        /// for ties, and column.asc() for ascending order.
         #[must_use]
-        $vis fn $method<T>(
-            self,
-            field: impl FnOnce(
-                &<$model as $crate::data::HasColumns>::Columns,
-            ) -> $crate::data::Column<$model, T>,
-        ) -> $result
-        where
-            $model: $crate::data::HasColumns,
-        {
-            self.$apply(field($model::cols()).$direction())
+        $vis fn order_by<SortKeys>(self, keys: impl FnOnce(&<$model as $crate::data::HasColumns>::Filters) -> SortKeys) -> $result
+        where $model: $crate::data::HasColumns, SortKeys: $crate::data::OrderTerms<$term> {
+            self.order_by_expr(keys(<$model as $crate::data::HasColumns>::filter_columns()))
         }
     };
 }

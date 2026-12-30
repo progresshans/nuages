@@ -33,7 +33,7 @@ async fn by_order(ctx: Context) -> Result<Response> {
         )
         .await?;
     let page = ctx.page()?;
-    let orders = Query::new(Purchase::BUYER.eq(member.user)).order_by(Purchase::TOTAL_MINOR.desc());
+    let orders = Query::new(Purchase::BUYER.eq(member.user)).order_by(|row| row.total_minor);
     let mut totals = Vec::new();
     for (currency, (count, amount)) in cmd
         .grouped(
@@ -61,7 +61,7 @@ async fn by_order(ctx: Context) -> Result<Response> {
             20,
         )
         .await?;
-    let catalog = Query::new(Filter::all()).order_by(Product::ID.asc());
+    let catalog = Product::order_by(|p| p.id.asc());
     let lines = Query::new(Filter::all());
     let mut items = Vec::new();
     for row in ranked.items {

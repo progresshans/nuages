@@ -17,15 +17,17 @@ pub(super) struct ReviewLink {
 pub(super) async fn values() -> Result<()> {
     // Two optional steps, followed by a required step. A missing FK must
     // keep the ticket, while an existing speaker may have a NULL name.
-    let passes = Ticket::filter(|t| t.valid).asc(|t| t.seat).values(|t| {
-        (
-            t.seat,
-            t.show.name,
-            t.show.lead.name,
-            t.show.lead.owner.name,
-            t.show.lead.listed,
-        )
-    });
+    let passes = Ticket::filter(|t| t.valid)
+        .order_by(|t| t.seat.asc())
+        .values(|t| {
+            (
+                t.seat,
+                t.show.name,
+                t.show.lead.name,
+                t.show.lead.owner.name,
+                t.show.lead.listed,
+            )
+        });
     let (rows, stats) = measure_queries(passes.all()).await;
     let rows = rows?;
     assert_eq!((stats.statements, stats.rows_returned), (1, 5));

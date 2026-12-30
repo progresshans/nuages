@@ -83,7 +83,7 @@ fn shelf(admin: Admin<Item>) -> Resource<Item> {
     Resource::new()
         .name("shelf.items")
         .api("/items/")
-        .order_by(Item::ID.asc())
+        .order_by_expr(Item::ID.asc())
         .page_size(2)
         .search(Item::SKU)
         .filter_by_as(Item::TARGET, "minimum")

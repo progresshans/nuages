@@ -133,7 +133,7 @@ pub fn install(app: App) -> App {
         )
         .search(Ticket::SUBJECT)
         .filter_by(Ticket::STATUS)
-        .order_by(Ticket::ID.desc())
+        .order_by(|row| row.id)
         .action(PRIORITIZE, "prioritize", |_| {
             Ok(vec![Ticket::PRIORITY.set(1)])
         })
@@ -168,7 +168,7 @@ pub fn install(app: App) -> App {
         .read_as::<AssetRecord>()
         .api("/api/repair-assets/")
         .filter_by(Ticket::ASSET_TAG)
-        .order_by(Ticket::ID.desc())
+        .order_by(|row| row.id)
         .admin(
             Admin::at("/admin/repair-assets/")
                 .label("Asset register")

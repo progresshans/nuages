@@ -172,7 +172,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     app.snapshot()
         .await?
         .run(async {
-            let targets = Person::query().order_by(Person::ACTIVE.desc()).limit(2);
+            let targets = Person::query().order_by(|p| p.active).limit(2);
             let same = Person::filter(|p| p.endorsed.count().eq(2))
                 .prefetch(|p| p.endorsed.query(targets));
             let (person, stats) = nuages::data::measure_queries(same.one()).await;
@@ -190,7 +190,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             let friend = me.friends.iter().find(|friend| friend.id == first).unwrap();
             assert_eq!(friend.friends.len(), 1);
             assert_eq!(friend.friends[0].id, author);
-            let active = Person::filter(|p| p.active).desc(|p| p.id).limit(1);
+            let active = Person::filter(|p| p.active).order_by(|p| p.id).limit(1);
             let selected = Person::prefetch(|p| p.friends.query(active));
             let (rows, stats) = nuages::data::measure_queries(selected.all()).await;
             let rows = rows?;

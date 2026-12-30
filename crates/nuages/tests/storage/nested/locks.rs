@@ -7,7 +7,7 @@ pub(super) async fn exercise(
     b: Key<Team>,
     engine: &str,
 ) -> Result<()> {
-    let both = Team::filter(|t| t.id.is_in([a, b])).asc(|t| t.id);
+    let both = Team::filter(|t| t.id.is_in([a, b])).order_by(|t| t.id.asc());
     let mut reader = app.snapshot().await?;
     assert!(matches!(
         reader.lock_rows(&both, 1, LockMode::Wait).await,

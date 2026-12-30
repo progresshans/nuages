@@ -178,7 +178,9 @@ fn selectors_require_an_explicit_unambiguous_target() -> Result<()> {
         proposals()
             .relation(Proposal::EVENT, choices(), Event::TITLE)
             .admin(pick()),
-        proposals().admin(pick()).order_by(Proposal::EVENT.asc()),
+        proposals()
+            .admin(pick())
+            .order_by_expr(Proposal::EVENT.asc()),
         proposals().admin(pick()).nested(Proposal::EVENT, choices()),
         proposals().nested_with_picker(
             Proposal::EVENT,

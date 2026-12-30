@@ -104,7 +104,7 @@ pub(super) fn register(app: App) -> App {
                     ))
                 }),
         )
-        .order_by(Workshop::DAY.asc())
+        .order_by(|row| row.day.asc())
         .api("/api/workshops/");
 
     #[cfg(feature = "html")]

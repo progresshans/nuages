@@ -34,12 +34,8 @@ impl<M: Model, A: Annotations<M>> QueryScope<M> for Annotated<M, A> {
         self.source.query = self.source.query.filter_expr(condition);
         self
     }
-    fn order_by(mut self, order: impl OrderTerms<Order<M>>) -> Self {
-        self.source.query = self.source.query.order_by(order);
-        self
-    }
-    fn then_by(mut self, order: impl OrderTerms<Order<M>>) -> Self {
-        self.source.query = self.source.query.then_by(order);
+    fn order_by_expr(mut self, order: impl OrderTerms<Order<M>>) -> Self {
+        self.source.query = self.source.query.order_by_expr(order);
         self
     }
     fn clear_ordering(mut self) -> Self {

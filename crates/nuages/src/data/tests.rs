@@ -349,7 +349,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     let scope = Article::PUBLISHED
         .eq(true)
         .or(Article::AUTHOR.belongs_to(a));
-    let visible = Query::new(scope.clone()).order_by(Article::ID.desc());
+    let visible = Query::new(scope.clone()).order_by_expr(Article::ID.desc());
     let joined = visible
         .page_with(
             &mut db,
@@ -654,7 +654,7 @@ async fn default_rows_nullable_sort_and_updates_that_leave_the_scope() -> Result
         (Slot::LABEL.asc(), [a.id, b.id, first.id, last.id]),
         (Slot::LABEL.desc(), [b.id, a.id, first.id, last.id]),
     ] {
-        assert_eq!(tx.keys(&all.clone().order_by(order)).await?, ids);
+        assert_eq!(tx.keys(&all.clone().order_by_expr(order)).await?, ids);
     }
     let tagged = Query::new(Slot::TAG.eq(Some(Ref::new(tag.id))));
     let clear = || vec![Slot::TAG.set(None), Slot::VISIBLE.set(None)];

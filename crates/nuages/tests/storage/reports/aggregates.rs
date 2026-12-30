@@ -3,7 +3,7 @@ use super::{Attendance, Event, Pending, Talk, Team, Usd};
 use nuages::{data::assert_queries, prelude::*};
 
 pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
-    let talks = Talk::filter(|t| t.visible).asc(|t| t.title);
+    let talks = Talk::filter(|t| t.visible).order_by(|t| t.title.asc());
     let t = Talk::cols();
     let metrics = || {
         (
@@ -115,7 +115,7 @@ async fn independent_metrics() -> Result<()> {
                 e.talks.rating.avg().filter(|t| t.visible),
             )
         })
-        .order_by(Event::TITLE.asc());
+        .order_by(|e| e.title.asc());
     let rows = assert_queries(1, events.all()).await?;
     let values = rows
         .into_iter()
@@ -225,7 +225,7 @@ pub(super) async fn exercise(
             .group_by((Talk::EVENT, Talk::RATING))
             .having(high.is_not_null().or(total.gt(threshold)))
             .having(!Talk::ID.count().lt(1))
-            .order_by(total.desc())
+            .order_by_expr(total.desc())
     };
     let metrics = (total, high.clone());
     let rows = tx.grouped(groups(), metrics.clone()).await?;
@@ -250,7 +250,7 @@ pub(super) async fn exercise(
     let amounts = || {
         visible
             .group_by((Talk::EVENT, Talk::RATING))
-            .order_by(total.desc())
+            .order_by_expr(total.desc())
             .limit(2)
     };
     let plan = tx.preview_grouped(&amounts(), &total)?;
@@ -274,7 +274,7 @@ pub(super) async fn exercise(
         .grouped(
             visible
                 .group_by((Talk::EVENT, Talk::RATING))
-                .order_by(total.desc())
+                .order_by_expr(total.desc())
                 .top_per(Talk::EVENT, 1),
             total,
         )
@@ -315,7 +315,7 @@ pub(super) async fn exercise(
         tx.grouped(
             visible
                 .group_by(Talk::EVENT)
-                .order_by(Talk::COST.sum().desc())
+                .order_by_expr(Talk::COST.sum().desc())
                 .limit(0),
             total
         )
@@ -376,7 +376,7 @@ async fn computed(
     let groups = visible
         .group_by(Talk::EVENT)
         .having(points.gte(17))
-        .order_by(points.desc());
+        .order_by_expr(points.desc());
     assert_eq!(
         tx.grouped(groups, points.clone()).await?,
         [(UuidRef::new(jazz), Some(17))]
@@ -414,7 +414,7 @@ async fn computed_keys(
 ) -> Result<()> {
     let n = Talk::ID.count();
     let score = Talk::RATING.expr().coalesce(0).named("score");
-    let groups = visible.group_by(score.clone()).order_by(score.desc());
+    let groups = visible.group_by(score.clone()).order_by_expr(score.desc());
     let direct = tx.preview_grouped(&visible.group_by(Talk::RATING), &n)?;
     let preview = tx.preview_grouped(&groups, &n)?;
     // One fallback parameter for SELECT, GROUP BY and both order terms.
@@ -427,7 +427,7 @@ async fn computed_keys(
     let tied = || {
         visible
             .group_by(Talk::RATING.expr().null_if(4))
-            .order_by(n.desc())
+            .order_by_expr(n.desc())
     };
     let first = tx.grouped_page(tied(), n, 1, 1).await?;
     let second = tx.grouped_page(tied(), n, 2, 1).await?;
@@ -444,8 +444,8 @@ async fn computed_keys(
     let groups = visible
         .group_by((Talk::EVENT, band.clone()))
         .having(n.gte(1))
-        .order_by(band.desc())
-        .order_by((n.desc(), band.asc()))
+        .order_by_expr(band.desc())
+        .order_by_expr((n.desc(), band.asc()))
         .top_per(Talk::EVENT, 1);
     let preview = tx.preview_grouped(&groups, &n)?;
     assert!(!preview.sql.contains("premium") && !preview.sql.contains("standard"));
@@ -466,8 +466,7 @@ async fn computed_keys(
     let groups = visible
         .group_by((Talk::EVENT, score.clone()))
         .having(total.gt(Usd::from_scaled(3)?))
-        .order_by(Talk::TITLE.min().asc())
-        .then_by(Talk::EVENT.desc());
+        .order_by_expr((Talk::TITLE.min().asc(), Talk::EVENT.desc()));
     let selected = n.filter(Talk::RATING.is_not_null());
     assert_eq!(
         tx.grouped(groups, selected).await?,
@@ -495,12 +494,12 @@ async fn computed_keys(
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        tx.grouped(visible.group_by(Talk::EVENT).order_by(score.asc()), n)
+        tx.grouped(visible.group_by(Talk::EVENT).order_by_expr(score.asc()), n)
             .await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        tx.grouped(visible.group_by(score).order_by(Talk::EVENT.asc()), n)
+        tx.grouped(visible.group_by(score).order_by_expr(Talk::EVENT.asc()), n)
             .await,
         Err(Error::Invalid(_))
     ));

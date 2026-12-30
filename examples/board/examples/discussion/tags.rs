@@ -130,12 +130,12 @@ async fn digest(ctx: Context) -> Result<Response> {
     let mut report = ctx.snapshot().await?;
     let articles = report
         .resource::<Article>("board.cards")?
-        .order_by(Article::ID.desc())
+        .order_by(|row| row.id)
         .load_page(number)
         .await?;
     let comments = report
         .resource::<Comment>("board.comments")?
-        .order_by(Comment::ID.desc());
+        .order_by(|row| row.id);
     let articles = articles
         .prefetch_with(
             comments,
@@ -146,7 +146,7 @@ async fn digest(ctx: Context) -> Result<Response> {
         .await?;
     let tags = report
         .resource::<ArticleTag>("board.article_tags")?
-        .order_by(ArticleTag::ID.asc());
+        .order_by(|row| row.id.asc());
     let articles = articles
         .prefetch(tags, ArticleTag::POST, DigestTag::preview(5))
         .await?

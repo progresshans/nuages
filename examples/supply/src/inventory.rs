@@ -95,7 +95,7 @@ pub(super) fn names() -> Resource<Product> {
     Resource::new()
         .name("catalog.names")
         .read_as::<ProductName>()
-        .order_by(Product::NAME.asc())
+        .order_by(|row| row.name.asc())
         .view(
             Route::list(
                 "supply.catalog_v1",
@@ -139,7 +139,7 @@ pub(super) fn catalog() -> Resource<Product> {
         .filter_by(Product::SKU)
         .sortable(Product::NAME)
         .sortable(Product::SKU)
-        .order_by((Product::NAME.asc(), Product::SKU.asc()))
+        .order_by_expr((Product::NAME.asc(), Product::SKU.asc()))
 }
 
 fn low_stock() -> Filter<Product> {
@@ -192,7 +192,7 @@ pub(super) fn stock() -> Resource<Product> {
         .filter_by_as(Product::REORDER_AT, "threshold")
         .sortable(Product::ON_HAND)
         .sortable(Product::REORDER_AT)
-        .order_by(Product::ID.asc())
+        .order_by(|row| row.id.asc())
         .admin(
             Admin::at("/admin/inventory/")
                 .group("Supply")

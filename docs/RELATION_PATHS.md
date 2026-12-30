@@ -45,7 +45,7 @@ let stored = notebook.into_model();
 ## 부모별로 자식 조회 지정하기
 
 ```rust
-let tags = Tag::filter(|t| t.name.contains("Paper")).order_by(Tag::NAME.asc()).limit(2);
+let tags = Tag::filter(|t| t.name.contains("Paper")).order_by(|t| t.name.asc()).limit(2);
 let products = Product::prefetch(|p| p.tags.query(tags));
 let page = products.page(1, 20).await?;
 ```
@@ -59,7 +59,7 @@ let page = products.page(1, 20).await?;
 ## 자식의 일부 열만 선택하기
 
 ```rust
-let labels = Tag::select::<NamedRef>().asc(|t| t.name).limit(5);
+let labels = Tag::select::<NamedRef>().order_by(|t| t.name.asc()).limit(5);
 let products = Product::with(|p| p.category.query(Category::select::<NamedRef>()))
     .prefetch(|p| p.tags.query(labels));
 ```

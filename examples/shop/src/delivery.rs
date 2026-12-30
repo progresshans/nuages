@@ -310,7 +310,7 @@ async fn history(ctx: Context) -> Result<Page<Notice>> {
     let order = cmd
         .get(&Purchase::owned_by(member.user), ctx.path_key("id")?)
         .await?;
-    let notices = DeliveryNotice::filter(|r| r.purchase.belongs_to(order.id)).desc(|r| r.id);
+    let notices = DeliveryNotice::filter(|r| r.purchase.belongs_to(order.id)).order_by(|r| r.id);
     let rows = cmd
         .run(
             notices

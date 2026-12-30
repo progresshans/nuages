@@ -110,7 +110,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
         .page_size(1)
         .read_as::<Card>()
         .with_schema(Schema::new().field(Entry::TITLE, FieldOptions::new().alias("caption")))
-        .order_by(Entry::POSITION.asc().nulls_last());
+        .order_by_expr(Entry::POSITION.asc().nulls_last());
     let details = Resource::<Entry>::new()
         .api("/details/")
         .read_only()
@@ -194,7 +194,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     assert!(last.next.is_none());
     assert!(matches!(
         titles
-            .desc(|e| e.title)
+            .order_by(|e| e.title)
             .cursor_page(&key, first.next.as_deref())
             .await,
         Err(Error::Invalid(_))
@@ -216,7 +216,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     let (bad, stats) = measure_queries(
         read.resource::<Entry>(Entry::NAME)?
             .select::<Title>()
-            .order_by(Entry::POSITION.asc().nulls_last())
+            .order_by_expr(Entry::POSITION.asc().nulls_last())
             .cursor_page(&key, first.next.as_deref()),
     )
     .await;
@@ -225,7 +225,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
 
     let mut ordered = read
         .resource::<Entry>(Entry::NAME)?
-        .order_by(Entry::POSITION.desc().nulls_first());
+        .order_by_expr(Entry::POSITION.desc().nulls_first());
     let (duplicate, stats) = measure_queries(ordered.one()).await;
     assert!(matches!(duplicate, Err(Error::MultipleObjects)));
     assert_eq!((stats.fetches, stats.rows_returned), (1, 2));

@@ -2,7 +2,7 @@ use super::*;
 use nuages::data::measure_queries;
 
 pub(super) async fn exercise(tx: &mut Transaction, visible: &Query<Talk>) -> Result<()> {
-    let ordered = visible.clone().asc(|c| c.title);
+    let ordered = visible.clone().order_by(|c| c.title.asc());
     let selected = ordered.project_with(|c| (c.title, c.rating, c.title.length().named("letters")));
     let preview = selected.preview_stream(tx)?;
     assert_eq!(preview.bind_count, 2); // visibility and organization
@@ -32,37 +32,36 @@ pub(super) async fn exercise(tx: &mut Transaction, visible: &Query<Talk>) -> Res
     );
 
     // A projection inherits explicit keys, not the source's implicit ID.
-    let by_rating = visible.clone().desc(|c| c.rating);
+    let by_rating = visible.clone().order_by(|c| (c.rating, c.title.asc()));
     let titles = by_rating.project(Talk::TITLE);
+    assert_eq!(titles.all(tx).await?, ["Swing", "Waltz", "Quartet", "Late"]);
+    // A replacement on a projection can only reference selected outputs.
+    // Apply source-only keys to the model before narrowing the selection.
+    assert!(matches!(
+        titles
+            .order_by(|t| (t.rating, t.title.asc()))
+            .preview_stream(tx),
+        Err(Error::Invalid(_))
+    ));
     assert_eq!(
-        titles.then_asc(|c| c.title).all(tx).await?,
-        ["Swing", "Waltz", "Quartet", "Late"]
-    );
-    assert_eq!(
-        titles.asc(|c| c.title).all(tx).await?,
+        titles.order_by(|c| c.title.asc()).all(tx).await?,
         ["Late", "Quartet", "Swing", "Waltz"]
     );
     // Inherited title isn't part of the distinct tuple. Replacing the
-    // order must discard it, but appending must retain the validation.
+    // order must discard it, but inheritance still requires validation.
     let ratings = ordered.project_with(|c| c.rating);
-    assert!(
-        ratings
-            .distinct()
-            .then_desc(|c| c.rating)
-            .preview_stream(tx)
-            .is_err()
-    );
+    assert!(ratings.distinct().preview_stream(tx).is_err());
     let top = ratings
         .distinct()
-        .order_by(Talk::RATING.desc().nulls_first())
+        .order_by_expr(Talk::RATING.desc().nulls_first())
         .limit(2);
     let (values, stats) = measure_queries(top.all(tx)).await;
     assert_eq!(values?, [None, Some(5)]);
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
     let union = ratings
         .union_all(ratings)
-        .asc(|c| c.rating)
-        .order_by(Talk::RATING.desc())
+        .order_by(|c| c.rating.asc())
+        .order_by_expr(Talk::RATING.desc())
         .limit(5);
     let (values, stats) = measure_queries(union.all(tx)).await;
     assert_eq!(values?, [Some(5), Some(5), Some(5), Some(5), Some(4)]);

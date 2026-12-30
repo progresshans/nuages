@@ -31,7 +31,7 @@ fn posts() -> Resource<Article> {
         .view(Route::list("mine", "/api/mine/", views::mine).query(QueryParam::integer("size")))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
-        .order_by(Article::ID.desc())
+        .order_by(|row| row.id)
         .page_size(10)
         .action(PUBLISH, "publish", publish)
         .notify(PUBLISH);

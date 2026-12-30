@@ -36,7 +36,7 @@ fn plan(project: &Project) -> Result<BackfillPlan> {
 async fn rows(project: &Project) -> Result<Vec<Quote>> {
     let app = project.start().await?;
     let mut tx = app.transaction().await?;
-    let all = tx.all(&Quote::query().asc(|q| q.id)).await?;
+    let all = tx.all(&Quote::query().order_by(|q| q.id.asc())).await?;
     tx.rollback().await?;
     app.close().await;
     Ok(all)

@@ -22,7 +22,9 @@ struct Private {
 pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     // The complete speaker has private notes. This view is explicitly
     // limited to the name, including an actual nullable name.
-    let guests = Byline::filter(|s| s.listed).asc(|s| s.name).limit(1);
+    let guests = Byline::filter(|s| s.listed)
+        .order_by(|s| s.name.asc())
+        .limit(1);
     let program = Show::with(|s| s.lead.query(Speaker::select::<Byline>()))
         .prefetch(|s| s.speakers.query(guests.clone()))
         .with(|s| s.speakers.query(guests));
@@ -38,7 +40,7 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     // The child's key is used internally to attach one shared view, even
     // though neither the key nor the full show is part of that result.
     let cards = Ticket::prefetch(|t| t.show.query(ShowCard::query()))
-        .asc(|t| t.seat)
+        .order_by(|t| t.seat.asc())
         .limit(3);
     let (tickets, stats) = measure_queries(cards.all()).await;
     let tickets = tickets?;
@@ -68,7 +70,7 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
         assert_queries(0, denied.first()).await,
         Err(Error::Forbidden)
     ));
-    let hidden_sort = Byline::query().asc(|p| p.notes);
+    let hidden_sort = Byline::query().order_by(|p| p.notes.asc());
     let denied = Show::with(|s| s.lead.query(hidden_sort));
     assert!(matches!(
         assert_queries(0, denied.limit(0).all()).await,
