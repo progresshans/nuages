@@ -92,6 +92,7 @@ pub(super) fn expand(
             for #row #generics
         {
             type Input = #load::Full;
+            type Prepared = (#(#parameters::Prepared,)*);
             type Draft = #row<#(#parameters::Draft),*>;
             type Row = #row<#(#parameters::Output),*>;
             const BATCH: bool = false #(|| #parameters::BATCH)*;
@@ -99,9 +100,9 @@ pub(super) fn expand(
             fn key(__draft: &Self::Draft, _: &#rt::Row) -> #rt::Result<<#model as #rt::Model>::Id> {
                 Ok(<#model as #rt::Model>::id(&__draft.#record))
             }
-            fn check(__source: &#rt::QuerySet<#model>, __tx: &mut #rt::Transaction) -> #rt::Result<()> {
-                #(#parameters::check(__source, __tx)?;)*
-                Ok(())
+            fn prepare(__source: &#rt::QuerySet<#model>, __tx: &mut #rt::Transaction)
+                -> #rt::Result<Self::Prepared> {
+                Ok((#(#parameters::prepare(__source, __tx)?,)*))
             }
             fn join(__plan: #rt::JoinedQuery<'_, #model, #model>)
                 -> #rt::Result<#rt::JoinedQuery<'_, #model, Self::Draft>>
@@ -112,15 +113,17 @@ pub(super) fn expand(
             fn expand<'a>(
                 __tx: &'a mut #rt::Transaction,
                 __source: &'a #rt::QuerySet<#model>,
+                __prepared: Self::Prepared,
                 mut __rows: ::std::vec::Vec<&'a mut Self::Draft>,
             ) -> #load::Expansion<'a> {
                 ::std::boxed::Box::pin(async move {
+                    let (#(#names,)*) = __prepared;
                     #(
                         if #parameters::BATCH {
                             let __pairs = __rows.iter_mut()
                                 .map(|__row| (&__row.#record, &mut __row.#fields))
                                 .collect();
-                            #parameters::expand(__tx, __source, __pairs).await?;
+                            #parameters::expand(__tx, __source, #names, __pairs).await?;
                         }
                     )*
                     Ok(())

@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::Cell;
 
 projection!(Byline for Speaker { name });
 projection!(ShowCard for Show { name as title, lead: Option<Byline> });
@@ -12,6 +13,65 @@ projection!(Probe for Show {
     lead as _lead: Option<Byline>,
 });
 
+// A second evaluation would change the checked predicate. Keep the
+// counter local to each invocation of the storage fixture.
+tokio::task_local! {
+    static CALLS: Cell<usize>;
+}
+fn alternating_lead() -> QuerySet<Speaker> {
+    let n = CALLS.with(Cell::get);
+    CALLS.with(|calls| calls.set(n + 1));
+    if n.is_multiple_of(2) {
+        Speaker::filter(|s| s.listed)
+    } else {
+        private_probe()
+    }
+}
+projection!(ConditionalCard for Show {
+    id,
+    #[from_query(query = alternating_lead)]
+    lead: Option<Byline>,
+});
+
+async fn checked_once(schedule: &Schedule) -> Result<()> {
+    let tickets = Ticket::filter(|t| t.seat.eq(1));
+    let cards = tickets
+        .clone()
+        .prefetch(|t| t.show.query(ConditionalCard::query()));
+    let inline = tickets.with(|t| t.show.query(ConditionalCard::query()));
+    let teams = Team::prefetch(|t| t.shows.query(ConditionalCard::query()));
+    assert_eq!(CALLS.with(Cell::get), 0);
+
+    let page = assert_queries(2, cards.page((1, 1))).await?;
+    let show = page.items[0].show.as_ref().unwrap();
+    assert_eq!(show.lead.as_ref().unwrap().name.as_deref(), Some("Kim"));
+    assert_eq!(CALLS.with(Cell::get), 1);
+    // A second execution must check the new, forbidden predicate before SQL.
+    assert!(matches!(
+        assert_queries(0, cards.count()).await,
+        Err(Error::Forbidden)
+    ));
+    let ticket = assert_queries(1, inline.first()).await?.unwrap();
+    assert_eq!(ticket.show.as_ref().unwrap().id, schedule.ids[0]);
+    assert_eq!(CALLS.with(Cell::get), 3);
+    assert!(matches!(
+        assert_queries(0, inline.limit(0).all()).await,
+        Err(Error::Forbidden)
+    ));
+    let team = assert_queries(2, teams.get(schedule.team)).await?;
+    let preview = team.shows.iter().find(|s| s.id == schedule.ids[1]).unwrap();
+    assert!(preview.lead.is_none());
+    assert_eq!(CALLS.with(Cell::get), 5);
+    assert!(matches!(
+        assert_queries(0, teams.exists()).await,
+        Err(Error::Forbidden)
+    ));
+    assert_eq!(CALLS.with(Cell::get), 6);
+    assert_eq!(assert_queries(1, cards.count()).await?, 1);
+    assert_eq!(CALLS.with(Cell::get), 7);
+    Ok(())
+}
+
 #[derive(FromQuery)]
 #[from_query(Speaker)]
 struct Private {
@@ -20,6 +80,7 @@ struct Private {
 }
 
 pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
+    CALLS.scope(Cell::new(0), checked_once(schedule)).await?;
     // The complete speaker has private notes. This view is explicitly
     // limited to the name, including an actual nullable name.
     let guests = || {

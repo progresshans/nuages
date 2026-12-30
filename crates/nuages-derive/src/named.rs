@@ -332,6 +332,13 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
         if fetched.is_empty() {
             out.extend(quote! {
                 impl #rt::BatchResult<#model> for #name {
+                    // The loader validates this exact plan. Rebuilding the
+                    // separate count plan here would call each factory twice.
+                    fn __check_input(_: &#rt::QuerySet<#model>, _: &mut #rt::Transaction)
+                        -> #rt::Result<()> {
+                        ::core::result::Result::Ok(())
+                    }
+
                     fn __plan(__nuages_root: #rt::ProjectionRoot<'_, #model>)
                         -> #rt::Result<#rt::JoinedQuery<'_, #model, Self>> {
                         #parent
