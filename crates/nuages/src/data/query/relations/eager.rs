@@ -136,7 +136,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         let level = self.joins.len() + 1;
         let query = Query::clone(targets.query);
         if ordered {
-            for term in &query.order {
+            for term in &query.source.order {
                 let field = registered::<T>(term.field())?;
                 if !T::COLUMNS.contains(&field.column) {
                     return Err(Error::Forbidden);

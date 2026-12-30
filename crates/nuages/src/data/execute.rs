@@ -192,24 +192,20 @@ impl<M: Model> BoundedRows<M> {
 /// A named result over a storage query or an already authorized [crate::ReadScope].
 /// Both share query composition, including custom methods. The original source
 /// determines which reads are permitted and which connection they use.
-#[must_use]
-pub struct Selected<M, V, Q = Query<M>> {
-    pub(crate) query: Q,
-    marker: PhantomData<fn() -> (M, V)>,
-}
+pub type Selected<M, V, Q = Query<M>> = super::QuerySet<M, Q, ViewOutput<V>>;
+
+#[doc(hidden)]
+pub struct ViewOutput<V>(PhantomData<fn() -> V>);
 
 impl<M, V, Q: Clone> Clone for Selected<M, V, Q> {
     fn clone(&self) -> Self {
-        Self::new(self.query.clone())
+        Self::new(self.source.clone())
     }
 }
 
 impl<M, V, Q> Selected<M, V, Q> {
     pub(crate) fn new(query: Q) -> Self {
-        Self {
-            query,
-            marker: PhantomData,
-        }
+        Self::from_source(query)
     }
 
     /// Cap the ordered rows before decoding or prefetching. Mounted
@@ -229,16 +225,16 @@ impl<M: Model, V, Q: QueryScope<M>> QuerySource<M> for Selected<M, V, Q> {}
 
 impl<M: Model, V, Q: QueryScope<M>> QueryScope<M> for Selected<M, V, Q> {
     fn filter(self, condition: impl Into<Filter<M>>) -> Self {
-        Self::new(self.query.filter(condition))
+        Self::new(self.source.filter(condition))
     }
     fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-        Self::new(self.query.order_by(order))
+        Self::new(self.source.order_by(order))
     }
     fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-        Self::new(self.query.then_by(order))
+        Self::new(self.source.then_by(order))
     }
     fn clear_ordering(self) -> Self {
-        Self::new(self.query.clear_ordering())
+        Self::new(self.source.clear_ordering())
     }
 }
 
@@ -252,12 +248,12 @@ impl<M: Model, V: FromQuery<M>> BoundedRows<M, Selected<M, V>> {
 impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     /// Add a typed predicate on a reusable branch without cloning any rows.
     pub fn refine(&self, condition: impl Into<Filter<M>>) -> Self {
-        self.query.refine(condition.into()).select()
+        self.source.refine(condition.into()).select()
     }
 
     async fn rows(&self, bounds: Bounds) -> Result<Vec<V>> {
         let result = access(Snapshot, async |tx| {
-            V::__page(&self.query, tx, ProjectionWindow::rows(bounds), false).await
+            V::__page(&self.source, tx, ProjectionWindow::rows(bounds), false).await
         })
         .await?;
         Ok(result.items)
@@ -270,7 +266,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
     pub async fn page(&self, number: u32, size: u32) -> Result<Page<V>> {
         access(Snapshot, async |tx| {
-            self.query.page_as::<V>(tx, number, size).await
+            self.source.page_as::<V>(tx, number, size).await
         })
         .await
     }
@@ -289,7 +285,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         access(Snapshot, async |tx| {
             let fields = V::__fields();
             let page = self
-                .query
+                .source
                 .project(fields.columns)
                 .cursor_page(tx, key, after, size)
                 .await?;
@@ -301,7 +297,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     /// An exact primary key narrows the parent before related rows are read.
     pub async fn get(&self, id: M::Id) -> Result<V> {
         let id_column = Column::<M, M::Id>::__new(M::field("id")?);
-        let query = self.query.refine(id_column.eq(id));
+        let query = self.source.refine(id_column.eq(id));
         single(&query).await
     }
 
@@ -312,7 +308,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         V: FlatProjection<M>,
     {
         access(Snapshot, async |tx| {
-            let query = tx.prepare(&self.query)?;
+            let query = tx.prepare(&self.source)?;
             let fields = V::__fields();
             query
                 .project(fields.columns)
@@ -334,7 +330,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
     /// Require one parent. Detect a duplicate before loading collections.
     pub async fn one(&self) -> Result<V> {
-        single(&self.query).await
+        single(&self.source).await
     }
 }
 
@@ -344,4 +340,21 @@ async fn single<M: Model, V: FromQuery<M>>(query: &Query<M>) -> Result<V> {
     })
     .await?;
     page.exactly_one()
+}
+
+/// Executing a bounded plan consumes the plan. Use `all()` to borrow it again.
+impl<M: Model> IntoFuture for BoundedRows<M> {
+    type Output = Result<Vec<M>>;
+    type IntoFuture = std::pin::Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.all().await })
+    }
+}
+
+impl<M: Model, V: FromQuery<M>> IntoFuture for BoundedRows<M, Selected<M, V>> {
+    type Output = Result<Vec<V>>;
+    type IntoFuture = std::pin::Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.all().await })
+    }
 }

@@ -462,7 +462,10 @@ async fn read_on<T>(
 
 /// Read operations remain bound to both the registered resource and the current
 /// request. A view can add filters, never replace the original scope.
-pub struct Objects<'a, M: Policy<Site>, Site = ()> {
+pub type Objects<'a, M, Site = ()> = crate::data::QuerySet<M, RequestSource<'a, M, Site>, Value>;
+
+#[doc(hidden)]
+pub struct RequestSource<'a, M: Policy<Site>, Site> {
     view: &'a ListView<M, Site>,
     extra: Filter<M>,
     narrow: Option<Filter<M>>,
@@ -525,13 +528,13 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
         Ok(result)
     }
     pub fn objects(&self) -> Objects<'_, M, Site> {
-        Objects {
+        Objects::from_source(RequestSource {
             view: self,
             extra: Filter::all(),
             narrow: None,
             parents: Vec::new(),
             order: Vec::new(),
-        }
+        })
     }
 }
 
@@ -540,20 +543,20 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     /// application condition on a key omitted from a named view.
     #[must_use]
     pub fn filter(mut self, extra: impl Into<Filter<M>>) -> Self {
-        self.extra = self.extra.and(extra.into());
+        self.source.extra = self.source.extra.and(extra.into());
         self
     }
 
     crate::data::column_selectors!(M);
 
     pub fn refine(&self, extra: Filter<M>) -> Self {
-        Self {
-            view: self.view,
-            extra: self.extra.clone().and(extra),
-            narrow: self.narrow.clone(),
-            parents: self.parents.clone(),
-            order: self.order.clone(),
-        }
+        Self::from_source(RequestSource {
+            view: self.source.view,
+            extra: self.source.extra.clone().and(extra),
+            narrow: self.source.narrow.clone(),
+            parents: self.source.parents.clone(),
+            order: self.source.order.clone(),
+        })
     }
 
     /// Add an app-defined constraint such as the parent key of this route.
@@ -561,7 +564,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     /// The actor, row and admin column restrictions still apply.
     #[must_use]
     pub fn narrow(mut self, condition: Filter<M>) -> Self {
-        self.narrow = Some(match self.narrow {
+        self.source.narrow = Some(match self.source.narrow {
             Some(prior) => prior.and(condition),
             None => condition,
         });
@@ -576,28 +579,28 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         via: Column<M, impl Relation<T> + Store + 'static>,
         id: impl RecordKey<T>,
     ) -> Result<Self> {
-        let field = self.view.resource.parent_column::<T>(via)?;
-        self.parents.push((field, id.object_id()));
+        let field = self.source.view.resource.parent_column::<T>(via)?;
+        self.source.parents.push((field, id.object_id()));
         Ok(self)
     }
 
     fn snapshot(&self) -> bool {
-        let resource = &self.view.resource;
+        let resource = &self.source.view.resource;
         mask::rule::<M, Site>().is_some() || !resource.nested.is_empty() || resource.has_pickers()
     }
 
     async fn prepare(&self, db: &mut Conn) -> Result<Selection<'_, M, Site>> {
         let mut selected = Selection::new(
-            &self.view.resource,
-            self.view.actor(),
-            &self.extra,
-            &self.order,
-            self.view.admin_columns.clone(),
+            &self.source.view.resource,
+            self.source.view.actor(),
+            &self.source.extra,
+            &self.source.order,
+            self.source.view.admin_columns.clone(),
         )?;
-        if let Some(condition) = &self.narrow {
+        if let Some(condition) = &self.source.narrow {
             selected.narrow(condition)?;
         }
-        for &(field, id) in &self.parents {
+        for &(field, id) in &self.source.parents {
             selected.for_parent(db, field, id).await?;
         }
         Ok(selected)
@@ -608,8 +611,8 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         operation: impl AsyncFnOnce(Selection<'_, M, Site>, &mut Conn) -> Result<T>,
     ) -> Result<T> {
         read_on(
-            self.view,
-            self.view.member.as_deref(),
+            self.source.view,
+            self.source.view.member.as_deref(),
             self.snapshot(),
             async |db| operation(self.prepare(db).await?, db).await,
         )
@@ -700,9 +703,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     /// Read the visible items positionally, on one request snapshot even
     /// when the keys require multiple batches. See [crate::ResourceQuery::get_many].
     pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
-        read_on(self.view, self.view.member.as_deref(), true, async |db| {
-            self.prepare(db).await?.get_many(db, ids).await
-        })
+        read_on(
+            self.source.view,
+            self.source.view.member.as_deref(),
+            true,
+            async |db| self.prepare(db).await?.get_many(db, ids).await,
+        )
         .await
     }
 
@@ -710,9 +716,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         &self,
         ids: &[M::Id],
     ) -> Result<Vec<Option<V>>> {
-        read_on(self.view, self.view.member.as_deref(), true, async |db| {
-            self.prepare(db).await?.project_many(db, ids).await
-        })
+        read_on(
+            self.source.view,
+            self.source.view.member.as_deref(),
+            true,
+            async |db| self.prepare(db).await?.project_many(db, ids).await,
+        )
         .await
     }
 

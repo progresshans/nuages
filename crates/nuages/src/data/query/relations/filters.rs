@@ -7,10 +7,11 @@ use std::any::TypeId;
 
 impl<M: Model> Query<M> {
     pub(in crate::data::query) fn condition(&self) -> Filter<M> {
-        self.filters
+        self.source
+            .filters
             .iter()
             .cloned()
-            .fold(self.scope.clone(), Filter::and)
+            .fold(self.source.scope.clone(), Filter::and)
     }
 
     /// Match a parent if any child in this query references it. Multiple

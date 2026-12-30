@@ -178,7 +178,7 @@ impl Outputs {
         };
         if options.distinct {
             // A distinct result has no hidden source columns.
-            for term in inherited.into_iter().flat_map(|q| &q.order) {
+            for term in inherited.into_iter().flat_map(|q| &q.source.order) {
                 add(
                     self.position(&SortKey::Column(term.field()))?,
                     term.direction(),

@@ -65,7 +65,7 @@ impl<M: Model> Query<M> {
         }
         if freeze {
             Ok(Cow::Owned(
-                Query::new(Filter::all()).in_scope(self.organization)?,
+                Query::new(Filter::all()).in_scope(self.source.organization)?,
             ))
         } else {
             Ok(Cow::Borrowed(self))

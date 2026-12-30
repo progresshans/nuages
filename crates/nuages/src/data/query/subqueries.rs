@@ -272,7 +272,7 @@ impl<'q, P: Model, C: Model> Subquery<'q, P, C> {
             return Err(Error::Invalid("expected a non-null scalar output"));
         }
         node.visit_local(&mut change::readable::<C>)?;
-        for order in &self.query.order {
+        for order in &self.query.source.order {
             change::readable::<C>(order.field())?;
         }
         Ok(ScalarSubquery {
@@ -319,7 +319,7 @@ impl<P: Model, C: Model, T: Store> ScalarSubquery<'_, P, C, T> {
         let child = tx.prepare(source)?;
         // Validate the caller's expressions before considering the additional
         // mandatory scope predicate supplied by the transaction.
-        for filter in std::iter::once(&source.scope).chain(&source.filters) {
+        for filter in std::iter::once(&source.source.scope).chain(&source.source.filters) {
             filter.0.check_subquery(Some(change::readable::<C>))?;
         }
         sql.push(", (SELECT ");

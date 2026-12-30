@@ -75,7 +75,7 @@ async fn masked_page(
         fixed.cursor_page(&CursorKey::new([3; 32]), None).await,
         Err(Error::Invalid(_))
     ));
-    assert!(matches!(fixed.limit(0).all().await, Err(Error::Invalid(_))));
+    assert!(matches!(fixed.limit(0).await, Err(Error::Invalid(_))));
     assert_eq!(selection.count().await?, 1);
     assert!(selection.exists().await?);
     assert_eq!(selection.first().await?.unwrap()["title"], "In store");
@@ -89,7 +89,6 @@ async fn masked_page(
         .limit(2)
         .limit(1)
         .offset(0)
-        .all()
         .await?;
     assert_eq!(rows, page.items);
     assert!(
