@@ -83,12 +83,14 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     CALLS.scope(Cell::new(0), checked_once(schedule)).await?;
     // The complete speaker has private notes. This view is explicitly
     // limited to the name, including an actual nullable name.
-    let guests = Byline::filter(|s| s.listed)
-        .order_by(|s| s.name.asc())
-        .limit(1);
+    let guests = || {
+        Byline::filter(|s| s.listed)
+            .order_by(|s| s.name.asc())
+            .limit(1)
+    };
     let program = Show::with(|s| s.lead.query(Speaker::select::<Byline>()))
-        .prefetch(|s| s.speakers.query(guests.clone()))
-        .with(|s| s.speakers.query(guests));
+        .prefetch(|s| s.speakers.query(guests()))
+        .with(|s| s.speakers.query(guests()));
     assert_eq!(assert_queries(1, program.count()).await?, 4);
     let (rows, stats) = measure_queries(program.all()).await;
     let rows = rows?;
@@ -101,7 +103,8 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
 
     // The child's key is used internally to attach one shared view, even
     // though neither the key nor the full show is part of that result.
-    let cards = Ticket::prefetch(|t| t.show.query(ShowCard::query()))
+    let cards = Ticket::with(|t| t.show)
+        .prefetch(|t| t.show.query(ShowCard::query()))
         .order_by(|t| t.seat.asc())
         .limit(3);
     let (tickets, stats) = measure_queries(cards.all()).await;
@@ -114,6 +117,17 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     assert!(std::sync::Arc::ptr_eq(
         show,
         tickets[2].show.as_ref().unwrap()
+    ));
+
+    // An implicit path can be refined to a named result. Two explicit
+    // child queries requesting different output types must not overwrite
+    // one another, even when both come from the same predicate tree.
+    let source = Show::query();
+    let full = Ticket::with(|t| t.show.query(source.clone()));
+    let conflict = full.prefetch(|t| t.show.query(source.select::<ShowCard>()));
+    assert!(matches!(
+        assert_queries(0, conflict.first()).await,
+        Err(Error::Invalid("conflicting relation queries"))
     ));
 
     let nested = Ticket::prefetch(|t| t.show.query(Probe::query()));
