@@ -212,7 +212,13 @@ mod tests {
             "aggregate_expr",
             "group_by",
             "group_by_expr",
+            "values",
             "values_expr",
+            "distinct",
+            "limit",
+            "offset",
+            "load",
+            "fetch_mode",
             "branch",
             "select",
             "order_by",
@@ -235,17 +241,20 @@ mod tests {
     }
 
     #[test]
-    fn allow_distinct_names_and_operations_on_unrelated_receivers() {
+    fn allow_non_conflicting_names_and_operations_on_unrelated_receivers() {
         for name in [
             "stocked",
             "by_count",
             "counted",
             "new",
-            "distinct",
+            "distinct_categories",
             "insert_many",
             "r#type",
         ] {
-            assert!(name_error(&syn::parse_str(name).unwrap()).is_none());
+            assert!(
+                name_error(&syn::parse_str(name).unwrap()).is_none(),
+                "{name}"
+            );
         }
     }
 

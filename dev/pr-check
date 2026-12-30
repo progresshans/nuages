@@ -59,6 +59,10 @@ def plan(paths):
         library.append("attachments::")
         provider = module("crates/nuages/src/attachments/provider")
         features.add("nuages/s3" if provider else "nuages/files")
+    if module("crates/nuages-derive/src/queryset"):
+        # Compile and run the declaration diagnostics in the same Cargo
+        # invocation as their consumers; no additional job or server build.
+        targets.append(("nuages-derive", "nuages-derive", ("queryset::tests::",)))
     if library:
         targets.append(("nuages", "nuages", tuple(library)))
     if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/", "dev/verify"):
@@ -208,6 +212,7 @@ def check_tools(paths):
                         or "login::" not in by_target.get("storage", ())):
                     raise SystemExit(f"wrong password and session coverage for {path_set}")
             routes = [
+                ("crates/nuages-derive/src/queryset.rs", {"nuages-derive", "storage"}),
                 ("crates/nuages-cli/src/main.rs", {"new", "nuages-cli", "module"}),
                 ("crates/nuages/src/data/migration/app.rs", {"nuages", "storage"}),
                 ("examples/desk-kit/src/lib.rs", {"restock", "flows"}),

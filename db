@@ -206,10 +206,15 @@ def build_tests(names, selected, extra_features=(), *, workspace=False):
     # The framework library and CLI binary are both named 'nuages'. Keep
     # target kind in the selector when one invocation checks both packages.
     harness = {"nuages": ("lib", "nuages"), "nuages-cli": ("bin", "nuages"),
+               "nuages-derive": ("proc-macro", "nuages_derive"),
                "agenda-lib": ("lib", "agenda"), "supply-lib": ("lib", "supply")}
     targets = {name: harness.get(name, ("test", name)) for _, name, _ in selected}
     for kind, name in targets.values():
-        args.extend(["--lib"] if kind == "lib" else [f"--{kind}", name])
+        if kind in ("lib", "proc-macro"):
+            if "--lib" not in args:
+                args.append("--lib")
+        else:
+            args.extend([f"--{kind}", name])
     if features:
         args.extend(["--features", ",".join(sorted(features))])
     if workspace:
