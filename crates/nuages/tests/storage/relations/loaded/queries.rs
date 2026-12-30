@@ -36,6 +36,10 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
         .clone()
         .prefetch(|s| s.tickets.query(valid.limit(2)));
     assert!(matches!(
+        assert_queries(0, incompatible.count()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
         assert_queries(0, incompatible.get(third)).await,
         Err(Error::Invalid(_))
     ));
@@ -69,6 +73,10 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     assert_eq!(team.shows[0].tickets[0].seat, 1);
     let denied = Ticket::filter(|t| t.show.lead.reviews.exists());
     let probe = Show::with(|s| s.tickets.query(denied.limit(0)));
+    assert!(matches!(
+        assert_queries(0, probe.exists()).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         assert_queries(0, probe.get(third)).await,
         Err(Error::Forbidden)

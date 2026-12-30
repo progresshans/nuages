@@ -204,7 +204,7 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
     let mut outputs = Vec::new();
     let mut setup = Tokens::new();
     let mut joins = Tokens::new();
-    let mut batches = Tokens::new();
+    let mut batches = Vec::new();
     let mut joined = Vec::new();
     let mut fetched = Vec::new();
 
@@ -243,6 +243,9 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
             setup.extend(quote! { let #targets: #rt::Query<#target> = #source; });
             quote!(<#target as #rt::Model>::cols())
         };
+        if opts.query.is_some() {
+            setup.extend(quote! { #rt::ProjectionRoot::check_input(&#targets)?; });
+        }
         if opts.one.is_some() {
             let join = if optional.is_some() {
                 quote!(__optional)
@@ -260,9 +263,12 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
                     Some(factory) => quote!(#factory()),
                     None => quote!(#relation.links()),
                 };
-                setup.extend(quote! { let #links = #link_query; });
-                batches.extend(quote! {
-                    .prefetch_many(#relation, &#links, #projection).await?
+                setup.extend(quote! {
+                    let #links = #link_query;
+                    #rt::ProjectionRoot::check_input(&#links)?;
+                });
+                batches.push(quote! {
+                    .prefetch_many(#relation, &#links, #projection)
                 });
             } else if let Some(Through::Fields {
                 model,
@@ -272,17 +278,20 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
             {
                 let links = format_ident!("__nuages_links_{i}");
                 let link_query = query(&rt, model, &opts.links);
-                setup.extend(quote! { let #links: #rt::Query<#model> = #link_query; });
-                batches.extend(quote! {
+                setup.extend(quote! {
+                    let #links: #rt::Query<#model> = #link_query;
+                    #rt::ProjectionRoot::check_input(&#links)?;
+                });
+                batches.push(quote! {
                     .prefetch_through(
                         &#links, <#model as #rt::Model>::cols().#parent,
                         <#model as #rt::Model>::cols().#child, #projection
-                    ).await?
+                    )
                 });
             } else {
                 let via = opts.via.as_ref().expect("checked collection");
-                batches.extend(quote! {
-                    .prefetch(#child_columns.#via, #projection).await?
+                batches.push(quote! {
+                    .prefetch(#child_columns.#via, #projection)
                 });
             }
             fetched.push(binding.clone());
@@ -306,7 +315,7 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
         quote!(
             .__load_window(__nuages_tx, __nuages_window).await?
             .__check_cardinality(__nuages_require_one)?
-            #batches .into_page()
+            #(#batches .await?)* .into_page()
         )
     };
     let mut out = Tokens::new();
@@ -361,6 +370,16 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
         };
         out.extend(quote! {
             impl #rt::FromQuery<#model> for #name {
+                fn __validate(
+                    __nuages_query: &#rt::QuerySet<#model>, __nuages_tx: &mut #rt::Transaction,
+                ) -> #rt::Result<()> {
+                    #parent
+                    #setup
+                    __nuages_query.project(#columns).__joined()? #joins
+                        .__check_batches(__nuages_tx)? #(#batches ?)*;
+                    ::core::result::Result::Ok(())
+                }
+
                 async fn __page(
                     __nuages_query: &#rt::Query<#model>, __nuages_tx: &mut #rt::Transaction,
                     __nuages_window: #rt::ProjectionWindow, __nuages_require_one: bool,

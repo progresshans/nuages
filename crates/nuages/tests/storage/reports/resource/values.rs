@@ -88,6 +88,11 @@ pub(super) async fn storage(ids: &[Key<Item>]) -> Result<()> {
 pub(super) async fn visible(mut source: impl ReadScope<Item>) -> Result<()> {
     let all = Filter::all;
     let key = CursorKey::generate()?;
+    {
+        let mut named = source.refine(all()).stocked().select::<Entry>();
+        assert_eq!(assert_queries(1, named.count()).await?, 4);
+        assert!(assert_queries(1, named.exists()).await?);
+    }
     let mut categories = source.refine(all()).values(|i| i.category).distinct();
     let page = assert_queries(1, categories.page(1)).await?;
     assert_eq!(page.items, ["A"]);
