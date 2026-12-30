@@ -37,7 +37,7 @@ async fn by_order(ctx: Context) -> Result<Response> {
     let mut totals = Vec::new();
     for (currency, (count, amount)) in cmd
         .grouped(
-            orders.group_by(Purchase::CURRENCY),
+            orders.clone().group_by_expr(Purchase::CURRENCY),
             (Purchase::ID.count(), Purchase::TOTAL_MINOR.sum()),
         )
         .await?

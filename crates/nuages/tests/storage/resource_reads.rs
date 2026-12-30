@@ -132,7 +132,12 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        selection.grouped(Item::STOCK, Item::ID.count()).await,
+        selection
+            .refine(Filter::all())
+            .group_by(|i| i.stock)
+            .annotate(|i| i.id.count())
+            .all()
+            .await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(

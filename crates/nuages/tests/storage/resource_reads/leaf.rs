@@ -65,8 +65,8 @@ async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Res
     drop(fixed);
     let groups = scope
         .refine(Filter::all())
-        .group_by(Entry::TITLE)
-        .annotate(Entry::ID.count())
+        .group_by(|e| e.title)
+        .annotate(|e| e.id.count())
         .page(chosen)
         .await?;
     assert_eq!(groups.items, [("c".to_owned(), 1)]);
@@ -81,7 +81,10 @@ async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Res
             ));
             assert!(matches!(
                 scope
-                    .grouped_page(Entry::TITLE, Entry::ID.count(), bad)
+                    .refine(Filter::all())
+                    .group_by_expr(Entry::TITLE)
+                    .annotate_expr(Entry::ID.count())
+                    .page(bad)
                     .await,
                 Err(Error::Invalid(_))
             ));
@@ -92,8 +95,8 @@ async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Res
         };
         scope
             .refine(Filter::all())
-            .group_by(Entry::TITLE)
-            .annotate(Entry::ID.count())
+            .group_by(|e| e.title)
+            .annotate(|e| e.id.count())
             .page(request)
             .await
     })

@@ -96,26 +96,6 @@ impl<M: Model> Query<M> {
         self.project_page(select(M::cols()), page)
     }
 
-    /// Read all groups in key order. Use [Self::group_by] for HAVING,
-    /// custom group ordering or per-partition limits.
-    pub async fn grouped<K: Projected<M>, A: Measures<M>>(
-        &self,
-        keys: K,
-        measures: A,
-    ) -> Result<Vec<(K::Output, A::Output)>> {
-        self.group_by(keys).annotate(measures).all().await
-    }
-
-    /// Page the reduced groups, including one lookahead group.
-    pub async fn grouped_page<K: Projected<M>, A: Measures<M>>(
-        &self,
-        keys: K,
-        measures: A,
-        page: (u32, u32),
-    ) -> Result<Page<(K::Output, A::Output)>> {
-        self.group_by(keys).annotate(measures).page(page).await
-    }
-
     /// Keep this query's predicates and ordering when choosing a named result.
     pub fn select<V: FromQuery<M>>(self) -> Selected<M, V> {
         Selected::new(self)

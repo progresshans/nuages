@@ -751,6 +751,19 @@ pub trait Model: Entity + Sized {
         Self::query().values(select)
     }
 
+    /// Start a grouped report from one local column, expression or tuple.
+    fn group_by<K: Projected<Self>>(select: impl FnOnce(&Self::Columns) -> K) -> Grouped<Self, K>
+    where
+        Self: HasColumns,
+    {
+        Self::query().group_by(select)
+    }
+
+    /// Start a grouped report with previously constructed keys.
+    fn group_by_expr<K: Projected<Self>>(keys: K) -> Grouped<Self, K> {
+        Self::query().group_by_expr(keys)
+    }
+
     /// Insert using the same assignment checks as [Transaction::insert].
     fn create(
         values: impl Into<Vec<Assignment<Self>>>,
