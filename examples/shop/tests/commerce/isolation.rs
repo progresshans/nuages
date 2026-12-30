@@ -80,6 +80,39 @@ pub(super) async fn check(
     ));
     tx.rollback().await?;
 
+    // The first tag selects the notebook, but loading returns all its tags.
+    // The lookahead product is excluded from the collection batch.
+    let mut catalog = app.snapshot().await?;
+    catalog.scope(fixture.org)?;
+    catalog
+        .run(async {
+            let products = Product::filter(|p| p.tags.name.eq("Stationery"))
+                .with(|p| p.category.organization)
+                .prefetch(|p| (p.organization, p.tags));
+            let page = assert_queries(3, products.page(1, 1)).await?;
+            assert!(page.has_next);
+            let notebook = &page.items[0];
+            assert_eq!(notebook.id, fixture.notebook);
+            assert_eq!(notebook.organization.id, fixture.org);
+            assert_eq!(
+                notebook.category.as_ref().unwrap().organization.slug,
+                "demo"
+            );
+            assert_eq!(
+                notebook
+                    .tags
+                    .iter()
+                    .map(|tag| tag.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["Stationery", "Paper"]
+            );
+            let pen = products.get(fixture.pen).await?;
+            assert!(pen.category.is_none());
+            assert_eq!(pen.tags.len(), 1);
+            Ok(())
+        })
+        .await?;
+
     // The related key exists but belongs to a different organization.
     // Each failure gets a fresh transaction, including on PostgreSQL.
     let mut tx = fixture.tx(app).await?;

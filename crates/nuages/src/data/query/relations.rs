@@ -15,6 +15,7 @@ mod batch;
 pub use batch::BatchProjection;
 mod eager;
 mod filters;
+pub mod load;
 mod many;
 pub use many::ManyToMany;
 mod output;
@@ -212,6 +213,15 @@ struct SelectedFields {
 }
 
 impl SelectedFields {
+    fn new(level: usize, prefix: &str, fields: Vec<&'static Field>) -> Self {
+        let aliases = (0..fields.len()).map(|i| format!("${prefix}{i}")).collect();
+        Self {
+            level,
+            fields,
+            aliases,
+        }
+    }
+
     fn sql(&self, dialect: Dialect) -> String {
         self.fields
             .iter()
@@ -251,13 +261,8 @@ pub(super) fn select<M: Model, S: Selection<M>>(
 ) -> Result<Selected<S::Output>> {
     let mut fields = Vec::new();
     selection.fields(&mut fields)?;
-    let aliases: Vec<_> = (0..fields.len()).map(|i| format!("${prefix}{i}")).collect();
     Ok(Selected {
-        fields: SelectedFields {
-            level,
-            fields,
-            aliases,
-        },
+        fields: SelectedFields::new(level, prefix, fields),
         decode: S::decode,
     })
 }

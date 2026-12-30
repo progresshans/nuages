@@ -104,6 +104,7 @@ impl<M: Model> Path for Root<M> {
 #[doc(hidden)]
 pub trait Slot<T, const I: usize>: Model {
     const COLUMN: Column<Self, T>;
+    fn reference_value(&self) -> T;
 }
 
 #[doc(hidden)]
@@ -271,7 +272,11 @@ impl<P: Path, const I: usize, F: Into<Filter<P::Root>>> std::ops::BitOr<F>
 
 #[doc(hidden)]
 pub trait Declared<T: Model, const I: usize>: Model {
-    fn relation() -> CollectionLink<Self, T>;
+    fn source() -> impl super::load::CollectionSource<Self, T>;
+
+    fn relation() -> CollectionLink<Self, T> {
+        super::load::CollectionSource::describe(Self::source())
+    }
 }
 
 #[doc(hidden)]

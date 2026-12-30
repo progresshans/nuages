@@ -126,7 +126,7 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
 fn name_error(ident: &Ident) -> Option<Error> {
     let name = ident.unraw().to_string();
     let owner = match name.as_str() {
-        "query" | "cols" | "create" | "get_or_create" | "update_or_create" | "field"
+        "query" | "cols" | "with" | "create" | "get_or_create" | "update_or_create" | "field"
         | "assignment" | "id" | "revision" | "value" => "Model",
         "filter" | "filter_expr" | "exclude" | "exclude_expr" | "order_by" | "then_by"
         | "clear_ordering" | "asc" | "desc" | "then_asc" | "then_desc" => "QueryScope",

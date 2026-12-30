@@ -71,6 +71,7 @@ pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 #[doc(hidden)]
 pub use query::SqlFunction;
+pub use query::load::{Loaded, LoadedRow};
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, ComputedMeasure, Correlated, CursorKey,
     CursorPage, Filter, Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure,
@@ -81,7 +82,7 @@ pub use query::{
 pub use query::{BatchProjection, JsonLookup};
 pub(crate) use query::{BoundMeasures, JoinedLeaf, ListWindow, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
-pub use query::{ScalarSubquery, Subquery, paths};
+pub use query::{ScalarSubquery, Subquery, load, paths};
 #[doc(hidden)]
 pub use rows::ProjectionWindow;
 pub use rows::{BoundedRows, ModelRows};
@@ -539,6 +540,28 @@ pub trait Model: Entity + Sized {
     /// registration and applies the current organization at execution.
     fn query() -> Query<Self> {
         Query::new(Filter::all())
+    }
+
+    /// Join to-one references and batch collections on the parent result.
+    fn with<P>(
+        paths: impl FnOnce(&<Self as HasColumns>::Filters) -> P,
+    ) -> Selected<Self, Loaded<Self, P::Output>>
+    where
+        Self: load::LoadModel,
+        P: load::Request<Self, <Self as load::LoadModel>::Empty, load::Auto>,
+    {
+        Self::query().with(paths)
+    }
+
+    /// Batch the chosen relationships, including single references.
+    fn prefetch<P>(
+        paths: impl FnOnce(&<Self as HasColumns>::Filters) -> P,
+    ) -> Selected<Self, Loaded<Self, P::Output>>
+    where
+        Self: load::LoadModel,
+        P: load::Request<Self, <Self as load::LoadModel>::Empty, load::Batch>,
+    {
+        Self::query().prefetch(paths)
     }
 
     /// Start a model query with typed column names. The closure runs once,
