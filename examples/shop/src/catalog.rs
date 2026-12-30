@@ -47,12 +47,8 @@ pub async fn list(
     page: u32,
 ) -> Result<Page<ProductView>> {
     membership(&mut cmd, org).await?;
-    cmd.run(
-        Product::select::<ProductView>()
-            .asc(|p| p.id)
-            .page(page, PAGE_SIZE),
-    )
-    .await
+    cmd.run(ProductView::query().asc(|p| p.id).page(page, PAGE_SIZE))
+        .await
 }
 
 pub async fn get(
@@ -61,7 +57,7 @@ pub async fn get(
     id: Key<Product>,
 ) -> Result<ProductView> {
     membership(&mut cmd, org).await?;
-    cmd.run(Product::select::<ProductView>().get(id)).await
+    cmd.run(ProductView::get(id)).await
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
