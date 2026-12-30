@@ -3,7 +3,10 @@
 use super::{PageRequest, ReadScope};
 use crate::{
     Result,
-    data::{BoundedRows, Bounds, Model, Page, ProjectionWindow, Selection, ValueRows},
+    data::{
+        BoundedRows, Bounds, CursorKey, CursorPage, Model, Page, ProjectionWindow, Selection,
+        ValueRows,
+    },
 };
 use std::future::IntoFuture;
 
@@ -50,6 +53,20 @@ impl<M: Model, S: Selection<M>, Q: ReadScope<M>> ValueRows<M, S, Q> {
                 self.source.distinct,
                 ValueWindow::Page(page.into()),
             )
+            .await
+    }
+
+    /// Use the mount's page size and the same visible order and key checks
+    /// as a scalar view. DISTINCT results require a numbered page.
+    pub async fn cursor_page(
+        &mut self,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> Result<CursorPage<S::Output>> {
+        let columns = *self.cursor_columns()?;
+        self.source
+            .query
+            .__project_cursor(columns, key, after)
             .await
     }
 

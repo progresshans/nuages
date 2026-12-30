@@ -59,7 +59,7 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
             ]
         );
 
-        let first = assert_queries(1, annotated.page(1, 2)).await?;
+        let first = assert_queries(1, annotated.page((1, 2))).await?;
         assert!(first.has_next);
         assert_eq!(first.items[1].0.id, preview);
         let branched = annotated.clone().filter(|s| s.id.eq(opening)).all().await?;
