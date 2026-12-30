@@ -14,7 +14,7 @@ pub(super) async fn check(
 ) -> Result<(Key<Organization>, Key<Product>)> {
     let mut tx = app.transaction().await?;
     // No implicit global access, even through a related subquery.
-    let all = Query::<Product>::new(Filter::all());
+    let all = QuerySet::<Product>::new(Filter::all());
     assert!(matches!(
         assert_queries(0, all.page_as::<ProductView>(&mut tx, 1, 20)).await,
         Err(Error::Forbidden)
@@ -65,7 +65,7 @@ pub(super) async fn check(
     let sellers =
         Organization::filter(|o| o.products.any(|p| p.category.is_null() & p.tags.exists()));
     assert_eq!(assert_queries(1, tx.keys(&sellers)).await?, [fixture.org]);
-    let broad = Query::new(Product::ID.eq(outside.id).or(Filter::all()));
+    let broad = QuerySet::new(Product::ID.eq(outside.id).or(Filter::all()));
     assert_eq!(tx.count(&broad).await?, 2);
     assert!(matches!(
         tx.get(&broad, outside.id).await,

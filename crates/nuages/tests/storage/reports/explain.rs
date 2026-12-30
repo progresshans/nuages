@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) async fn exercise(
     tx: &mut Transaction,
-    events: &Query<Event>,
+    events: &QuerySet<Event>,
     engine: &str,
 ) -> Result<()> {
     let search = events.refine(Event::TITLE.icontains("Festival"));

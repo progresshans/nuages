@@ -48,7 +48,7 @@ use crate::{
     Error, Result,
     app::Registry,
     auth::Actor,
-    data::{Assignment, Column, Field, Filter, Kind, Model, Order, Query, ReadSchema},
+    data::{Assignment, Column, Field, Filter, Kind, Model, Order, QuerySet as Query, ReadSchema},
     web::Context,
 };
 

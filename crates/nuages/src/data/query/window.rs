@@ -1,7 +1,7 @@
 //! Rank within a filtered partition before applying a top-N limit or page.
 use super::{
     Column, Conn, Dialect, Expr, Field, Filter, Joined, Kind, Model, ObjectId, Page, Projection,
-    Query, RelatedPage, Row, Selection, SortDirection, Sql, Store, db, decode_join, decode_page,
+    QuerySet, RelatedPage, Row, Selection, SortDirection, Sql, Store, db, decode_join, decode_page,
     ident, paging, relations,
 };
 use crate::{Error, Result, data::Transaction};
@@ -153,7 +153,7 @@ impl Transaction {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     fn partition_order(&self, key: &Field) -> SortDirection {
         for term in &self.source.order {
             if term.field() == key {

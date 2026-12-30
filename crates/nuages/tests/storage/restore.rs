@@ -182,7 +182,7 @@ fn previous(url: &str) -> Result<Project> {
     let proof = Route::image("proof", "/cards/{id}/", |ctx| async move {
         let mut cmd = ctx.command().await?;
         let id = ctx.path_key::<Card>("id")?;
-        let card = cmd.get(&Query::<Card>::new(Filter::all()), id).await?;
+        let card = cmd.get(&QuerySet::<Card>::new(Filter::all()), id).await?;
         if !cmd.actor().can("gallery.read")
             || cmd.actor().key_for::<User>() != Some(card.owner.id())
         {
@@ -462,7 +462,7 @@ async fn seed(url: &str, password: &str) -> Result<()> {
     let card = cmd.insert(card_values()).await?.id;
     let retired = cmd.insert(card_values()).await?.id;
     assert!(retired > card);
-    cmd.delete(&Query::<Card>::new(Filter::all()), retired, None)
+    cmd.delete(&QuerySet::<Card>::new(Filter::all()), retired, None)
         .await?;
     cmd.attach(photo, image).await?;
     let request = cmd.request_id().to_owned();
@@ -526,7 +526,7 @@ async fn advanced(url: &str, before: &Before, password: &str, upgrade: bool) -> 
     assert!(after.starts_with(&before.status) && after != before.status);
     let app = project.start().await?;
     let mut tx = app.transaction().await?;
-    let card = tx.one(&Query::<NewCard>::new(Filter::all())).await?;
+    let card = tx.one(&QuerySet::<NewCard>::new(Filter::all())).await?;
     assert_eq!(card.id.get(), before.card.get());
     assert_eq!(card.owner.id(), before.owner);
     assert_eq!(card.photo.id(), before.photo);
@@ -669,8 +669,8 @@ async fn restored(url: &str, before: &Before, password: &str) -> Result<()> {
     fs::rename(".local/recovered", ".local/files")?;
     let app = project.start().await?;
     let mut tx = app.transaction().await?;
-    let card = tx.one(&Query::<Card>::new(Filter::all())).await?;
-    let photos = Query::<Photo>::new(Filter::all());
+    let card = tx.one(&QuerySet::<Card>::new(Filter::all())).await?;
+    let photos = QuerySet::<Photo>::new(Filter::all());
     let photo = tx.one(&photos).await?;
     assert_eq!(card.id, before.card);
     assert_eq!(card.owner.id(), before.owner);

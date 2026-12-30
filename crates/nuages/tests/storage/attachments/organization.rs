@@ -189,7 +189,7 @@ pub(super) async fn exercise(app: &Application, owner: &Actor, user: &mut Client
         let mut tx = app.transaction().await?;
         tx.scope(office)?;
         tx.update(
-            &Query::new(Member::USER.belongs_to(who)),
+            &QuerySet::new(Member::USER.belongs_to(who)),
             membership.id,
             None,
             vec![Member::ACTIVE.set(active)],

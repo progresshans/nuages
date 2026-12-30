@@ -13,19 +13,19 @@ projection! {
     Seat for Ticket { #[from_query(display)] seat as number }
 }
 
-fn listed() -> Query<Speaker> {
+fn listed() -> QuerySet<Speaker> {
     Speaker::filter(|s| s.listed)
 }
 
-fn guests() -> Query<Speaker> {
+fn guests() -> QuerySet<Speaker> {
     listed().order_by(|s| s.name.asc())
 }
 
-fn lineup() -> Query<Appearance> {
+fn lineup() -> QuerySet<Appearance> {
     Appearance::filter(|a| a.active).order_by(|a| a.slot.asc())
 }
 
-fn valid() -> Query<Ticket> {
+fn valid() -> QuerySet<Ticket> {
     Ticket::filter(|t| t.valid).order_by(|t| t.seat)
 }
 
@@ -160,7 +160,7 @@ pub(super) async fn selected(
     Ok(())
 }
 
-pub(super) async fn without_scope(tx: &mut Transaction, shows: &Query<Show>) -> Result<()> {
+pub(super) async fn without_scope(tx: &mut Transaction, shows: &QuerySet<Show>) -> Result<()> {
     assert!(matches!(
         assert_queries(0, shows.page_as::<Program>(tx, 1, 3)).await,
         Err(Error::Forbidden)
@@ -170,7 +170,7 @@ pub(super) async fn without_scope(tx: &mut Transaction, shows: &Query<Show>) -> 
 
 pub(super) async fn program(
     tx: &mut Transaction,
-    shows: &Query<Show>,
+    shows: &QuerySet<Show>,
     ids: [Key<Show>; 4],
 ) -> Result<()> {
     nested(tx, ids).await?;

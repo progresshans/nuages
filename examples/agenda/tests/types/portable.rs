@@ -53,11 +53,11 @@ async fn calendar(app: &Application, client: &mut Client, event: &str) -> Result
         ])
         .await?;
     let same: UtcDateTime = "1969-12-31T14:59:59.999999Z".parse()?;
-    let at = Query::new(Slot::DAY.eq(day).and(Slot::OPENING.eq(Some(same))));
+    let at = QuerySet::new(Slot::DAY.eq(day).and(Slot::OPENING.eq(Some(same))));
     assert_eq!(tx.one(&at).await?.id, slot.id);
     tx.update(&at, slot.id, None, vec![Slot::OPENING.set(None)])
         .await?;
-    let cleared = tx.one(&Query::new(Slot::OPENING.is_null())).await?;
+    let cleared = tx.one(&QuerySet::new(Slot::OPENING.is_null())).await?;
     assert_eq!(cleared.local_time, time);
     tx.commit().await?;
 
@@ -195,7 +195,7 @@ async fn fees(app: &Application, client: &mut Client, event: &str) -> Result<()>
         "0.90"
     );
     let old = tx
-        .one(&Query::new(Charge::AMOUNT.eq("0.10".parse::<Usd>()?)))
+        .one(&QuerySet::new(Charge::AMOUNT.eq("0.10".parse::<Usd>()?)))
         .await?;
     assert_eq!(old.amount.scaled(), 10);
     tx.rollback().await?;
@@ -228,16 +228,16 @@ async fn documents(app: &Application, c: &mut Client, detail: &str) -> Result<()
         ])
         .await?;
     assert_eq!(saved.note.as_ref(), Some(&doc));
-    let by_id = Query::new(Packet::ID.eq(saved.id));
+    let by_id = QuerySet::new(Packet::ID.eq(saved.id));
     assert_eq!(tx.one(&by_id).await?.payload, nil);
     assert!(
-        tx.all(&Query::new(Packet::PAYLOAD.eq(doc.clone())))
+        tx.all(&QuerySet::new(Packet::PAYLOAD.eq(doc.clone())))
             .await
             .is_err()
     );
     assert!(tx.all(&by_id.order_by(|row| row.note.asc())).await.is_err());
     tx.update(
-        &Query::new(Filter::all()),
+        &QuerySet::new(Filter::all()),
         saved.id,
         None,
         vec![Packet::NOTE.set(None)],
@@ -481,13 +481,16 @@ async fn exercise(url: Option<String>) -> Result<()> {
     profile_signup::exercise(&reopened, password, existing).await?;
     let mut tx = reopened.transaction().await?;
     assert_eq!(
-        tx.one(&Query::new(Slot::OPENING.is_null()))
+        tx.one(&QuerySet::new(Slot::OPENING.is_null()))
             .await?
             .day
             .to_string(),
         "1969-12-31"
     );
-    let payload = tx.one(&Query::new(Packet::NOTE.is_null())).await?.payload;
+    let payload = tx
+        .one(&QuerySet::new(Packet::NOTE.is_null()))
+        .await?
+        .payload;
     assert_eq!(payload.to_string(), "null");
     tx.rollback().await?;
     reservations::reopen(&reopened, booking, user.id, password).await?;

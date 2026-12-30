@@ -3,7 +3,7 @@
 use super::{Existing, ExistingComparison};
 use crate::{
     Error, Result,
-    data::{Column, Field, Kind, Model, Page, Query, QueryPlan, Row, catalog, decimal, query},
+    data::{Column, Field, Kind, Model, Page, QueryPlan, QuerySet, Row, catalog, decimal, query},
     db::{Conn, Dialect, Statement},
 };
 use std::{collections::BTreeMap, marker::PhantomData};
@@ -87,7 +87,7 @@ impl<'a, M: Model> NativeRead<'a, M> {
 
     async fn execute<T>(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         page: Option<(u32, u32)>,
         run: impl AsyncFnOnce(&mut Conn, Statement) -> Result<T>,
     ) -> Result<T> {
@@ -109,7 +109,7 @@ impl<'a, M: Model> NativeRead<'a, M> {
 
     /// Read all matching rows in query order. Prefer [Self::page] or
     /// [Self::stream] for a large input.
-    pub async fn all(&self, query: &Query<M>) -> Result<Vec<M>> {
+    pub async fn all(&self, query: &QuerySet<M>) -> Result<Vec<M>> {
         self.execute(query, None, async |conn, sql| {
             sql.collect_rows(conn, |row| self.decode(&Row(row))).await
         })
@@ -117,7 +117,7 @@ impl<'a, M: Model> NativeRead<'a, M> {
     }
 
     /// Load a numbered page and one lookahead row on the same snapshot.
-    pub async fn page(&self, query: &Query<M>, number: u32, size: u32) -> Result<Page<M>> {
+    pub async fn page(&self, query: &QuerySet<M>, number: u32, size: u32) -> Result<Page<M>> {
         self.execute(query, Some((number, size)), async |conn, sql| {
             query::decode_page(sql.fetch_all(conn).await?, number, size, |row| {
                 self.decode(row)
@@ -129,7 +129,7 @@ impl<'a, M: Model> NativeRead<'a, M> {
     /// Visit rows sequentially while the read snapshot remains open.
     pub async fn stream<F: Future<Output = Result<()>>>(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         visit: impl FnMut(M) -> F,
     ) -> Result<u64> {
         self.execute(query, None, async |conn, sql| {
@@ -142,7 +142,7 @@ impl<'a, M: Model> NativeRead<'a, M> {
     /// prevent the optimizer from using a plain index on the source column.
     pub async fn explain_page(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         number: u32,
         size: u32,
     ) -> Result<QueryPlan> {

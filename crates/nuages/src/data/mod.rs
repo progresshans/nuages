@@ -77,7 +77,7 @@ pub use query::{Annotated, BatchProjection, JsonLookup, PathMeasure};
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, ComputedMeasure, Correlated, CursorKey,
     CursorPage, Filter, Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure,
-    MeasureOrder, Measures, Order, Ordered, Page, Projection, Query, QueryLiteral, Ranked, Ranking,
+    MeasureOrder, Measures, Order, Ordered, Page, Projection, QueryLiteral, Ranked, Ranking,
     RelatedPage, Rows, Selection, Summable, ValueExpr, Window, WindowExpr, WindowFunctions,
     WindowRow, WindowRows,
 };
@@ -540,8 +540,8 @@ pub trait Model: Entity + Sized {
 
     /// Start a reusable query over this model. The transaction still checks
     /// registration and applies the current organization at execution.
-    fn query() -> Query<Self> {
-        Query::new(Filter::all())
+    fn query() -> QuerySet<Self> {
+        QuerySet::new(Filter::all())
     }
 
     /// Join to-one references and batch collections on the parent result.
@@ -567,7 +567,7 @@ pub trait Model: Entity + Sized {
     }
 
     /// Start a model query with typed column names. The closure runs once,
-    /// while building the query. Use [Query::filter] on an existing scope.
+    /// while building the query. Use [QuerySet::filter] on an existing scope.
     ///
     /// ```
     /// use nuages::prelude::*;
@@ -590,7 +590,7 @@ pub trait Model: Entity + Sized {
     /// struct OrderLine { id: Key<Self>, stock: i64 }
     /// let _ = Product::filter(|_| OrderLine::STOCK.gt(0));
     /// ```
-    fn filter<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
+    fn filter<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> QuerySet<Self>
     where
         Self: HasColumns,
         P: Into<Filter<Self>>,
@@ -599,13 +599,13 @@ pub trait Model: Entity + Sized {
     }
 
     /// Start with an already composed filter predicate.
-    fn filter_expr(condition: impl Into<Filter<Self>>) -> Query<Self> {
+    fn filter_expr(condition: impl Into<Filter<Self>>) -> QuerySet<Self> {
         Self::query().filter_expr(condition)
     }
 
     /// Start with rows for which the supplied condition is false or unknown.
     /// `!predicate` still follows SQL NOT and leaves an unknown value unknown.
-    fn exclude<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
+    fn exclude<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> QuerySet<Self>
     where
         Self: HasColumns,
         P: Into<Filter<Self>>,
@@ -614,13 +614,13 @@ pub trait Model: Entity + Sized {
     }
 
     /// Start with an already composed exclude predicate.
-    fn exclude_expr(condition: impl Into<Filter<Self>>) -> Query<Self> {
+    fn exclude_expr(condition: impl Into<Filter<Self>>) -> QuerySet<Self> {
         Self::query().exclude_expr(condition)
     }
 
     /// Start with an explicit ordering, replacing any previous ordering
     /// when the same method is called again on the query.
-    fn order_by<K>(keys: impl FnOnce(&<Self as HasColumns>::Filters) -> K) -> Query<Self>
+    fn order_by<K>(keys: impl FnOnce(&<Self as HasColumns>::Filters) -> K) -> QuerySet<Self>
     where
         Self: HasColumns,
         K: OrderTerms<Order<Self>>,
@@ -628,7 +628,7 @@ pub trait Model: Entity + Sized {
         Self::query().order_by(keys)
     }
     /// Start with a prepared key or tuple of keys.
-    fn order_by_expr(order: impl OrderTerms<Order<Self>>) -> Query<Self> {
+    fn order_by_expr(order: impl OrderTerms<Order<Self>>) -> QuerySet<Self> {
         Self::query().order_by_expr(order)
     }
 
@@ -653,7 +653,7 @@ pub trait Model: Entity + Sized {
     }
 
     /// Look up a batch of keys in input order. Repeats keep their positions
-    /// and missing keys yield `None`. See [Query::get_many] for filtered reads.
+    /// and missing keys yield `None`. See [QuerySet::get_many] for filtered reads.
     fn get_many(ids: &[Self::Id]) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send {
         async move { Self::query().get_many(ids).await }
     }

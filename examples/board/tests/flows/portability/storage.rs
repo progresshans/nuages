@@ -62,7 +62,7 @@ pub(super) async fn seed(app: &Application) -> Result<Keys> {
     let removed = tx
         .insert::<Tag>(vec![Tag::NAME.set("한🌿".repeat(30))])
         .await?;
-    let all = Query::<Tag>::new(Filter::all());
+    let all = QuerySet::<Tag>::new(Filter::all());
     tx.delete(&all, removed.id, None).await?;
     tx.commit().await?;
 
@@ -84,7 +84,7 @@ pub(super) async fn seed(app: &Application) -> Result<Keys> {
 }
 
 pub(super) async fn upgrade(app: &Application, keys: Keys) -> Result<Key<Tag>> {
-    let all = Query::<Tag>::new(Filter::all());
+    let all = QuerySet::<Tag>::new(Filter::all());
     let mut tx = app.transaction().await?;
     let kept = tx.one(&all).await?;
     assert_eq!(kept.id.get(), keys.kept);
@@ -131,7 +131,7 @@ pub(super) async fn upgrade(app: &Application, keys: Keys) -> Result<Key<Tag>> {
 
     // An empty INSERT must return server defaults. Then test NULL bindings
     // on both an integer foreign key and a boolean column.
-    let pins = Query::<Pin>::new(Filter::all());
+    let pins = QuerySet::<Pin>::new(Filter::all());
     let pin = tx.insert::<Pin>(vec![]).await?;
     assert!(pin.enabled && pin.tag.is_none() && pin.visible.is_none());
     let linked = tx
@@ -178,7 +178,7 @@ pub(super) async fn upgrade(app: &Application, keys: Keys) -> Result<Key<Tag>> {
 
 pub(super) async fn reopen(app: &Application, id: Key<Tag>) -> Result<()> {
     let mut tx = app.transaction().await?;
-    let tags = Query::<Tag>::new(Filter::all());
+    let tags = QuerySet::<Tag>::new(Filter::all());
     assert_eq!(tx.count(&tags).await?, 4);
     assert_eq!(tx.get(&tags, id).await?.slug.as_deref(), Some("b"));
     tx.commit().await

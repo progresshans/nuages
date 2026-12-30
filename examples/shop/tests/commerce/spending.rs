@@ -139,7 +139,7 @@ pub(super) async fn check(
     let order = id.as_str().unwrap().parse::<Key<Purchase>>()?;
     let mut tx = f.tx(app).await?;
     tx.update(
-        &Query::new(Filter::all()),
+        &QuerySet::new(Filter::all()),
         order,
         None,
         vec![Purchase::BUYER_ACKNOWLEDGED.set(Some(false))],

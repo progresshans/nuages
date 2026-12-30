@@ -262,7 +262,7 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     /// }
     /// ```
     fn select<V: FromQuery<M> + FlatProjection<M>>(self) -> Selected<M, V, Self> {
-        Selected::new(self)
+        Selected::from_source(self)
     }
 
     #[doc(hidden)]
@@ -495,7 +495,7 @@ macro_rules! source {
                 offset: Option<u32>,
             ) -> Self::RangeFuture<V> {
                 Box::pin(async move {
-                    let mut rows = Selected::<M, V, _>::new(self);
+                    let mut rows = Selected::<M, V, _>::from_source(self);
                     Ok(rows
                         .window(ProjectionWindow::rows(Bounds { limit, offset }))
                         .await?

@@ -153,10 +153,10 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
 
 pub(super) async fn program(
     tx: &mut Transaction,
-    shows: &Query<Show>,
-    speakers: &Query<Speaker>,
-    lineup: &Query<Appearance>,
-    tickets: &Query<Ticket>,
+    shows: &QuerySet<Show>,
+    speakers: &QuerySet<Speaker>,
+    lineup: &QuerySet<Appearance>,
+    tickets: &QuerySet<Ticket>,
     ids: [Key<Show>; 4],
 ) -> Result<()> {
     let [first, second, third, last] = ids;

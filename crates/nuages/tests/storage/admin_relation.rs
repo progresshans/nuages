@@ -483,7 +483,7 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
     let mut tx = site.transaction().await?;
     tx.scope(a)?;
     tx.update(
-        &Query::new(Filter::all()),
+        &QuerySet::new(Filter::all()),
         member,
         None,
         vec![Member::MANAGER.set(false)],

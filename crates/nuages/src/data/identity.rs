@@ -397,7 +397,7 @@ pub(super) mod tests {
         Ok(())
     }
 
-    use crate::data::{Query, Revision};
+    use crate::data::{QuerySet, Revision};
     #[derive(Model)]
     #[model(name="venue.Pass",table="venue_pass",scope=room)]
     struct Pass {
@@ -440,7 +440,7 @@ pub(super) mod tests {
                 .await,
             Err(Error::Invalid(_))
         ));
-        let seats = Query::<Seat>::new(Filter::all());
+        let seats = QuerySet::<Seat>::new(Filter::all());
         assert!(matches!(tx.count(&seats).await, Err(Error::Forbidden)));
         tx.scope(a)?;
         assert!(matches!(tx.scope(b), Err(Error::Forbidden)));
@@ -462,7 +462,7 @@ pub(super) mod tests {
         assert!(locked.iter().all(|s| s.price == 99 && s.room.id() == a));
         let seat = keys[0];
         let booking = tx.insert(vec![Booking::SEAT.set(None)]).await?;
-        let bookings = Query::<Booking>::new(Filter::all());
+        let bookings = QuerySet::<Booking>::new(Filter::all());
         assert_eq!(tx.one(&bookings).await?.seat, None);
         let update = Booking::assignment(Booking::SEAT.field(), json!(seat))?;
         tx.update(&bookings, booking.id, None, vec![update]).await?;
@@ -472,7 +472,7 @@ pub(super) mod tests {
                 Pass::LABEL.set("entry".into()),
             ])
             .await?;
-        let passes = Query::new(Pass::BOOKING.belongs_to(booking.id));
+        let passes = QuerySet::new(Pass::BOOKING.belongs_to(booking.id));
         let updated = tx
             .update(
                 &passes,
@@ -486,7 +486,7 @@ pub(super) mod tests {
             Err(Error::StaleVersion)
         ));
         tx.delete(&passes, pass.id, Some(updated.version)).await?;
-        let selected = Query::new(Filter::related(
+        let selected = QuerySet::new(Filter::related(
             Seat::ROOM,
             Filter::related(Booking::SEAT, Filter::all()),
         ));
@@ -512,8 +512,10 @@ pub(super) mod tests {
             seat
         );
         assert_eq!(
-            tx.keys(&Query::new(Seat::ROOM.belongs_to(a).and(Seat::ID.eq(seat))))
-                .await?,
+            tx.keys(&QuerySet::new(
+                Seat::ROOM.belongs_to(a).and(Seat::ID.eq(seat))
+            ))
+            .await?,
             [seat]
         );
         tx.delete(&bookings, booking.id, None).await?;

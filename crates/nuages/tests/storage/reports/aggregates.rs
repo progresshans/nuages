@@ -146,8 +146,8 @@ async fn independent_metrics() -> Result<()> {
 
 pub(super) async fn exercise(
     tx: &mut Transaction,
-    visible: &Query<Talk>,
-    events: &Query<Event>,
+    visible: &QuerySet<Talk>,
+    events: &QuerySet<Event>,
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {
@@ -347,8 +347,8 @@ pub(super) async fn exercise(
 
 async fn computed(
     tx: &mut Transaction,
-    visible: &Query<Talk>,
-    events: &Query<Event>,
+    visible: &QuerySet<Talk>,
+    events: &QuerySet<Event>,
     jazz: UuidKey<Event>,
 ) -> Result<()> {
     let score = Talk::RATING.expr().coalesce(0) + 1;
@@ -408,7 +408,7 @@ async fn computed(
 
 async fn computed_keys(
     tx: &mut Transaction,
-    visible: &Query<Talk>,
+    visible: &QuerySet<Talk>,
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {

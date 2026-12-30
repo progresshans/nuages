@@ -2,8 +2,9 @@
 //! Keep the typed key for grouping embedded rows, independently of whether
 //! the response exposes it. Never construct a model with missing fields.
 use super::{
-    BTreeMap, Column, Conn, Dialect, Field, Joined, Json, ListWindow, Model, Page, Query, Result,
-    Row, Sql, Store, decode_join, decode_page, decode_relations, ident, relations::bind_limit,
+    BTreeMap, Column, Conn, Dialect, Field, Joined, Json, ListWindow, Model, Page,
+    QuerySet as Query, Result, Row, Sql, Store, decode_join, decode_page, decode_relations, ident,
+    relations::bind_limit,
 };
 use crate::data::ColumnReader;
 

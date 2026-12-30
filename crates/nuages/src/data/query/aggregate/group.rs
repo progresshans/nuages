@@ -1,8 +1,8 @@
 //! Keep group selection and ranking in SQL. Ranking is computed after
 //! HAVING; neither an input order nor a client-side sort can truncate a group.
 use super::super::{
-    Column, Compare, Dialect, Model, Order, Ordered, Page, Projected, ProjectionOrder, Query, Row,
-    Scalar, SortDirection, Sql, Store, bind_value, db, decode_page, ident, paging, relations,
+    Column, Compare, Dialect, Model, Order, Ordered, Page, Projected, ProjectionOrder, QuerySet,
+    Row, Scalar, SortDirection, Sql, Store, bind_value, db, decode_page, ident, paging, relations,
     relations::GroupKey,
 };
 use super::{
@@ -162,7 +162,7 @@ impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, Option<T>, I>
 
 /// A grouped storage query with the measures still to be chosen.
 /// Existing explicit transactions can pass it to [Transaction::grouped].
-pub type Grouped<'a, M, K> = Groups<M, K, &'a Query<M>>;
+pub type Grouped<'a, M, K> = Groups<M, K, &'a QuerySet<M>>;
 
 /// Grouping over a query or a mounted resource. Choose the output measures
 /// with [Self::annotate] and then read all groups or one page. Remaining
@@ -178,7 +178,7 @@ pub struct Groups<M, K, Q, A = ()> {
     partition: Option<(AggregateColumn, u32)>,
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// A column, model-local expression or tuple at the desired result grain.
     pub fn group_by<K: Projected<M>>(&self, keys: K) -> Grouped<'_, M, K> {
         Groups::new(self, keys)
@@ -329,7 +329,7 @@ impl<M: Model, K: Projected<M>, Q, A> Groups<M, K, Q, A> {
 
     fn compile<B: Measures<M>>(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         dialect: Dialect,
         bound: &BoundMeasures<'_, M, B>,
         window: Option<(i64, i64)>,
@@ -530,7 +530,7 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
 impl<M: Model, K: Projected<M>, Q, Output> Groups<M, K, Q, Output> {
     pub(crate) async fn read_on<A: Measures<M>>(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         conn: &mut db::Conn,
         bound: &BoundMeasures<'_, M, A>,
     ) -> Result<Vec<(K::Output, A::Output)>> {
@@ -551,7 +551,7 @@ impl<M: Model, K: Projected<M>, Q, Output> Groups<M, K, Q, Output> {
 
     pub(crate) async fn page_on<A: Measures<M>>(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         conn: &mut db::Conn,
         bound: BoundMeasures<'_, M, A>,
         number: u32,
@@ -572,7 +572,7 @@ impl<M: Model, K: Projected<M>, Q, Output> Groups<M, K, Q, Output> {
     }
 }
 
-impl<M: Model, K: Projected<M>, A: Measures<M>> Groups<M, K, &Query<M>, A> {
+impl<M: Model, K: Projected<M>, A: Measures<M>> Groups<M, K, &QuerySet<M>, A> {
     /// Reduce the complete selection on the active app or transaction.
     pub async fn all(&self) -> Result<Vec<(K::Output, A::Output)>> {
         crate::data::current::access(crate::db::TxMode::Snapshot, async |tx| {

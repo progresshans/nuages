@@ -65,13 +65,13 @@ async fn setup() -> Result<(TempDir, Application, Key<Organization>, Key<Organiz
 #[tokio::test]
 async fn scope_is_mandatory_for_reads_writes_and_nested_exists() -> Result<()> {
     let (_root, app, a, b) = setup().await?;
-    let all = Query::<Item>::new(Filter::all());
+    let all = QuerySet::<Item>::new(Filter::all());
     let child = Filter::related(Item::OWNER, Filter::related(Movement::ITEM, Filter::all()));
-    let owners = Query::new(child.clone());
+    let owners = QuerySet::new(child.clone());
     let mut tx = app.transaction().await?;
     assert!(matches!(tx.count(&all).await, Err(Error::Forbidden)));
     assert!(matches!(
-        tx.exists(&Query::new(Filter::all().or(!child))).await,
+        tx.exists(&QuerySet::new(Filter::all().or(!child))).await,
         Err(Error::Forbidden)
     ));
     let mut supplied = values("same", 5);
@@ -103,7 +103,7 @@ async fn scope_is_mandatory_for_reads_writes_and_nested_exists() -> Result<()> {
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
     assert!(!tx.exists(&owners).await?);
-    let disjunction = Query::new(Item::OWNER.belongs_to(b).or(!Item::SKU.eq("missing")));
+    let disjunction = QuerySet::new(Item::OWNER.belongs_to(b).or(!Item::SKU.eq("missing")));
     assert_eq!(tx.count(&disjunction).await?, 2);
     let exclude_other = Item::exclude(|c| c.owner.belongs_to(b));
     assert_eq!(tx.keys(&exclude_other).await?, [local.id, second.id]);
@@ -159,7 +159,7 @@ async fn integer_assignments_preserve_precision_and_reject_invalid_values_before
     let (_root, app, a, _) = setup().await?;
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
-    let all = Query::<Item>::new(Filter::all());
+    let all = QuerySet::<Item>::new(Filter::all());
     for invalid in [
         json!(1),
         json!(true),
@@ -219,7 +219,7 @@ async fn integer_assignments_preserve_precision_and_reject_invalid_values_before
 #[tokio::test]
 async fn batch_changes_keep_scope_and_roll_back_earlier_chunks() -> Result<()> {
     let (_root, app, a, b) = setup().await?;
-    let all = Query::<Item>::new(Filter::all());
+    let all = QuerySet::<Item>::new(Filter::all());
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
     let mut rows = Vec::new();

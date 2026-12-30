@@ -73,7 +73,7 @@ struct Pending {
 
 async fn previews(
     tx: &mut Transaction,
-    events: &Query<Event>,
+    events: &QuerySet<Event>,
     engine: &str,
     jazz: UuidKey<Event>,
 ) -> Result<()> {
@@ -130,7 +130,7 @@ async fn previews(
 
 async fn row_bounds(
     tx: &mut Transaction,
-    events: &Query<Event>,
+    events: &QuerySet<Event>,
     jazz: UuidKey<Event>,
 ) -> Result<nuages::data::BoundedRows<Event>> {
     // Title order is Blues, Festival, Later. A limit must not request
@@ -173,7 +173,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let mut tx = app.transaction().await?;
     let team = tx.insert(vec![Team::CODE.set("A".into())]).await?.id;
     let other = tx.insert(vec![Team::CODE.set("B".into())]).await?.id;
-    let visible = Query::new(Talk::VISIBLE.eq(true));
+    let visible = QuerySet::new(Talk::VISIBLE.eq(true));
     let any_talk = Team::query().filter_expr(visible.subquery::<Team>().exists());
     assert!(matches!(tx.preview_all(&any_talk), Err(Error::Forbidden)));
     assert!(matches!(tx.preview_all(&visible), Err(Error::Forbidden)));
@@ -238,7 +238,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     explain::exercise(&mut tx, &events, engine).await?;
     projections::exercise(&mut tx, &visible).await?;
     let second_event = row_bounds(&mut tx, &events, jazz).await?;
-    let checked = Query::new(Attendance::CHECKED_IN.eq(true));
+    let checked = QuerySet::new(Attendance::CHECKED_IN.eq(true));
     let expensive = visible.clone().order_by_expr(Talk::PRICE.desc());
     subqueries::reads(&mut tx, &events, &expensive, &checked, jazz, blues).await?;
     windows::exercise(&mut tx, &expensive, jazz, blues).await?;

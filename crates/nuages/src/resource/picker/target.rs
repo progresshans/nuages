@@ -2,7 +2,7 @@
 use super::{
     Actor, Column, Conn, Error, Field, ObjectId, Policy, RecordKey, Registry, Resource, Result,
 };
-use crate::data::{Filter, Kind, Order, Page, Query};
+use crate::data::{Filter, Kind, Order, Page, QuerySet as Query};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},

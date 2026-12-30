@@ -50,7 +50,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     ])
     .await?;
     let feed = |k| {
-        Query::new(Entry::GROUP.eq(k)).order_by_expr((Entry::WEIGHT.desc(), Entry::LABEL.asc()))
+        QuerySet::new(Entry::GROUP.eq(k)).order_by_expr((Entry::WEIGHT.desc(), Entry::LABEL.asc()))
     };
     let query = feed(1);
     let expected = tx.keys(&query).await?;

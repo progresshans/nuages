@@ -281,7 +281,7 @@ async fn verify_relaxed(relaxed: &Project, first: i64) -> Result<()> {
     let mut tx = app.transaction().await?;
     let previous = tx
         .get(
-            &Query::<Price>::new(Filter::all()),
+            &QuerySet::<Price>::new(Filter::all()),
             Key::<Price>::new(first)?,
         )
         .await?;
@@ -314,13 +314,13 @@ async fn verify_required(pool: &Pool, project: &Project, retired: i64, seat: &st
     }
     let app = project.start().await?;
     let mut tx = app.transaction().await?;
-    let prices = tx.all(&Query::<FinalPrice>::new(Filter::all())).await?;
+    let prices = tx.all(&QuerySet::<FinalPrice>::new(Filter::all())).await?;
     assert_eq!(prices.len(), 4);
     for row in prices {
         assert_eq!(row.decimal_text, row.amount.to_string());
         assert_eq!(row.version, Revision::INITIAL);
     }
-    let seats = tx.all(&Query::<FinalSeat>::new(Filter::all())).await?;
+    let seats = tx.all(&QuerySet::<FinalSeat>::new(Filter::all())).await?;
     assert_eq!(seats.len(), 2);
     assert_eq!(seats[0].id.to_string(), seat);
     assert!(seats[0].approved && !seats[1].approved);

@@ -163,7 +163,7 @@ mod tests {
         .await?;
         let mut cmd = app.command(user).await?;
         cmd.scope(team)?;
-        let all = Query::<Request>::new(Filter::all());
+        let all = QuerySet::<Request>::new(Filter::all());
         let updated = cmd
             .update(
                 &all,

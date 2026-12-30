@@ -11,7 +11,7 @@ fn version<M: Model>() -> Option<&'static Field> {
     M::FIELDS.iter().find(|field| field.kind == Kind::Revision)
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     // Keys arrive in stable lock order. Check every version while holding the
     // write locks. A row outside the filter must never reveal its revision.
     // A self-referential predicate can change as earlier chunks are written.
@@ -65,7 +65,7 @@ impl<M: Model> Query<M> {
         }
         if freeze {
             Ok(Cow::Owned(
-                Query::new(Filter::all()).in_scope(self.source.organization)?,
+                QuerySet::new(Filter::all()).in_scope(self.source.organization)?,
             ))
         } else {
             Ok(Cow::Borrowed(self))

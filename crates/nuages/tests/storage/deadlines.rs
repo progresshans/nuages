@@ -27,8 +27,8 @@ struct Item {
     number: i64,
 }
 
-fn items() -> Query<Item> {
-    Query::new(Filter::all()).order_by_expr(Item::NUMBER.desc())
+fn items() -> QuerySet<Item> {
+    QuerySet::new(Filter::all()).order_by_expr(Item::NUMBER.desc())
 }
 
 pub(super) fn register(app: App) -> App {
@@ -47,7 +47,7 @@ pub(super) fn register(app: App) -> App {
             assert!(command.is_read_only());
             let team = ctx.path_key::<Team>("team")?;
             let group = command
-                .get(&Query::<Team>::new(Filter::all()), team)
+                .get(&QuerySet::<Team>::new(Filter::all()), team)
                 .await?;
             if command.actor().key_for::<User>() != Some(group.owner.id()) {
                 return Err(Error::Forbidden);
@@ -187,7 +187,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 }
 
 async fn refuses_local_work(tx: &mut Transaction, team: Key<Team>) {
-    let parents = Query::<Team>::new(Filter::all());
+    let parents = QuerySet::<Team>::new(Filter::all());
     let rows = items();
     assert!(matches!(tx.scope(team), Err(Error::Cancelled)));
     assert!(matches!(tx.after_commit(|| {}), Err(Error::Cancelled)));

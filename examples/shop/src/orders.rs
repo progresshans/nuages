@@ -187,7 +187,7 @@ pub(crate) async fn reserve(
 
     // Normalization deduplicates and sorts the keys before taking any
     // product locks. Validate every locked snapshot before the stock write.
-    let products = Query::<Product>::new(Filter::all());
+    let products = QuerySet::<Product>::new(Filter::all());
     let keys = intent
         .quantities
         .keys()
@@ -320,7 +320,7 @@ fn receipt(purchase: Purchase, mut lines: Vec<Line>) -> Result<Receipt> {
 }
 
 async fn read_receipt(cmd: &mut Command, order: Purchase) -> Result<Receipt> {
-    let query = Query::new(Line::PURCHASE.belongs_to(order.id));
+    let query = QuerySet::new(Line::PURCHASE.belongs_to(order.id));
     receipt(order, cmd.all(&query).await?)
 }
 
@@ -339,7 +339,7 @@ pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result
     let mut grouped = HashMap::<Key<Purchase>, Vec<Line>>::new();
     if !purchases.items.is_empty() {
         let ids = purchases.items.iter().map(|row| Ref::new(row.id));
-        let query = Query::new(Line::PURCHASE.is_in(ids));
+        let query = QuerySet::new(Line::PURCHASE.is_in(ids));
         for line in cmd.all(&query).await? {
             grouped.entry(line.purchase.id()).or_default().push(line);
         }

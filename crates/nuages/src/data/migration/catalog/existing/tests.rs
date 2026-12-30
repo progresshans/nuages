@@ -1,6 +1,6 @@
 use crate::{
     App, Error, Project, Result,
-    data::{Filter, Key, Model, Query, Ref},
+    data::{Filter, Key, Model, QuerySet, Ref},
     db::{self, Pool},
 };
 use std::path::Path;
@@ -139,7 +139,7 @@ pub(in crate::data::migration::catalog) async fn exercise(
             // grant access, even as a correlated child of a permitted parent.
             forbidden(tx.count(&Alias::query()).await);
             forbidden(
-                tx.count(&Query::new(Filter::related(
+                tx.count(&QuerySet::new(Filter::related(
                     Alias::PUBLISHER,
                     Filter::all(),
                 )))

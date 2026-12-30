@@ -2,7 +2,7 @@
 //! authorization and connection. A result shape never grants write access.
 use super::{
     BoundedRows, Bounds, CursorKey, CursorPage, Filter, HasColumns, Model, Order, OrderTerms, Page,
-    Projected, ProjectionWindow, Query, QueryScope, QuerySet, QuerySource, Result, current::access,
+    Projected, ProjectionWindow, QueryScope, QuerySet, QuerySource, Result, current::access,
 };
 use crate::db::TxMode::Snapshot;
 use std::{future::IntoFuture, pin::Pin};
@@ -66,7 +66,7 @@ use std::{future::IntoFuture, pin::Pin};
 /// }
 /// let _ = Category::values(|c| c.items.price);
 /// ```
-pub type ValueRows<M, S, Q = Query<M>> = QuerySet<M, ValueSource<Q, S>, ValueOutput>;
+pub type ValueRows<M, S, Q = QuerySet<M>> = QuerySet<M, ValueSource<Q, S>, ValueOutput>;
 
 #[doc(hidden)]
 pub struct ValueOutput;
@@ -85,7 +85,7 @@ impl<M, S: Clone, Q: Clone> Clone for ValueRows<M, S, Q> {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// Select a column, a typed expression or a tuple on this query.
     /// The selector runs once at construction, without performing I/O.
     pub fn values<S: Projected<M>>(self, select: impl FnOnce(&M::Filters) -> S) -> ValueRows<M, S>

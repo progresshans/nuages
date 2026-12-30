@@ -106,7 +106,7 @@ impl Samples {
 async fn catalog(
     app: &Application,
     f: &Fixture,
-    products: &Query<Product>,
+    products: &QuerySet<Product>,
 ) -> Result<Vec<Product>> {
     let mut tx = f.tx(app).await?;
     for id in [f.notebook, f.pen] {

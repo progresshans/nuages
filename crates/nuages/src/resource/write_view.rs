@@ -2,11 +2,11 @@
 //! receipt back. The application does not receive a commit handle.
 use std::{pin::Pin, sync::Arc};
 
-use super::{Assignment, Model, Policy, Query, Resource};
+use super::{Assignment, Model, Policy, Resource};
 use crate::{
     Error, Result, Values,
     auth::Actor,
-    data::{ObjectId, RecordKey, Revision, Transaction},
+    data::{ObjectId, QuerySet, RecordKey, Revision, Transaction},
 };
 
 type Handler<M> = Box<
@@ -42,7 +42,7 @@ pub struct WriteView<M> {
     input: Values,
     previous: Values,
     changes: Vec<Assignment<M>>,
-    update: Option<(Query<M>, ObjectId, Option<Revision>)>,
+    update: Option<(QuerySet<M>, ObjectId, Option<Revision>)>,
     request: Arc<()>,
 }
 
@@ -99,15 +99,15 @@ impl<M: Model> WriteView<M> {
     ) -> Result<(T, bool)> {
         self.tx.get_or_create(key, defaults).await
     }
-    pub async fn one<T: Model>(&mut self, query: &Query<T>) -> Result<T> {
+    pub async fn one<T: Model>(&mut self, query: &QuerySet<T>) -> Result<T> {
         self.tx.one(query).await
     }
-    pub async fn lock_one<T: Model>(&mut self, query: &Query<T>) -> Result<T> {
+    pub async fn lock_one<T: Model>(&mut self, query: &QuerySet<T>) -> Result<T> {
         self.tx.lock_one(query).await
     }
     pub async fn update_where<T: Model>(
         &mut self,
-        query: &Query<T>,
+        query: &QuerySet<T>,
         changes: Vec<Assignment<T>>,
     ) -> Result<u64> {
         self.tx.update_where(query, changes).await
@@ -137,7 +137,7 @@ impl<M: Model> WriteView<M> {
 async fn apply<M: Model>(
     tx: &mut Transaction,
     changes: Vec<Assignment<M>>,
-    target: Option<(&Query<M>, M::Id, Option<Revision>)>,
+    target: Option<(&QuerySet<M>, M::Id, Option<Revision>)>,
 ) -> Result<M> {
     match target {
         Some((query, id, version)) => {
@@ -179,7 +179,7 @@ impl<M: Model> Writers<M> {
         mut tx: Transaction,
         actor: &Actor,
         bound: super::bind::Bound<M>,
-        target: Option<(&Query<M>, M::Id, Option<Revision>)>,
+        target: Option<(&QuerySet<M>, M::Id, Option<Revision>)>,
     ) -> Result<(Transaction, M)> {
         let handler = if target.is_none() {
             self.create.as_ref()

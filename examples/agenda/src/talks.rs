@@ -250,15 +250,15 @@ impl From<ListRow> for Listing {
     }
 }
 
-fn by_price(event: Key<Event>) -> Query<Talk> {
-    Query::new(Talk::EVENT.belongs_to(event)).order_by(|row| row.price_usd)
+fn by_price(event: Key<Event>) -> QuerySet<Talk> {
+    QuerySet::new(Talk::EVENT.belongs_to(event)).order_by(|row| row.price_usd)
 }
 
 fn directory_query(
     event: Key<Event>,
     track: Option<&str>,
     admitted: Option<bool>,
-) -> Result<Query<Talk>> {
+) -> Result<QuerySet<Talk>> {
     let mut talks = by_price(event);
     if let Some(track) = track {
         track_filter(track)?;
@@ -349,14 +349,14 @@ async fn admit(mut ctx: Context) -> Result<Response> {
 
     // The conditional UPDATE serializes contenders for the last seat.
     // Check the badge after that decision, including when the room is full.
-    let available = Query::new(Talk::ID.eq(id).and(Talk::REMAINING.gt(0)));
+    let available = QuerySet::new(Talk::ID.eq(id).and(Talk::REMAINING.gt(0)));
     let claimed = cmd
         .update_where(
             &available,
             vec![Talk::REMAINING.set_expr(Talk::REMAINING.expr() - 1)],
         )
         .await?;
-    let prior = Query::new(
+    let prior = QuerySet::new(
         Admission::TALK
             .belongs_to(id)
             .and(Admission::BADGE.eq(badge.clone())),
@@ -365,7 +365,7 @@ async fn admit(mut ctx: Context) -> Result<Response> {
         cmd.rollback().await?;
         return ctx.json(Receipt::from(receipt));
     }
-    let talk = cmd.get(&Query::<Talk>::new(Filter::all()), id).await?;
+    let talk = cmd.get(&QuerySet::<Talk>::new(Filter::all()), id).await?;
     if claimed == 0 {
         return Err(Error::Conflict("sold_out"));
     }
@@ -408,7 +408,7 @@ async fn report(ctx: Context) -> Result<Response> {
     // These reductions never multiply rows by joining the two collections.
     let (attendees, admissions, total) = cmd
         .aggregate(
-            &Query::new(Admission::EVENT.belongs_to(event)),
+            &QuerySet::new(Admission::EVENT.belongs_to(event)),
             (
                 Admission::BADGE.count_distinct(),
                 Admission::ID.count(),

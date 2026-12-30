@@ -7,7 +7,7 @@ struct Hidden {
     label: String,
 }
 
-pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Result<()> {
+pub(super) async fn check(tx: &mut Transaction, entries: &QuerySet<Entry>) -> Result<()> {
     let e = Entry::cols();
     let a = entries.refine(e.weight.is_null() | e.weight.eq(Some(1)));
     let b = entries.refine(e.weight.gt(0));
@@ -92,7 +92,7 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
 // Reject an invalid final order or either branch before reading any rows,
 // including on an empty slice. Count and existence must not skip validation
 // when the optimizer could discard a sort or an expression.
-async fn invalid_plans(tx: &mut Transaction, entries: &Query<Entry>) -> Result<()> {
+async fn invalid_plans(tx: &mut Transaction, entries: &QuerySet<Entry>) -> Result<()> {
     let e = Entry::cols();
     let (result, stats) = nuages::data::measure_queries(async {
         let bad_order = entries

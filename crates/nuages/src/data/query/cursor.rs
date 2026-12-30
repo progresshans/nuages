@@ -1,7 +1,7 @@
 //! Forward-only keyset pagination. A cursor captures the last sort tuple,
 //! not the whole result set or a connection. Every call reapplies the query.
 use super::{
-    Dialect, Field, Json, Kind, Model, Projected, Projection, Query, Row, Scalar, SortDirection,
+    Dialect, Field, Json, Kind, Model, Projected, Projection, QuerySet, Row, Scalar, SortDirection,
     Sql, bind, decode_window, ident, registered, relations::bind_limit, scalar,
 };
 use crate::{
@@ -55,7 +55,7 @@ type Signer = Hmac<Sha256>;
 const INVALID: Error = Error::Invalid("cursor");
 type Sort = (&'static Field, SortDirection);
 
-fn order<M: Model>(query: &Query<M>) -> Result<Vec<Sort>> {
+fn order<M: Model>(query: &QuerySet<M>) -> Result<Vec<Sort>> {
     let mut fields = Vec::new();
     for sort in &query.source.order {
         let field = registered::<M>(sort.field())?;
@@ -78,7 +78,7 @@ fn order<M: Model>(query: &Query<M>) -> Result<Vec<Sort>> {
 
 fn signer<M: Model>(
     key: &CursorKey,
-    query: &Query<M>,
+    query: &QuerySet<M>,
     sql: &Sql,
     fields: &[Sort],
 ) -> Result<Signer> {
@@ -193,7 +193,7 @@ fn seek(sql: &mut Sql, dialect: Dialect, fields: &[Sort], values: &[Scalar]) -> 
 }
 
 fn position<M: Model>(
-    query: &Query<M>,
+    query: &QuerySet<M>,
     fields: &[Sort],
     sql: &mut Sql,
     dialect: Dialect,
@@ -210,7 +210,7 @@ fn position<M: Model>(
 }
 
 fn window<M: Model>(
-    query: &Query<M>,
+    query: &QuerySet<M>,
     fields: &[Sort],
     sql: &mut Sql,
     dialect: Dialect,
@@ -232,7 +232,7 @@ fn window<M: Model>(
 impl Transaction {
     fn cursor_statement<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         key: &CursorKey,
         after: Option<&str>,
         size: u32,
@@ -254,7 +254,7 @@ impl Transaction {
     /// Explain a [Self::cursor_page] read, validating the same cursor and scope.
     pub async fn explain_cursor<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         key: &CursorKey,
         after: Option<&str>,
         size: u32,
@@ -267,7 +267,7 @@ impl Transaction {
     /// with the primary key if necessary. A cursor can outlive its last row.
     pub async fn cursor_page<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         key: &CursorKey,
         after: Option<&str>,
         size: u32,

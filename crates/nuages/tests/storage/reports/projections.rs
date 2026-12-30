@@ -1,7 +1,7 @@
 use super::*;
 use nuages::data::measure_queries;
 
-pub(super) async fn exercise(tx: &mut Transaction, visible: &Query<Talk>) -> Result<()> {
+pub(super) async fn exercise(tx: &mut Transaction, visible: &QuerySet<Talk>) -> Result<()> {
     let ordered = visible.clone().order_by(|c| c.title.asc());
     let selected = ordered.project_with(|c| (c.title, c.rating, c.title.length().named("letters")));
     let preview = selected.preview_stream(tx)?;

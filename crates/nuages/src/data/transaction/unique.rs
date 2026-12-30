@@ -1,5 +1,5 @@
 use super::{
-    Assignment, Dialect, Error, Model, Query, Result, Transaction,
+    Assignment, Dialect, Error, Model, QuerySet, Result, Transaction,
     query::{self, Unique},
 };
 use crate::data::{Filter, Selection};
@@ -108,7 +108,7 @@ impl Transaction {
         let target = Unique::new(fields, action == OnConflict::Update)?;
         target.validate_batch(&rows)?;
         // Validate the scope even if the input is empty.
-        let _ = Query::<M>::new(Filter::all()).in_scope(self.scope)?;
+        let _ = QuerySet::<M>::new(Filter::all()).in_scope(self.scope)?;
         if rows.is_empty() {
             return Ok(0);
         }
@@ -208,7 +208,7 @@ impl Transaction {
             // All primary keys came from the locking read. The transaction
             // reapplies its scope and checks the exact matched row count.
             written += self
-                .update_many(&Query::<M>::new(Filter::all()), changes)
+                .update_many(&QuerySet::<M>::new(Filter::all()), changes)
                 .await?;
         }
         Ok(Some(written))

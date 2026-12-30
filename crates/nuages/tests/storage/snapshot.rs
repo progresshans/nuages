@@ -52,8 +52,8 @@ const VIEW: &str = "snap.view";
 const GROUP: &str = "snap.staff";
 const PATH: &str = "/snapshots/{room}/";
 
-fn arrivals() -> Query<Visit> {
-    Query::new(Visit::PRESENT.eq(true))
+fn arrivals() -> QuerySet<Visit> {
+    QuerySet::new(Visit::PRESENT.eq(true))
 }
 
 #[derive(Default)]
@@ -111,7 +111,8 @@ pub(super) fn register(app: App) -> (App, Arc<Gate>) {
                 assert!(matches!(ctx.snapshot().await, Err(Error::Schema(_))));
                 assert!(matches!(Room::count().await, Err(Error::Schema(_))));
                 assert!(matches!(
-                    cmd.lock(&Query::<Room>::new(Filter::all()), room.id).await,
+                    cmd.lock(&QuerySet::<Room>::new(Filter::all()), room.id)
+                        .await,
                     Err(Error::Forbidden)
                 ));
                 assert!(matches!(
@@ -146,7 +147,7 @@ async fn authorize(ctx: &Context, cmd: &mut Command) -> Result<Room> {
         return Err(Error::Forbidden);
     }
     let id = ctx.path_key::<Room>("room")?;
-    let room = cmd.get(&Query::<Room>::new(Filter::all()), id).await?;
+    let room = cmd.get(&QuerySet::<Room>::new(Filter::all()), id).await?;
     if cmd.actor().key_for::<User>() != Some(room.owner.id()) {
         return Err(Error::Forbidden);
     }
@@ -214,7 +215,7 @@ fn totals(remaining: i64, present: i64) -> Value {
 
 async fn admit(app: &Application, id: Key<Room>) -> Result<()> {
     let mut tx = app.transaction().await?;
-    let rooms = Query::<Room>::new(Filter::all());
+    let rooms = QuerySet::<Room>::new(Filter::all());
     let room = tx.lock(&rooms, id).await?;
     tx.update(
         &rooms,

@@ -1,6 +1,6 @@
 //! Positional reads and ordered ranges have different result shapes. Never
 //! coerce a limited query back to an unlimited write or aggregate target.
-use super::{Model, Query};
+use super::{Model, QuerySet};
 use crate::db::{Dialect, Statement};
 use std::{collections::HashMap, hash::Hash, marker::PhantomData, ops::Deref};
 
@@ -49,12 +49,12 @@ impl<K: Eq + Hash, V> KeyedRows<K, V> {
 ///
 /// ```compile_fail
 /// use nuages::prelude::*;
-/// fn cannot_ignore_limit<M: Model>(query: Query<M>) {
-///     let _: &Query<M> = &query.limit(3);
+/// fn cannot_ignore_limit<M: Model>(query: QuerySet<M>) {
+///     let _: &QuerySet<M> = &query.limit(3);
 /// }
 /// ```
 #[must_use]
-pub struct BoundedRows<M, Q = Query<M>> {
+pub struct BoundedRows<M, Q = QuerySet<M>> {
     pub(crate) query: Q,
     pub(crate) bounds: Bounds,
     marker: PhantomData<fn() -> M>,
@@ -70,7 +70,7 @@ impl<M, Q: Clone> Clone for BoundedRows<M, Q> {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// Return at most `count` rows, with no page lookahead. Zero selects no rows.
     pub fn limit(self, count: u32) -> BoundedRows<M> {
         BoundedRows::new(self).limit(count)
@@ -164,14 +164,14 @@ impl Bounds {
     }
 }
 
-/// Inputs for reading complete model rows, either a [Query] or [BoundedRows].
+/// Inputs for reading complete model rows, either a [QuerySet] or [BoundedRows].
 /// The transaction checks the underlying query before applying the bounds.
 pub trait ModelRows<M: Model>: sealed::Source<M> {}
 impl<M: Model, T: sealed::Source<M>> ModelRows<M> for T {}
 
 // Keep the underlying query private, including for generic ModelRows callers.
 pub struct Plan<'a, M> {
-    pub(super) query: &'a Query<M>,
+    pub(super) query: &'a QuerySet<M>,
     pub(super) bounds: Bounds,
 }
 
@@ -182,7 +182,7 @@ mod sealed {
         fn row_plan(&self) -> Plan<'_, M>;
     }
 
-    impl<M> Source<M> for Query<M> {
+    impl<M> Source<M> for QuerySet<M> {
         fn row_plan(&self) -> Plan<'_, M> {
             Plan {
                 query: self,

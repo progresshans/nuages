@@ -5,7 +5,7 @@ use crate::{
     app::Runtime,
     auth::{AccountKey, Actor},
     data::{
-        AccountRef, Column, Entity, Filter, Key, Model, Query, RecordKey, Transaction, UuidKey,
+        AccountRef, Column, Entity, Filter, Key, Model, QuerySet, RecordKey, Transaction, UuidKey,
     },
     db::TxMode,
     effects::Event,
@@ -367,7 +367,7 @@ impl Command {
             self.tx.rollback_only = true;
             return Err(Error::NotFound);
         }
-        if let Err(e) = self.tx.get(&Query::<M>::new(Filter::all()), id).await {
+        if let Err(e) = self.tx.get(&QuerySet::<M>::new(Filter::all()), id).await {
             self.tx.rollback_only = true;
             return Err(e);
         }
@@ -399,7 +399,7 @@ impl Command {
         self.tx.require_write()?;
         let row = self
             .tx
-            .lock(&Query::<M>::new(Filter::all()), id)
+            .lock(&QuerySet::<M>::new(Filter::all()), id)
             .await
             .inspect_err(|_| self.tx.rollback_only = true)?;
         self.tx.rollback_only = true;
@@ -560,7 +560,7 @@ mod images {
                 self.tx.rollback_only = true;
                 return Err(Error::Forbidden);
             }
-            if let Err(e) = self.tx.lock(&Query::<M>::new(Filter::all()), id).await {
+            if let Err(e) = self.tx.lock(&QuerySet::<M>::new(Filter::all()), id).await {
                 self.tx.rollback_only = true;
                 return Err(e);
             }
@@ -586,7 +586,7 @@ mod images {
             if self.state.storage.command_image != Some(TypeId::of::<M>()) {
                 return Err(Error::Forbidden);
             }
-            self.tx.get(&Query::<M>::new(Filter::all()), id).await?;
+            self.tx.get(&QuerySet::<M>::new(Filter::all()), id).await?;
             let media = self.state.command_media()?.clone();
             let file = media
                 .current(self.tx.connection_mut(), M::TABLE, id.object_id())

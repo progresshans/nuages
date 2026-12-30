@@ -38,7 +38,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         ])
         .await?;
     }
-    let base = Query::new(Session::REMAINING.gt(-1));
+    let base = QuerySet::new(Session::REMAINING.gt(-1));
     assert_eq!(
         tx.count(
             &base

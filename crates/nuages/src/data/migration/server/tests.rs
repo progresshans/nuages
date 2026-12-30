@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     App,
-    data::{Filter, Key, Model, Query, Ref},
+    data::{Filter, Key, Model, QuerySet, Ref},
     db::{Database, Open, Pool},
 };
 use phase::phase;
@@ -395,7 +395,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     let highest = tx
         .insert::<Tag>(vec![Tag::NAME.set("Café ".into())])
         .await?;
-    let tags = Query::new(Filter::all());
+    let tags = QuerySet::new(Filter::all());
     tx.delete(&tags, later.id, None).await?;
     tx.delete(&tags, highest.id, None).await?;
     tx.commit().await?;
@@ -446,7 +446,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     crate::data::identity::tests::exercise(&installed).await?;
     let app = installed.start().await?;
     let mut tx = app.transaction().await?;
-    let tags = Query::<Extended>::new(Filter::all());
+    let tags = QuerySet::<Extended>::new(Filter::all());
     let preserved = tx.one(&tags).await?;
     assert_eq!(preserved.id.get(), row.id.get());
     assert_eq!(preserved.name, row.name);

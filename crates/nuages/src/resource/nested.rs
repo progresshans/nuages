@@ -14,7 +14,8 @@ use crate::{
     app::Registry,
     auth::Actor,
     data::{
-        Column, Field, JoinedLeaf, ListWindow, Model, ObjectId, Query, RecordKey, Relation, Store,
+        Column, Field, JoinedLeaf, ListWindow, Model, ObjectId, QuerySet as Query, RecordKey,
+        Relation, Store,
     },
     db::Conn,
     spec::Fields,

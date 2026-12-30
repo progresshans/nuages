@@ -3,8 +3,8 @@
 use std::{any::TypeId, collections::HashMap, slice::Iter};
 
 use super::{
-    Column, Dialect, Field, Kind, Model, Page, Query, RecordKey, Relation, Row, SortDirection, Sql,
-    Store, batch::GROUP_BINDS, bind_key, db, decode_page, ident, paging, registered,
+    Column, Dialect, Field, Kind, Model, Page, QuerySet, RecordKey, Relation, Row, SortDirection,
+    Sql, Store, batch::GROUP_BINDS, bind_key, db, decode_page, ident, paging, registered,
 };
 use crate::{
     Error, Result,
@@ -41,7 +41,7 @@ pub trait Selection<M: Model>: Projected<M> + Copy {
 /// A borrowed query plus selected columns, ready for a transaction to check
 /// against its registered models and current organization.
 pub struct Projection<'q, M, S> {
-    pub(super) query: &'q Query<M>,
+    pub(super) query: &'q QuerySet<M>,
     pub(super) selection: S,
 }
 
@@ -55,7 +55,7 @@ impl<M, S: Clone> Clone for Projection<'_, M, S> {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     // A related resource adds an IN list and two bound paging arguments
     // after applying its own policy. Reserve room for those existing binds.
     pub(crate) fn page_key_capacity(&self, dialect: Dialect) -> Result<usize> {
@@ -290,7 +290,7 @@ fn joined_order<M: Model>(
     sql: &mut Sql,
     dialect: Dialect,
     relation_order: &[(usize, &'static Field, SortDirection)],
-    query: &Query<M>,
+    query: &QuerySet<M>,
 ) -> Result<()> {
     for &(level, field, direction) in relation_order {
         // Even a required column can be absent after a LEFT JOIN.
@@ -302,7 +302,7 @@ fn joined_order<M: Model>(
 
 async fn page<M: Model, T: Send>(
     tx: &mut Transaction,
-    query: &Query<M>,
+    query: &QuerySet<M>,
     mut sql: Sql,
     relation_order: &[(usize, &'static Field, SortDirection)],
     window: ProjectionWindow,
@@ -372,7 +372,7 @@ impl Transaction {
     /// visible matches appear, in a map whose lists follow the child order.
     pub async fn prefetch<M: Model, C: Model, S: BatchProjection<C>>(
         &mut self,
-        parents: &Query<M>,
+        parents: &QuerySet<M>,
         ids: &[M::Id],
         via: Column<C, impl Relation<M> + Store + 'static>,
         children: S,
@@ -388,9 +388,9 @@ impl Transaction {
     /// ordering. No link can duplicate the parent page.
     pub async fn prefetch_through<M: Model, L: Model, C: Model, S: BatchProjection<C>>(
         &mut self,
-        parents: &Query<M>,
+        parents: &QuerySet<M>,
         ids: &[M::Id],
-        links: &Query<L>,
+        links: &QuerySet<L>,
         from: Column<L, impl Relation<M> + Store + 'static>,
         to: Column<L, impl Relation<C> + Store + 'static>,
         children: S,
@@ -410,10 +410,10 @@ impl Transaction {
 
     async fn related_rows<M: Model, C: Model, L: Model, S: BatchProjection<C>>(
         &mut self,
-        parents: &Query<M>,
+        parents: &QuerySet<M>,
         ids: &[M::Id],
         via: &Field,
-        through: Option<(&Query<L>, &Field, Membership)>,
+        through: Option<(&QuerySet<L>, &Field, Membership)>,
         children: S,
         bounds: Bounds,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {

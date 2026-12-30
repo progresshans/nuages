@@ -14,8 +14,8 @@ use crate::{
     auth::Actor,
     data::{
         Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery, Groups, KeyedPage,
-        ListWindow, Measures, Model, ObjectId, Page, ProjectionWindow, Query, ReadColumns,
-        RecordKey, Relation, SelectedRow, Selection as Columns, Store,
+        ListWindow, Measures, Model, ObjectId, Page, ProjectionWindow, QuerySet as Query,
+        ReadColumns, RecordKey, Relation, SelectedRow, Selection as Columns, Store,
     },
     web::Context,
 };

@@ -65,7 +65,7 @@ fn current() -> Option<Arc<Counters>> {
 ///
 /// ```no_run
 /// # use nuages::{data::measure_queries, prelude::*};
-/// # async fn example<M: Model>(tx: &mut Transaction, query: &Query<M>) -> Result<()> {
+/// # async fn example<M: Model>(tx: &mut Transaction, query: &QuerySet<M>) -> Result<()> {
 /// let (page, stats) = measure_queries(tx.page(query, 1, 20)).await;
 /// let page = page?;
 /// assert_eq!(stats.statements, 1);
@@ -100,7 +100,7 @@ pub async fn measure_queries<F: IntoFuture>(work: F) -> (F::Output, QueryStats) 
 ///
 /// ```no_run
 /// # use nuages::{data::assert_queries, prelude::*};
-/// # async fn example<M: Model>(tx: &mut Transaction, items: &Query<M>) -> Result<()> {
+/// # async fn example<M: Model>(tx: &mut Transaction, items: &QuerySet<M>) -> Result<()> {
 /// let count = assert_queries(1, tx.count(items)).await?;
 /// # Ok(())
 /// # }

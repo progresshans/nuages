@@ -134,7 +134,7 @@ impl<M: Model, T: Ordered> ValueExpr<M, T> {
 
 #[doc(hidden)]
 pub struct WindowSql<'a, M> {
-    query: &'a Query<M>,
+    query: &'a QuerySet<M>,
     dialect: Dialect,
     partition: &'a str,
     sql: &'a mut Sql,

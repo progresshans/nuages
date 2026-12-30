@@ -562,12 +562,12 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     batches::exercise(app, data).await?;
     let mut tx = app.transaction().await?;
     assert!(matches!(
-        tx.get(&Query::<Speaker>::new(Filter::all()), data.speaker)
+        tx.get(&QuerySet::<Speaker>::new(Filter::all()), data.speaker)
             .await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
-        tx.count(&Query::<Office>::new(Filter::all())).await,
+        tx.count(&QuerySet::<Office>::new(Filter::all())).await,
         Err(Error::Forbidden)
     ));
     tx.rollback().await?;
