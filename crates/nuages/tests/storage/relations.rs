@@ -88,6 +88,7 @@ pub(super) fn register(app: App) -> App {
         .model::<Ticket>()
         .model::<Appearance>()
         .model::<Review>()
+        .model::<paths::ReviewLink>()
 }
 
 fn show(
@@ -382,7 +383,12 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 
     let mut snapshot = app.snapshot().await?;
     snapshot.scope(schedule.team)?;
-    snapshot.run(loaded::exercise(&schedule)).await?;
+    snapshot
+        .run(async {
+            paths::values().await?;
+            loaded::exercise(&schedule).await
+        })
+        .await?;
 
     let mut tx = app.transaction().await?;
     tx.scope(schedule.other_team)?;

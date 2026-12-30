@@ -8,6 +8,8 @@ use crate::{
 };
 use std::{marker::PhantomData, ops::Deref, pin::Pin, slice::Iter};
 
+mod plan;
+pub use plan::{ChildQuery, Configured, Plan};
 mod selection;
 pub use selection::{Auto, Batch, Forward, Place, Request, Reverse};
 mod slots;
@@ -37,7 +39,7 @@ pub trait Layout<M: Model>: 'static {
     type Draft: Send + 'static;
     type Row: LoadedRow<M> + Send + Sync + 'static;
     const BATCH: bool;
-    fn check(tx: &mut Transaction) -> Result<()>;
+    fn check(source: &QuerySet<M>, tx: &mut Transaction) -> Result<()>;
     fn join(plan: JoinedQuery<'_, M, M>) -> Result<JoinedQuery<'_, M, Self::Draft>>;
     fn expand<'a>(
         tx: &'a mut Transaction,
@@ -93,17 +95,25 @@ fn record<M: LoadModel, S: Layout<M>>(
     ))
 }
 
-fn check_target<M: LoadModel, S: Layout<M>>(tx: &mut Transaction) -> Result<()> {
-    tx.prepare(&M::query())?;
+fn check_target<M: LoadModel, S: Layout<M>>(
+    query: &QuerySet<M>,
+    tx: &mut Transaction,
+) -> Result<()> {
+    let checked = tx.prepare(query)?;
+    // Validate caller terms, scopes and nested readers before a missing FK,
+    // an empty page or a parent-only count can skip the child statement.
+    query.validate_child()?;
+    let mut sql = crate::db::query("");
+    checked.predicates(&mut sql, tx.connection_mut().dialect())?;
     for field in M::FIELDS {
         super::super::change::readable::<M>(field)?;
     }
-    S::check(tx)
+    S::check(query, tx)
 }
 
 impl<M: LoadModel, S: Layout<M>> FromQuery<M> for Loaded<M, S> {
-    fn __validate(_: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
-        S::check(tx)
+    fn __validate(query: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
+        S::check(query, tx)
     }
 
     async fn __page(
@@ -131,8 +141,9 @@ macro_rules! load_methods {
             self,
             paths: impl FnOnce(&M::Filters) -> P,
         ) -> Selected<M, Loaded<M, P::Output>> {
-            let _ = paths(M::filter_columns());
-            Selected::new($query(self))
+            let mut query: QuerySet<M> = $query(self);
+            paths(M::filter_columns()).register(&mut query.source.loads);
+            Selected::new(query)
         }
 
         /// Load the requested relationships in separate batches, even for a
@@ -141,8 +152,9 @@ macro_rules! load_methods {
             self,
             paths: impl FnOnce(&M::Filters) -> P,
         ) -> Selected<M, Loaded<M, P::Output>> {
-            let _ = paths(M::filter_columns());
-            Selected::new($query(self))
+            let mut query: QuerySet<M> = $query(self);
+            paths(M::filter_columns()).register(&mut query.source.loads);
+            Selected::new(query)
         }
     };
 }

@@ -686,7 +686,7 @@ pub trait Model: Entity + Sized {
     }
 
     /// Start a read of a scalar, expression or tuple of values.
-    fn values<S: Projected<Self>>(select: impl FnOnce(&Self::Columns) -> S) -> ValueRows<Self, S>
+    fn values<S: Projected<Self>>(select: impl FnOnce(&Self::Filters) -> S) -> ValueRows<Self, S>
     where
         Self: HasColumns,
     {

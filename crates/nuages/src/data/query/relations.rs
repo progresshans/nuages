@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    data::{HasColumns, ProjectionSpan, ProjectionWindow, Transaction},
+    data::{Bounds, HasColumns, ProjectionSpan, ProjectionWindow, Transaction},
 };
 
 mod batch;
@@ -338,6 +338,15 @@ async fn page<M: Model, T: Send>(
     }
 }
 
+// Explicit through queries retain one result per link. A declared
+// collection describes a set of targets, including for a payload model
+// whose two endpoints need not be unique together.
+#[derive(Clone, Copy)]
+enum Membership {
+    Links,
+    Targets,
+}
+
 impl Transaction {
     /// Read a page of parents and at most one matching target per parent.
     /// A null FK or an excluded target yields `None`. A visible target whose
@@ -369,7 +378,7 @@ impl Transaction {
         children: S,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
         let field = reference::<C, M>(via)?;
-        self.related_rows::<M, C, C, S>(parents, ids, field, None, children)
+        self.related_rows::<M, C, C, S>(parents, ids, field, None, children, Bounds::default())
             .await
     }
 
@@ -388,8 +397,15 @@ impl Transaction {
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
         let from = reference::<L, M>(from)?;
         let to = reference::<L, C>(to)?;
-        self.related_rows(parents, ids, from, Some((links, to)), children)
-            .await
+        self.related_rows(
+            parents,
+            ids,
+            from,
+            Some((links, to, Membership::Links)),
+            children,
+            Bounds::default(),
+        )
+        .await
     }
 
     async fn related_rows<M: Model, C: Model, L: Model, S: BatchProjection<C>>(
@@ -397,14 +413,27 @@ impl Transaction {
         parents: &Query<M>,
         ids: &[M::Id],
         via: &Field,
-        through: Option<(&Query<L>, &Field)>,
+        through: Option<(&Query<L>, &Field, Membership)>,
         children: S,
+        bounds: Bounds,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
         let parents = self.prepare(parents)?;
         let children = children.__joined()?;
         let targets = self.prepare(children.source)?;
+        // A declared unique pair (possibly scoped) already guarantees one
+        // row per target. Otherwise use a semi-join *before* numbering.
+        let distinct = through.is_some_and(|(_, to, mode)| {
+            matches!(mode, Membership::Targets)
+                && !via.unique
+                && !to.unique
+                && !L::UNIQUE.iter().any(|key| {
+                    key.iter().all(|name| {
+                        *name == via.name || *name == to.name || Some(*name) == L::SCOPE
+                    })
+                })
+        });
         let through = through
-            .map(|(query, to)| self.prepare(query).map(|query| (query, to)))
+            .map(|(query, to, _)| self.prepare(query).map(|query| (query, to)))
             .transpose()?;
         // The grouping key is itself a returned value.
         selected(Column::<M, M::Id>::__new(M::field("id")?))?;
@@ -413,25 +442,66 @@ impl Transaction {
         // for the optional link and the authorized parent.
         let link_level = children.next_alias();
         let parent_level = link_level + usize::from(through.is_some());
+        let order = |sql: &mut Sql| -> Result<()> {
+            if let Some((links, _)) = &through
+                && !distinct
+            {
+                if !links.explicit_order(sql, dialect, link_level)? {
+                    joined_order(sql, dialect, &children.order, &targets)?;
+                    sql.push(format!(", q{link_level}.id ASC"));
+                }
+            } else {
+                joined_order(sql, dialect, &children.order, &targets)?;
+            }
+            Ok(())
+        };
+        // Partition after applying the parent, link and child scopes. Limiting
+        // the outer statement would give the first parent the whole budget.
+        let offset = i64::from(bounds.offset.unwrap_or_default());
+        let end = bounds.limit.map(|n| offset + i64::from(n));
+        let ranged = offset > 0 || end.is_some();
         let build = |tx: &mut Transaction| -> Result<Sql> {
-            let key = format!("q{parent_level}.id AS \"$parent\", ");
-            let mut sql = children.select_sql(tx, &key)?;
-            let source = if let Some((links, to)) = &through {
+            let mut sql = db::query(if ranged {
+                "SELECT * FROM (SELECT "
+            } else {
+                "SELECT "
+            });
+            sql.push(format!("q{parent_level}.id AS \"$parent\", "));
+            if ranged {
                 sql.push(format!(
-                    " JOIN {} AS q{link_level} ON q{link_level}.{} = q0.id AND ",
-                    ident(L::TABLE),
-                    ident(to.column)
+                    "ROW_NUMBER() OVER (PARTITION BY q{parent_level}.id ORDER BY "
+                ));
+                order(&mut sql)?;
+                sql.push(") AS \"$position\", ");
+            }
+            children.write_selection(tx, &mut sql)?;
+            if let Some((links, to)) = &through
+                && distinct
+            {
+                sql.push(format!(
+                    " JOIN {} AS q{parent_level} ON EXISTS (SELECT 1 FROM {} AS q{link_level} WHERE q{link_level}.{} = q0.id AND q{link_level}.{} = q{parent_level}.id AND ",
+                    ident(M::TABLE), ident(L::TABLE), ident(to.column), ident(via.column),
                 ));
                 links.conditions(&mut sql, dialect, link_level)?;
-                link_level
+                sql.push(") AND ");
             } else {
-                0
-            };
-            sql.push(format!(
-                " JOIN {} AS q{parent_level} ON q{parent_level}.id = q{source}.{} AND ",
-                ident(M::TABLE),
-                ident(via.column)
-            ));
+                let source = if let Some((links, to)) = &through {
+                    sql.push(format!(
+                        " JOIN {} AS q{link_level} ON q{link_level}.{} = q0.id AND ",
+                        ident(L::TABLE),
+                        ident(to.column)
+                    ));
+                    links.conditions(&mut sql, dialect, link_level)?;
+                    link_level
+                } else {
+                    0
+                };
+                sql.push(format!(
+                    " JOIN {} AS q{parent_level} ON q{parent_level}.id = q{source}.{} AND ",
+                    ident(M::TABLE),
+                    ident(via.column)
+                ));
+            }
             parents.conditions(&mut sql, dialect, parent_level)?;
             targets.predicates(&mut sql, dialect)?;
             sql.push(format!(" AND q{parent_level}.id IN ("));
@@ -442,10 +512,11 @@ impl Transaction {
         // predicates must fail before any shortcut based on the input keys.
         let mut sql = build(self)?;
         let mut grouped = HashMap::<M::Id, Vec<S::Output>>::new();
-        if ids.is_empty() {
+        if ids.is_empty() || bounds.limit == Some(0) {
             return Ok(grouped);
         }
-        let width = batch_width(dialect, sql.bind_count())?;
+        let range_binds = usize::from(offset > 0) + usize::from(end.is_some());
+        let width = batch_width(dialect, sql.bind_count() + range_binds)?;
         let mut keys = ids.to_vec();
         keys.sort_unstable_by_key(|k| k.object_id());
         keys.dedup();
@@ -458,14 +529,21 @@ impl Transaction {
                 bind_key(&mut sql, key.object_id(), dialect, M::field("id")?.native);
             }
             sql.push(")");
-            sql.push(" ORDER BY ");
-            if let Some((links, _)) = &through {
-                if !links.explicit_order(&mut sql, dialect, link_level)? {
-                    joined_order(&mut sql, dialect, &children.order, &targets)?;
-                    sql.push(format!(", q{link_level}.id ASC"));
+            if ranged {
+                sql.push(") AS ranked WHERE ");
+                if offset > 0 {
+                    sql.push("\"$position\" > ").push_bind(offset);
+                    if end.is_some() {
+                        sql.push(" AND ");
+                    }
                 }
+                if let Some(end) = end {
+                    sql.push("\"$position\" <= ").push_bind(end);
+                }
+                sql.push(" ORDER BY \"$parent\", \"$position\"");
             } else {
-                joined_order(&mut sql, dialect, &children.order, &targets)?;
+                sql.push(" ORDER BY ");
+                order(&mut sql)?;
             }
             let rows = sql
                 .collect_rows(self.connection_mut(), |row| {

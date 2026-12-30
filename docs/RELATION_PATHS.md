@@ -41,3 +41,17 @@ let stored = notebook.into_model();
 필수 참조의 대상이 없으면 `NotFound`가 된다. 선택 참조는 `Option`이고 대상이 없으면 `None`이다. 원래 키는 `model()`로 확인한다. 묶어서 읽은 단일 대상과 자식 목록은 같은 조회 안에서 `Arc`로 공유한다. 불러오지 않은 관계의 타입은 `Missing`이다. 필드 접근 자체는 SQL을 실행하지 않는다.
 
 관련 모델 전체를 반환하려면 모든 열을 선택할 수 있어야 한다. 비공개 열이 있다면 [이름 있는 조회 결과](MODELS.md#이름-있는-조회-결과와-관계)에서 필요한 열만 지정한다. 등록된 리소스와 필수 감사 대상의 접근 제한은 그대로 적용된다.
+
+## 부모별로 자식 조회 지정하기
+
+```rust
+let tags = Tag::filter(|t| t.name.contains("Paper")).order_by(Tag::NAME.asc()).limit(2);
+let products = Product::prefetch(|p| p.tags.query(tags));
+let page = products.page(1, 20).await?;
+```
+
+태그가 없는 상품도 남는다. 필터와 정렬을 적용한 뒤 **상품마다** 태그 두 개까지 읽는다. `offset`도 부모별로 계산하며 여러 연결 행이 같은 대상을 가리켜도 대상은 한 번만 센다. 연결 행의 업무 데이터는 `Product::TAGS.links_for(id)?`로 조회한다.
+
+`with(|p| p.organization.query(organizations))`처럼 단일 참조에 자식 조건을 지정하면 대상이 조건에 맞지 않을 수 있어 필수 외래키도 `Option`으로 반환한다. `prefetch`로 읽어도 동일하다. 자식 모델의 접근 제한과 조직 조건은 부모가 없거나 자식 한도가 0이어도 적용된다.
+
+같은 경로에는 한 곳에서 자식 조회를 지정한다. 동일한 조회를 복제해서 다시 지정하면 한 번만 읽는다. 서로 다른 조건이나 범위를 지정하면 실행 전에 `Error::Invalid`를 반환한다. 분기한 조회는 다른 분기의 자식 조건을 바꾸지 않는다.

@@ -1,7 +1,9 @@
+mod queries;
 use super::*;
 use nuages::data::{assert_queries, measure_queries};
 
 pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
+    queries::exercise(schedule).await?;
     let [first, second, third, _] = schedule.ids;
     let plan = assert_queries(0, async { Ticket::with(|t| (t.show.team, t.show, t.team)) }).await;
     let tickets = assert_queries(1, plan.clone().asc(|t| t.seat).all()).await?;
