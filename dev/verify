@@ -5,6 +5,7 @@ import os
 import re
 import runpy
 import subprocess as sp
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,12 +29,29 @@ def plan(specs):
     return [(owner, target, filters) for target, (owner, filters) in targets.items()]
 
 
+def harness_env(target):
+    if target != "nuages-derive":
+        return None
+    # Unlike the application tests, the proc-macro harness dynamically
+    # links the compiler's standard library. Cargo sets this up for test,
+    # but here we run the executable directly after the shared no-run build.
+    env = os.environ.copy()
+    lib = sp.check_output([env.get("RUSTC", "rustc"), "--print", "target-libdir"],
+                          cwd=ROOT, text=True).strip()
+    if not lib or not Path(lib).is_dir():
+        raise SystemExit("Cannot locate the proc-macro runtime libraries")
+    key = ("PATH" if os.name == "nt" else
+           "DYLD_FALLBACK_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH")
+    env[key] = os.pathsep.join(filter(None, (lib, env.get(key))))
+    return env
+
+
 def run(targets, features):
     _, binaries = runpy.run_path(str(ROOT / "db"))["build_tests"]([], targets, features)
     for package, target, filters in targets:
         print(f"Running {package}/{target}", flush=True)
         args = [] if None in filters else filters
-        result = sp.run([binaries[target], *args], cwd=ROOT, text=True,
+        result = sp.run([binaries[target], *args], cwd=ROOT, text=True, env=harness_env(target),
                         stdout=sp.PIPE, stderr=sp.STDOUT)
         print(result.stdout, flush=True)
         if result.returncode or not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
