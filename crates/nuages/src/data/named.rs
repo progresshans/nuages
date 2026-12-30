@@ -254,14 +254,14 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         M::select()
     }
 
-    fn filter<P: Into<Filter<M>>>(predicate: impl FnOnce(&M::Columns) -> P) -> Selected<M, Self>
+    fn filter<P: Into<Filter<M>>>(predicate: impl FnOnce(&M::Filters) -> P) -> Selected<M, Self>
     where
         M: HasColumns,
     {
         M::filter(predicate).select()
     }
 
-    fn exclude<P: Into<Filter<M>>>(predicate: impl FnOnce(&M::Columns) -> P) -> Selected<M, Self>
+    fn exclude<P: Into<Filter<M>>>(predicate: impl FnOnce(&M::Filters) -> P) -> Selected<M, Self>
     where
         M: HasColumns,
     {
