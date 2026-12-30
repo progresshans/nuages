@@ -121,6 +121,11 @@ async fn digest(ctx: Context) -> Result<Response> {
     use super::Comment;
     use serde_json::json;
 
+    // Keep row and nested visibility from the mounted resources. The
+    // grouping keys and revisions are not part of a rendered preview.
+    schema!(DigestReply for Comment, fields(author, body, hidden), read_only);
+    schema!(DigestTag for ArticleTag, fields(tag), read_only);
+
     let number = ctx.page()?;
     let mut report = ctx.snapshot().await?;
     let articles = report
@@ -132,13 +137,18 @@ async fn digest(ctx: Context) -> Result<Response> {
         .resource::<Comment>("board.comments")?
         .order_by(Comment::ID.desc());
     let articles = articles
-        .prefetch_with(comments, Comment::POST, 2, Comment::ID.count())
+        .prefetch_with(
+            comments,
+            Comment::POST,
+            DigestReply::preview(2),
+            Comment::ID.count(),
+        )
         .await?;
     let tags = report
         .resource::<ArticleTag>("board.article_tags")?
         .order_by(ArticleTag::ID.asc());
     let articles = articles
-        .prefetch(tags, ArticleTag::POST, 5)
+        .prefetch(tags, ArticleTag::POST, DigestTag::preview(5))
         .await?
         .into_page();
     report.commit().await?;
