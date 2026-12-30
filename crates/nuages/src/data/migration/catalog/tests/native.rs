@@ -198,7 +198,7 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
     let rows = mapped.all(&matching).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, one.id);
-    let indexed = Edition::filter(|e| e.code.eq("책-1".into()));
+    let indexed = Edition::filter(|e| e.code.eq("책-1"));
     let plan = mapped.explain_page(&indexed, 1, 2).await?;
     assert!(!plan.nodes.is_empty());
     let mut selected = Vec::new();

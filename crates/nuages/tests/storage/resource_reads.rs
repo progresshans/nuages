@@ -104,7 +104,7 @@ async fn masked_page(
     let item = &page.items[0];
     let id = item["id"].as_str().unwrap().parse()?;
     {
-        let mut unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));
+        let mut unavailable = selection.refine(Item::TITLE.eq("Private stock"));
         assert!(!unavailable.exists().await?);
         assert!(unavailable.first().await?.is_none());
         assert!(matches!(unavailable.one().await, Err(Error::NotFound)));
@@ -241,7 +241,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
             Resource::<Item>::new()
                 .name("catalog.cards")
                 .read_as::<Card>()
-                .narrow(|_| Item::TITLE.eq("In store".into()))
+                .narrow(|_| Item::TITLE.eq("In store"))
                 .api("/cards/"),
         )
         .mount(
@@ -427,7 +427,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     ROW_CHECKS.store(0, Ordering::Relaxed);
     assert_eq!(ordered.first().await?, Some(viewed["items"][0].clone()));
     assert_eq!(ROW_CHECKS.load(Ordering::Relaxed), 2);
-    let mut branch = ordered.refine(Item::TITLE.eq("Private stock".into()));
+    let mut branch = ordered.refine(Item::TITLE.eq("Private stock"));
     assert!(!branch.exists().await?);
     assert!(branch.first().await?.is_none());
     assert_eq!(branch.count().await?, 0);

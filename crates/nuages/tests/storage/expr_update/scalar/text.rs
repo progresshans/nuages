@@ -57,5 +57,80 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
         )
         .await?;
     assert_eq!(updated.aisle, "한 🍇!");
+    edges(&mut tx).await?;
     tx.rollback().await
+}
+
+async fn edges(tx: &mut Transaction) -> Result<()> {
+    let l = Line::cols();
+    let input = "  \tÄB한🍇_%zé  ";
+    let id = tx.insert(line(input, 1, 1, None, None)).await?.id;
+    let rows = Line::filter(|l| l.id.eq(id));
+    let labels = rows
+        .project((
+            l.aisle.trim().lower(),
+            l.aisle.upper().trim(),
+            l.aisle.ltrim(),
+            l.aisle.rtrim(),
+        ))
+        .page(tx, 1, 1)
+        .await?;
+    assert_eq!(
+        labels.items,
+        [(
+            "\tÄb한🍇_%zé".into(),
+            "\tÄB한🍇_%Zé".into(),
+            "\tÄB한🍇_%zé  ".into(),
+            "  \tÄB한🍇_%zé".into(),
+        )]
+    );
+    let prefix = "  \tÄB한🍇_";
+    let suffix = "🍇_%zé  ";
+    let matching = rows.refine(
+        l.aisle.starts_with(prefix)
+            & l.aisle.ends_with(suffix)
+            & l.aisle.lower().contains("b한🍇_%")
+            & l.aisle.upper().rtrim().ends_with("_%Zé")
+            & l.aisle.trim().starts_with("\tÄB"),
+    );
+    let preview = tx.preview_all(&matching)?;
+    assert!(!preview.sql.contains(prefix) && !preview.sql.contains(suffix));
+    assert_eq!(tx.count(&matching).await?, 1);
+    for mismatch in [
+        l.aisle.starts_with("  \tÄb"),
+        l.aisle.starts_with("%"),
+        l.aisle.ends_with("_%Zé  "),
+        l.aisle.ends_with("🍇_%zé"),
+        l.aisle.ends_with(&format!("a{input}")),
+    ] {
+        assert_eq!(tx.count(&rows.refine(mismatch)).await?, 0);
+    }
+    let empty = rows.refine(l.aisle.starts_with("") & l.aisle.ends_with(""));
+    assert_eq!(tx.count(&empty).await?, 1);
+    let missing = rows
+        .project((
+            l.caption.starts_with("").expr(),
+            l.caption.ends_with("").expr(),
+            l.caption.ltrim().lower(),
+            l.caption.rtrim().upper(),
+        ))
+        .page(tx, 1, 1)
+        .await?;
+    assert_eq!(missing.items, [(None, None, None, None)]);
+    for invalid in [l.aisle.starts_with("\0"), l.aisle.ends_with("\0")] {
+        assert!(matches!(
+            tx.preview_all(&rows.refine(invalid)),
+            Err(Error::Invalid(_))
+        ));
+    }
+    let updated = tx
+        .update(
+            &rows,
+            id,
+            None,
+            vec![l.aisle.set_expr(l.aisle.trim().upper())],
+        )
+        .await?;
+    assert_eq!(updated.aisle, "\tÄB한🍇_%Zé");
+    Ok(())
 }

@@ -67,13 +67,13 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     assert_eq!(counts[&data.second], Some((1, 0)));
     assert_eq!(counts[&missing], None);
 
-    let mut selected = notes.refine(Note::BODY.eq("three".into()));
+    let mut selected = notes.refine(Note::BODY.eq("three"));
     let counts = selected
         .aggregate_for(Note::TALK, &ids, Note::ID.count())
         .await?;
     assert_eq!(counts[&data.first], Some(1));
     assert_eq!(counts[&data.second], None);
-    let restricted = Note::ID.count().filter(Note::BODY.eq("three".into()));
+    let restricted = Note::ID.count().filter(Note::BODY.eq("three"));
     let (denied, stats) = measure_queries(notes.aggregate_for(Note::TALK, &ids, restricted)).await;
     assert!(matches!(denied, Err(Error::Forbidden)));
     assert_eq!(stats.statements, 0);
@@ -106,7 +106,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     let mut reviewer = app.snapshot_for(data.reviewer).await?;
     let mut closing = reviewer
         .resource::<Talk>("directory.Titles")?
-        .filter(Talk::TITLE.eq("Closing".into()));
+        .filter(Talk::TITLE.eq("Closing"));
     assert!(closing.page(1).await?.items[0].get("id").is_none());
     assert!(matches!(closing.load_page(1).await, Err(Error::Forbidden)));
     let mut notes = reviewer.resource::<Note>(Note::NAME)?;

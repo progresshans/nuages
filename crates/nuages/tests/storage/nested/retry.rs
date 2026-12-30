@@ -102,10 +102,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     }
     assert!(log.lock().unwrap().is_empty());
     let mut tx = app.snapshot().await?;
-    assert!(
-        !tx.exists(&Team::filter(|t| t.name.eq("rejected".into())))
-            .await?
-    );
+    assert!(!tx.exists(&Team::filter(|t| t.name.eq("rejected"))).await?);
     tx.commit().await?;
     let budget = Deadline::cancellable();
     let result = app

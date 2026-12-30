@@ -69,8 +69,8 @@ pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,
     Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure, MeasureOrder, Measures,
-    Order, Ordered, Page, Projection, Query, Ranked, Ranking, RelatedPage, Rows, Selection,
-    Summable, ValueExpr, Window, WindowExpr, WindowFunctions, WindowRow, WindowRows,
+    Order, Ordered, Page, Projection, Query, QueryLiteral, Ranked, Ranking, RelatedPage, Rows,
+    Selection, Summable, ValueExpr, Window, WindowExpr, WindowFunctions, WindowRow, WindowRows,
 };
 pub use query::{BatchProjection, JsonLookup};
 pub(crate) use query::{BoundMeasures, JoinedLeaf, ListWindow, ReadColumns, SelectedRow, scalar};

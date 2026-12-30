@@ -63,7 +63,7 @@ impl<Root: Model, Member: Model, Account: Entity, R: AccountRef<Account>> Organi
         Box::pin(async move {
             let key = org.parse::<Root::Id>().map_err(|_| Error::NotFound)?;
             let member = tx
-                .membership::<Root, Member, Account>(actor, key, self.user, self.active)
+                .membership::<Root, Member, Account, _>(actor, key, self.user, self.active)
                 .await?;
             let role = (self.role)(&member)
                 .filter(|s| !s.trim().is_empty())
