@@ -3,6 +3,51 @@
 use super::{Column, Error, Expr, Filter, Key, Kind, Result, Scalar, Sql, Store, UuidKey};
 use crate::{Date, Decimal, LocalTime, UtcDateTime, db::Dialect};
 
+/// A literal accepted by a typed comparison. A borrowed string is copied
+/// into the query, and a required value can match an optional column.
+/// The result still passes through the declared type's storage codec.
+///
+/// ```compile_fail
+/// use nuages::data::Column;
+/// fn wrong_type<M>(quantity: Column<M, Option<i64>>) {
+///     quantity.eq("5");
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use nuages::data::Column;
+/// fn required<M>(name: Column<M, String>) {
+///     name.eq(None);
+/// }
+/// ```
+pub trait QueryLiteral<T: Store> {
+    fn into_literal(self) -> T;
+}
+
+impl<T: Store> QueryLiteral<T> for T {
+    fn into_literal(self) -> T {
+        self
+    }
+}
+
+impl<T: Store> QueryLiteral<Option<T>> for T {
+    fn into_literal(self) -> Option<T> {
+        Some(self)
+    }
+}
+
+impl<S: AsRef<str> + ?Sized> QueryLiteral<String> for &S {
+    fn into_literal(self) -> String {
+        self.as_ref().to_owned()
+    }
+}
+
+impl<S: AsRef<str> + ?Sized> QueryLiteral<Option<String>> for &S {
+    fn into_literal(self) -> Option<String> {
+        Some(self.into_literal())
+    }
+}
+
 /// Ordered comparisons on a nullable field take its non-null value type.
 /// NULL is tested using `is_null`/`is_not_null` and follows SQL three-valued logic.
 pub trait Ordered: Store {
@@ -53,23 +98,31 @@ pub(super) enum Operand {
     Column(&'static super::Field),
 }
 impl<M, T: Ordered> Column<M, T> {
-    fn compare(self, op: Compare, value: T::Bound) -> Filter<M> {
-        Filter::new(Expr::Compare(self.0, op, Operand::Value(value.scalar())))
+    fn compare(self, op: Compare, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
+        Filter::new(Expr::Compare(
+            self.0,
+            op,
+            Operand::Value(value.into_literal().scalar()),
+        ))
     }
-    pub fn lt(self, value: T::Bound) -> Filter<M> {
+    pub fn lt(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
         self.compare(Compare::Lt, value)
     }
-    pub fn lte(self, value: T::Bound) -> Filter<M> {
+    pub fn lte(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
         self.compare(Compare::Lte, value)
     }
-    pub fn gt(self, value: T::Bound) -> Filter<M> {
+    pub fn gt(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
         self.compare(Compare::Gt, value)
     }
-    pub fn gte(self, value: T::Bound) -> Filter<M> {
+    pub fn gte(self, value: impl QueryLiteral<T::Bound>) -> Filter<M> {
         self.compare(Compare::Gte, value)
     }
     /// Inclusive at both ends. Reversed bounds match no rows.
-    pub fn between(self, lower: T::Bound, upper: T::Bound) -> Filter<M> {
+    pub fn between(
+        self,
+        lower: impl QueryLiteral<T::Bound>,
+        upper: impl QueryLiteral<T::Bound>,
+    ) -> Filter<M> {
         self.gte(lower).and(self.lte(upper))
     }
     pub fn compare_column(self, op: Compare, other: Self) -> Filter<M> {
@@ -77,7 +130,7 @@ impl<M, T: Ordered> Column<M, T> {
     }
 }
 impl<M, T: Store> Column<M, T> {
-    pub fn ne(self, value: T) -> Filter<M> {
+    pub fn ne(self, value: impl QueryLiteral<T>) -> Filter<M> {
         !self.eq(value)
     }
 }

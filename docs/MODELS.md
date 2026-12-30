@@ -963,6 +963,8 @@ struct Showing {
 }
 ```
 
+문자열 열과 계산식은 `s.title.eq("Rust")`처럼 빌린 문자열을 받는다. 입력은 조회를 만들 때 복사한다. 선택 열은 `s.starts_at.eq(now)`와 `s.starts_at.eq(Some(now))`가 같으며, `eq(None)`은 `is_null()`과 같다. 범위 비교에는 NULL을 받지 않는다. 기존 `eq("Rust".into())`는 `eq("Rust")`로 쓰고, 파싱 결과를 바로 비교할 때는 `s.price.lte("12.00".parse::<Decimal<12, 2>>()?)`처럼 입력 타입을 지정한다.
+
 #### 문자 수와 문자열 검색
 
 ```rust
@@ -1252,7 +1254,7 @@ impl Product {
 }
 
 Product::TAGS.edit(&mut cmd, product.id)?.add(&tags).await?;
-let named = Tag::filter(|t| t.name.eq("Paper".into()));
+let named = Tag::filter(|t| t.name.eq("Paper"));
 let products = Product::query().filter(Product::TAGS.matching(&named)?);
 ```
 
@@ -1428,7 +1430,7 @@ let purchases = orders
 #### 부모를 한 번만 세는 관계 조건
 
 ```rust
-let paper = tags.refine(Tag::NAME.eq("Paper".to_owned()));
+let paper = tags.refine(Tag::NAME.eq("Paper"));
 let matching = links.refine(paper.referenced_by(ProductTag::TAG)?);
 let tagged = products.refine(matching.related(ProductTag::PRODUCT)?);
 let untagged = products.refine(!matching.related(ProductTag::PRODUCT)?);

@@ -450,7 +450,7 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
     const N: usize = 905;
     tx.insert_many((0..N).map(|_| show("Series", Some(host), None)).collect())
         .await?;
-    let shows = Query::new(Show::NAME.eq("Series".into()));
+    let shows = Query::new(Show::NAME.eq("Series"));
     let ids = tx.keys(&shows).await?;
     assert_eq!(ids.len(), N);
     tx.insert_many(

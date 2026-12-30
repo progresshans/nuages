@@ -359,12 +359,7 @@ pub(super) async fn exercise(
             .exists()
             .await?
     );
-    assert!(
-        !selected
-            .refine(Session::TITLE.eq("South".into()))
-            .exists()
-            .await?
-    );
+    assert!(!selected.refine(Session::TITLE.eq("South")).exists().await?);
     report.commit().await?;
 
     // The public API keeps its single search and flag. The desk's extra
