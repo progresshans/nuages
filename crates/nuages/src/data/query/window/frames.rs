@@ -319,7 +319,7 @@ impl<M: Model, S: Selection<M>, K: Selection<M>, W: WindowFunctions<M>> WindowRo
             return Err(Error::Invalid("JSON document partition"));
         }
         for order in &query.source.order {
-            readable::<M>(order.field())?;
+            readable::<M>(order.local_field()?)?;
         }
         let partition = fields
             .iter()

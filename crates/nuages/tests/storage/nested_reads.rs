@@ -497,6 +497,14 @@ async fn previews(app: &Application, data: &Directory) -> Result<()> {
     assert!(!pages[&data.second].has_next);
     assert!(pages[&missing].items.is_empty() && !pages[&missing].has_next);
     let speakers = [data.speaker];
+    // A related "id" must never be mistaken for the resource's local key.
+    let mut related = tx
+        .resource::<Note>(Note::NAME)?
+        .order_by(|n| n.talk.id.asc());
+    assert!(matches!(
+        nuages::data::assert_queries(0, related.count()).await,
+        Err(Error::Forbidden)
+    ));
     let anonymous = tx
         .resource::<Talk>("directory.Program")?
         .prefetch(Talk::SPEAKER, &speakers, 1)

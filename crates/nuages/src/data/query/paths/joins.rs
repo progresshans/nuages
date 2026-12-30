@@ -1,6 +1,6 @@
 //! Forward scalar paths share aliases for common prefixes. A path only
 //! touches directly readable models, and never broadens the source rows.
-use super::{Edge, Scope};
+use super::{Aliases, Edge, Scope};
 use crate::{
     Error, Result,
     app::ModelAccess,
@@ -12,6 +12,17 @@ use std::sync::Arc;
 pub(in crate::data) struct ScalarJoins {
     access: Arc<ModelAccess>,
     edges: Vec<(usize, Edge)>,
+}
+
+impl Aliases for ScalarJoins {
+    fn lookup(&self, parent: usize, edge: Edge) -> Option<usize> {
+        self.edges
+            .iter()
+            .position(|(source, join)| {
+                *source == parent && join.model == edge.model && join.via == edge.via
+            })
+            .map(|index| index + 1)
+    }
 }
 
 impl ScalarJoins {
@@ -34,11 +45,8 @@ impl ScalarJoins {
             if !self.access.direct.contains(&edge.model) {
                 return Err(Error::Forbidden);
             }
-            let existing = self.edges.iter().position(|(source, join)| {
-                *source == parent && join.model == edge.model && join.via == edge.via
-            });
-            parent = if let Some(index) = existing {
-                index + 1
+            parent = if let Some(level) = self.lookup(parent, edge) {
+                level
             } else {
                 self.edges.push((parent, edge));
                 self.edges.len()
@@ -54,18 +62,41 @@ impl ScalarJoins {
         organization: Option<Scope>,
     ) -> Result<()> {
         for (index, (parent, edge)) in self.edges.iter().enumerate() {
-            let level = index + 1;
-            sql.push(format!(
-                " LEFT JOIN {} AS q{level} ON q{level}.id = q{parent}.{}",
-                ident(edge.table),
-                ident(edge.via.column),
-            ));
-            // The target scope stays in ON. In WHERE it would remove
-            // parents with an absent or out-of-scope reference.
-            if let Some((field, key)) = (edge.restriction)(organization)? {
-                sql.push(format!(" AND q{level}.{} = ", ident(field.column)));
-                bind_key(sql, key, dialect, field.native);
-            }
+            edge.left_join(sql, dialect, organization, *parent, index + 1)?;
+        }
+        Ok(())
+    }
+}
+
+impl Edge {
+    pub(super) fn left_join(
+        self,
+        sql: &mut Statement,
+        dialect: Dialect,
+        organization: Option<Scope>,
+        parent: usize,
+        level: usize,
+    ) -> Result<()> {
+        sql.push(format!(
+            " LEFT JOIN {} AS q{level} ON q{level}.id = q{parent}.{}",
+            ident(self.table),
+            ident(self.via.column),
+        ));
+        // The target scope stays in ON. In WHERE it would remove
+        // parents with an absent or out-of-scope reference.
+        self.restrict(sql, dialect, organization, level)
+    }
+
+    pub(super) fn restrict(
+        self,
+        sql: &mut Statement,
+        dialect: Dialect,
+        organization: Option<Scope>,
+        level: usize,
+    ) -> Result<()> {
+        if let Some((field, key)) = (self.restriction)(organization)? {
+            sql.push(format!(" AND q{level}.{} = ", ident(field.column)));
+            bind_key(sql, key, dialect, field.native);
         }
         Ok(())
     }
