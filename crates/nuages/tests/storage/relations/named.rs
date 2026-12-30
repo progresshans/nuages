@@ -1,7 +1,7 @@
 //! Named rows reuse the scopes, joins, batches and target order of the
 //! explicit eager plans on the same fixture.
 use super::*;
-use nuages::data::{assert_queries, measure_queries};
+use nuages::data::{ManyToMany, assert_queries, measure_queries};
 
 projection! {
     #[derive(Debug, PartialEq)]
@@ -33,9 +33,9 @@ projection! {
     Program for Show {
         name as title,
         // Declaration order does not force a collection into the parent JOIN.
-        #[from_query(many = Ticket, via = show, query = valid)]
-        seats: Vec<Seat>,
-        #[from_query(one = Speaker, query = listed)]
+        #[from_query(query = valid)]
+        seats: Vec<Seat> via show,
+        #[from_query(query = listed)]
         lead: Option<Person>,
         id,
         #[from_query(many = Speaker, through(Appearance, show, speaker), query = guests, links = lineup)]
@@ -46,6 +46,7 @@ projection! {
 projection! {
     Slot for Appearance {
         slot,
+        show: Meeting,
         #[from_query(one = Speaker, query = listed)]
         speaker: Option<Person>,
     }
@@ -62,17 +63,33 @@ projection! {
 projection! {
     Meeting for Show {
         id,
-        #[from_query(one = Speaker, query = listed)]
+        #[from_query(query = listed)]
         lead: Option<Person>,
     }
 }
 
+const SHOWS: ManyToMany<Speaker, Appearance, Show> =
+    ManyToMany::new(Appearance::SPEAKER, Appearance::SHOW);
+
 projection! {
     Schedule for Speaker {
         name,
-        #[from_query(many = Show, through(Appearance, speaker, show), links = lineup)]
-        shows: Vec<Meeting>,
+        #[from_query(links = lineup)]
+        shows: Vec<Meeting> through SHOWS,
     }
+}
+
+projection! {
+    Pass for Ticket { seat, show as event: Option<Meeting> }
+}
+
+#[derive(FromQuery)]
+#[from_query(Appearance)]
+struct Confirmed {
+    #[from_query(column = slot)]
+    _slot: Option<i64>,
+    #[from_query(one, query = listed)]
+    speaker: Person,
 }
 
 #[queryset(Show)]
@@ -160,6 +177,7 @@ pub(super) async fn program(
     shows: &Query<Show>,
     ids: [Key<Show>; 4],
 ) -> Result<()> {
+    nested(tx, ids).await?;
     // A joined child keeps its payload even if the optional target was
     // filtered out. A real target with a NULL name remains distinguishable.
     let (lineups, stats) = measure_queries(shows.page_as::<Lineup>(tx, 1, 3)).await;
@@ -170,6 +188,11 @@ pub(super) async fn program(
     let acts = &lineups.items[0].appearances;
     assert_eq!(acts.len(), 3);
     assert_eq!(acts[0].slot, Some(1));
+    assert_eq!(acts[0].show.id, ids[0]);
+    assert_eq!(
+        acts[0].show.lead.as_ref().unwrap().name.as_deref(),
+        Some("Kim")
+    );
     assert_eq!(acts[0].speaker, Some(Person { name: None }));
     assert_eq!(
         acts[1].speaker.as_ref().unwrap().name.as_deref(),
@@ -244,6 +267,14 @@ pub(super) async fn program(
         assert_queries(0, Speaker::query().page_as::<Restricted>(tx, 1, 5)).await,
         Err(Error::Forbidden)
     ));
+    // An absent intermediate row cannot make a private grandchild readable.
+    projection!(PrivateShow for Show { id as _id, lead as _lead: Option<Restricted> });
+    projection!(PrivatePass for Ticket { seat as _seat, show as _show: Option<PrivateShow> });
+    let unassigned = Ticket::filter(|t| t.show.is_null());
+    assert!(matches!(
+        assert_queries(0, unassigned.page_as::<PrivatePass>(tx, 1, 1)).await,
+        Err(Error::Forbidden)
+    ));
     #[derive(FromQuery)]
     #[from_query(Review)]
     struct Protected {
@@ -253,6 +284,47 @@ pub(super) async fn program(
     assert!(matches!(
         assert_queries(0, Review::query().page_as::<Protected>(tx, 1, 5)).await,
         Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+async fn nested(tx: &mut Transaction, ids: [Key<Show>; 4]) -> Result<()> {
+    // Ticket -> Show -> Speaker. An absent parent, a filtered speaker and
+    // a visible speaker with a null name are three distinct shapes.
+    let tickets = Ticket::order_by(Ticket::SEAT.asc());
+    let (page, stats) = measure_queries(tickets.page_as::<Pass>(tx, 1, 6)).await;
+    let rows = page?.items;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 6));
+    assert_eq!(rows[0].seat, 1);
+    assert_eq!(rows[0].event.as_ref().unwrap().id, ids[0]);
+    assert_eq!(
+        rows[0]
+            .event
+            .as_ref()
+            .unwrap()
+            .lead
+            .as_ref()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Kim")
+    );
+    assert!(rows[3].event.as_ref().unwrap().lead.is_none());
+    assert!(rows[4].event.is_none());
+    assert_eq!(
+        rows[5].event.as_ref().unwrap().lead,
+        Some(Person { name: None })
+    );
+
+    // A required edge cannot silently drop a parent or invent a default
+    // result when the joined target is excluded by its own filter.
+    let acts = Appearance::query();
+    let first = assert_queries(1, acts.page_as::<Confirmed>(tx, 1, 2)).await?;
+    assert!(first.has_next);
+    assert_eq!(first.items[1].speaker.name.as_deref(), Some("Kim"));
+    assert!(matches!(
+        assert_queries(1, acts.page_as::<Confirmed>(tx, 2, 2)).await,
+        Err(Error::NotFound)
     ));
     Ok(())
 }

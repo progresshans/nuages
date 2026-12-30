@@ -75,9 +75,14 @@ struct Member {
     relation: Option<Type>,
 }
 
+mod kw {
+    syn::custom_keyword!(via);
+    syn::custom_keyword!(through);
+}
+
 impl Parse for Member {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        let attrs = Attribute::parse_outer(input)?;
+        let mut attrs = Attribute::parse_outer(input)?;
         let source = input.parse()?;
         let alias = if input.peek(Token![as]) {
             input.parse::<Token![as]>()?;
@@ -87,7 +92,17 @@ impl Parse for Member {
         };
         let relation = if input.peek(Token![:]) {
             input.parse::<Token![:]>()?;
-            Some(input.parse()?)
+            let ty = input.parse()?;
+            if input.peek(kw::via) {
+                input.parse::<kw::via>()?;
+                let key: Ident = input.parse()?;
+                attrs.push(syn::parse_quote!(#[from_query(via = #key)]));
+            } else if input.peek(kw::through) {
+                input.parse::<kw::through>()?;
+                let path = input.call(Path::parse_mod_style)?;
+                attrs.push(syn::parse_quote!(#[from_query(through = #path)]));
+            }
+            Some(ty)
         } else {
             None
         };
@@ -177,7 +192,7 @@ impl Projection {
             let mut field = Field::parse_named.parse2(quote! {
                 #(#attrs)* #rename #vis #output: ()
             })?;
-            let options = super::named::Options::parse(&field)?;
+            let options = super::named::Options::shorthand(&mut field, relation.as_ref())?;
             let related = options.one.is_some() || options.many.is_some();
             if sharing.read || sharing.dto {
                 if related {
@@ -209,17 +224,11 @@ impl Projection {
             }
             let mut slot = None;
             field.ty = match relation {
-                Some(ty) if related => ty,
-                Some(ty) => {
-                    return Err(Error::new_spanned(
-                        ty,
-                        "omit the type for a model column, or use #[from_query(one = ...)] or #[from_query(many = ...)] for a relationship",
-                    ));
-                }
+                Some(ty) => ty,
                 None if related => {
                     return Err(Error::new_spanned(
                         output,
-                        "specify Option<View> for one or Vec<View> for many",
+                        "specify View or Option<View> for one, or Vec<View> for many",
                     ));
                 }
                 None if options.display => syn::parse_quote!(::std::string::String),
