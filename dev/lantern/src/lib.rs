@@ -3,7 +3,7 @@
 mod desk;
 mod models;
 
-pub use desk::QUESTIONS;
+pub use desk::{QUESTIONS, suggestions};
 pub use models::*;
 use nuages::prelude::*;
 

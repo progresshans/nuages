@@ -1,8 +1,21 @@
-use crate::models::{Question, Topic};
+use crate::models::{Question, QuestionQueries, Topic};
 use nuages::prelude::*;
 
 schema!(TopicName for Topic, fields(id, name), read_only);
 pub const QUESTIONS: ResourceHandle<Question> = ResourceHandle::new("desk.questions");
+
+/// Reuse either the authorized list view or its snapshot in a compact picker.
+pub async fn suggestions(
+    questions: impl ReadScope<Question>,
+    term: &str,
+) -> Result<Vec<(Key<Question>, String)>> {
+    questions
+        .matching_subject(term)
+        .order_by(|q| q.id)
+        .values(|q| (q.id, q.subject))
+        .limit(5)
+        .await
+}
 
 pub(super) fn install(app: App) -> App {
     app.mount(topics()).mount(questions())
