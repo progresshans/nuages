@@ -14,7 +14,7 @@ pub struct AnnotationOutput;
 
 #[doc(hidden)]
 pub struct AnnotationSource<M, A> {
-    query: Query<M>,
+    query: QuerySet<M>,
     annotations: A,
 }
 
@@ -44,7 +44,7 @@ impl<M: Model, A: Annotations<M>> QueryScope<M> for Annotated<M, A> {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// Compute independent related values in the parent SELECT, without
     /// multiplying rows across collections. The selector runs once.
     pub fn annotate<A: Annotations<M>>(

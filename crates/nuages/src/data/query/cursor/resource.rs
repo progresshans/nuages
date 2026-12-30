@@ -2,12 +2,12 @@
 //! can advance the internal scan, never the caller's continuation.
 use super::super::{Conn, Joined, ReadColumns, SelectedRow, decode_join};
 use super::{
-    CursorKey, CursorPage, Dialect, Error, Field, Json, Mac, Model, Projection, Query, Result, Row,
-    Signer, Sort, Sql, decode, encode, order, scalar, signer, window,
+    CursorKey, CursorPage, Dialect, Error, Field, Json, Mac, Model, Projection, QuerySet, Result,
+    Row, Signer, Sort, Sql, decode, encode, order, scalar, signer, window,
 };
 
 pub(crate) struct ResourceCursor<'a, M> {
-    query: &'a Query<M>,
+    query: &'a QuerySet<M>,
     fields: Vec<Sort>,
     key: &'a CursorKey,
     after: Option<&'a str>,
@@ -15,7 +15,7 @@ pub(crate) struct ResourceCursor<'a, M> {
     scope: (&'a str, Option<i64>),
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     pub(crate) fn resource_cursor<'a>(
         &'a self,
         key: &'a CursorKey,

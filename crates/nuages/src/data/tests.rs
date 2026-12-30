@@ -1,6 +1,6 @@
 use super::Assignment;
 use crate as cloud;
-use cloud::data::{Change, Filter, Key, Migrations, Model as Record, Query, Ref, Revision};
+use cloud::data::{Change, Filter, Key, Migrations, Model as Record, QuerySet, Ref, Revision};
 use cloud::{Error, Result, db::Conn};
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -60,7 +60,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     assert_eq!(first.apply(db.sqlite()).await?, 1);
     assert_eq!(first.apply(db.sqlite()).await?, 0);
     assert!(!Tag::NAME.field().readable);
-    let all = Query::<Tag>::new(Filter::all());
+    let all = QuerySet::<Tag>::new(Filter::all());
     let text = "한😀".repeat(30);
     let existing =
         insert::<Tag>(&mut db, TagCreate { name: text.clone() }.into_assignments()).await?;
@@ -132,7 +132,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     assert!(complete && plan.contains("ADD COLUMN"));
     assert!(!plan.contains("DROP TABLE"));
     assert_eq!(next.apply(db.sqlite()).await?, 1);
-    let tags = Query::<v2::Tag>::new(Filter::all());
+    let tags = QuerySet::<v2::Tag>::new(Filter::all());
     let kept = tags.one_on(&mut db).await?;
     assert_eq!(
         (kept.id.get(), &kept.name, kept.slug),
@@ -193,7 +193,7 @@ async fn history_tampering_drift_and_unsupported_changes_stop_without_data_loss(
         Err(Error::Schema(_))
     ));
     assert_eq!(
-        Query::<v2::Tag>::new(Filter::all())
+        QuerySet::<v2::Tag>::new(Filter::all())
             .get_on(&mut db, saved.id)
             .await?
             .name,
@@ -320,7 +320,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert!(!Article::VERSION.field().create);
     assert_eq!(draft.version, Revision::INITIAL);
     assert_eq!(draft.value(Article::AUTHOR.field()), json!("1"));
-    let all = Query::new(Filter::all());
+    let all = QuerySet::new(Filter::all());
     let approved = all
         .update_on(
             &mut db,
@@ -349,7 +349,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     let scope = Article::PUBLISHED
         .eq(true)
         .or(Article::AUTHOR.belongs_to(a));
-    let visible = Query::new(scope.clone()).order_by_expr(Article::ID.desc());
+    let visible = QuerySet::new(scope.clone()).order_by_expr(Article::ID.desc());
     let joined = visible
         .page_with(
             &mut db,
@@ -395,10 +395,11 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
             .await?,
         1
     );
-    let parents = Query::<Author>::new(Filter::related(Article::AUTHOR, scope.clone().and(drafts)));
+    let parents =
+        QuerySet::<Author>::new(Filter::related(Article::AUTHOR, scope.clone().and(drafts)));
     assert_eq!(parents.keys_on(&mut db).await?, vec![a]);
     assert_eq!(
-        Query::<Author>::new(Filter::related(Article::AUTHOR, scope))
+        QuerySet::<Author>::new(Filter::related(Article::AUTHOR, scope))
             .keys_on(&mut db)
             .await?,
         vec![a, b]
@@ -517,7 +518,7 @@ async fn managed_tables_reject_modified_behavior_and_broken_account_references()
         .await?;
     history.check(db.sqlite()).await?;
     assert_eq!(
-        Query::<Article>::new(Filter::all())
+        QuerySet::<Article>::new(Filter::all())
             .one_on(&mut db)
             .await?
             .author
@@ -649,14 +650,14 @@ async fn default_rows_nullable_sort_and_updates_that_leave_the_scope() -> Result
             Slot::LABEL.set(None),
         ])
         .await?;
-    let all = Query::<Slot>::new(Filter::all());
+    let all = QuerySet::<Slot>::new(Filter::all());
     for (order, ids) in [
         (Slot::LABEL.asc(), [a.id, b.id, first.id, last.id]),
         (Slot::LABEL.desc(), [b.id, a.id, first.id, last.id]),
     ] {
         assert_eq!(tx.keys(&all.clone().order_by_expr(order)).await?, ids);
     }
-    let tagged = Query::new(Slot::TAG.eq(Some(Ref::new(tag.id))));
+    let tagged = QuerySet::new(Slot::TAG.eq(Some(Ref::new(tag.id))));
     let clear = || vec![Slot::TAG.set(None), Slot::VISIBLE.set(None)];
     let changed = tx.update(&tagged, a.id, None, clear()).await?;
     assert_eq!(
@@ -686,7 +687,7 @@ async fn failed_cover_detach_prevents_committing_a_caught_delete_error() -> Resu
     let saved = tx.insert::<Tag>(vec![Tag::NAME.set("keep".into())]).await?;
     tx.commit().await?;
 
-    let all = Query::<Tag>::new(Filter::all());
+    let all = QuerySet::<Tag>::new(Filter::all());
     let mut tx = app.transaction().await?;
     // Within only this SQLite test transaction, fail the lookup made after
     // deleting the owner. The failed commit must undo the entire transaction.
@@ -728,7 +729,7 @@ fn membership_and_resource_queries_must_agree_on_the_root() -> Result<()> {
     assert!(check(Access::SPONSOR, Access::ACTIVE).is_err());
     assert!(check(Access::USER, Column::__new(Access::PENDING.field())).is_err());
 
-    let query = Query::<Access>::new(Filter::all());
+    let query = QuerySet::<Access>::new(Filter::all());
     assert!(matches!(
         query.clone().for_organization(None),
         Err(Error::Forbidden)

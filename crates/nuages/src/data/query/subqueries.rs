@@ -55,7 +55,7 @@ enum LinkKind {
     },
 }
 
-// Keep every nested model visible to Query::all_relations. It checks direct
+// Keep every nested model visible to QuerySet::all_relations. It checks direct
 // access before reads and freezes match sets for same-table writes.
 pub(super) struct Link {
     kind: LinkKind,
@@ -210,7 +210,7 @@ impl<M> Filter<M> {
 /// inner order and the model's primary key as the final tie-breaker.
 #[must_use]
 pub struct Subquery<'q, P, C> {
-    query: &'q Query<C>,
+    query: &'q QuerySet<C>,
     // Reusing a correlated selection for several filters or annotations
     // must not copy each comparison. Only a new branch mutates the list.
     pairs: Arc<Vec<Pair>>,
@@ -227,7 +227,7 @@ impl<P, C> Clone for Subquery<'_, P, C> {
     }
 }
 
-impl<C: Model> Query<C> {
+impl<C: Model> QuerySet<C> {
     // Validate the caller's terms before adding the transaction's mandatory
     // scope. Scope columns are allowed to be hidden from projections.
     pub(super) fn validate_child(&self) -> Result<()> {
@@ -358,7 +358,11 @@ impl<'q, P: Model, C: Model> Subquery<'q, P, C> {
 
 impl<P: Model, T: Store + 'static> Column<P, T> {
     /// Match this column against one column of another query.
-    pub fn in_query<C: Model>(self, query: &Query<C>, column: Column<C, T>) -> Result<Filter<P>> {
+    pub fn in_query<C: Model>(
+        self,
+        query: &QuerySet<C>,
+        column: Column<C, T>,
+    ) -> Result<Filter<P>> {
         query.subquery::<P>().contains(column, self)
     }
 }

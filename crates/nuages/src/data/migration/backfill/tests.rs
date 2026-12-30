@@ -250,7 +250,7 @@ pub(in crate::data::migration) async fn exercise(
 
     let app = project.start().await?;
     let mut tx = app.transaction().await?;
-    let all = Query::<Price>::new(Filter::all());
+    let all = QuerySet::<Price>::new(Filter::all());
     let rows = tx.all(&all).await?;
     assert_eq!(rows.len(), 4);
     for (price, n) in rows.iter().zip([i64::MIN, 40, 0, i64::MAX]) {

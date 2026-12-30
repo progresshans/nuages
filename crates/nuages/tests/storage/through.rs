@@ -88,7 +88,7 @@ projection! {
         friends: Vec<Name>,
     }
 }
-fn active_members() -> Query<Person> {
+fn active_members() -> QuerySet<Person> {
     Person::filter(|p| p.active)
 }
 
@@ -283,7 +283,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     assert!(matches!(tx.commit().await, Err(Error::Storage)));
     let mut tx = app.transaction().await?;
     assert_eq!(
-        tx.one(&Query::new(Mentor::TEACHER.belongs_to(author)))
+        tx.one(&QuerySet::new(Mentor::TEACHER.belongs_to(author)))
             .await?
             .pupil
             .id(),

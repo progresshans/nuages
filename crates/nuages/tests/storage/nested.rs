@@ -63,7 +63,7 @@ pub(super) async fn exercise(app: &Application, root: &Path, engine: &str) -> Re
             .await;
         assert!(matches!(failed, Err(Error::Duplicate)));
         // PostgreSQL must also leave its aborted statement state here.
-        assert_eq!(inner.count(&Query::<Seat>::new(Filter::all())).await?, 1);
+        assert_eq!(inner.count(&QuerySet::<Seat>::new(Filter::all())).await?, 1);
         note(inner, &log, "inside")?;
         Ok(seat.id)
     }))
@@ -119,7 +119,7 @@ async fn statement_errors(app: &Application, team: Key<Team>, postgres: bool) ->
         let mut verify = app.transaction().await?;
         verify.scope(team)?;
         assert_eq!(
-            verify.exists(&Query::new(Seat::ID.eq(id))).await?,
+            verify.exists(&QuerySet::new(Seat::ID.eq(id))).await?,
             !postgres
         );
         assert_eq!(
@@ -140,7 +140,7 @@ async fn statement_errors(app: &Application, team: Key<Team>, postgres: bool) ->
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        tx.one(&Query::<Seat>::new(Filter::none())).await,
+        tx.one(&QuerySet::<Seat>::new(Filter::none())).await,
         Err(Error::NotFound)
     ));
     let child = tx
@@ -159,7 +159,7 @@ async fn statement_errors(app: &Application, team: Key<Team>, postgres: bool) ->
     verify.scope(team)?;
     assert_eq!(
         verify
-            .get(&Query::<Seat>::new(Filter::all()), id)
+            .get(&QuerySet::<Seat>::new(Filter::all()), id)
             .await?
             .code,
         "survives"
@@ -172,7 +172,7 @@ async fn statement_errors(app: &Application, team: Key<Team>, postgres: bool) ->
 async fn deadlock(app: &Application, a: Key<Team>, b: Key<Team>) -> Result<()> {
     let mut left = app.transaction().await?;
     let mut right = app.transaction().await?;
-    let all = Query::<Team>::new(Filter::all());
+    let all = QuerySet::<Team>::new(Filter::all());
     left.lock(&all, a).await?;
     right.lock(&all, b).await?;
     let locks = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -193,7 +193,11 @@ async fn deadlock(app: &Application, a: Key<Team>, b: Key<Team>) -> Result<()> {
     ));
     assert!(matches!(victim.commit().await, Err(Error::Storage)));
     let mut verify = app.transaction().await?;
-    assert!(!verify.exists(&Query::new(Team::NAME.eq(escaped))).await?);
+    assert!(
+        !verify
+            .exists(&QuerySet::new(Team::NAME.eq(escaped)))
+            .await?
+    );
     verify.rollback().await
 }
 
@@ -260,7 +264,7 @@ async fn command(app: &Application, _root: &Path, team: Key<Team>, seat: Key<Sea
     let mut cmd = app.command(owner).await?;
     cmd.scope(team)?;
     let request = cmd.request_id().to_owned();
-    let seats = Query::<Seat>::new(Filter::all());
+    let seats = QuerySet::<Seat>::new(Filter::all());
     assert_eq!(cmd.keys(&seats).await?, [seat]);
     #[cfg(feature = "images")]
     cmd.attach(seat, outer).await?;

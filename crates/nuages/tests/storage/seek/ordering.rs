@@ -23,7 +23,7 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
         assert_eq!(actual, expected);
         assert!(after.is_none());
     }
-    let entries = Query::new(Entry::GROUP.eq(1));
+    let entries = QuerySet::new(Entry::GROUP.eq(1));
     let weight = Entry::WEIGHT.desc().nulls_first();
     let first = entries.clone().order_by_expr((weight, Entry::LABEL.asc()));
     let last = entries

@@ -279,7 +279,7 @@ mod scoped {
             let mut tx = app.transaction().await?;
             tx.scope(office)?;
             tx.update(
-                &Query::new(Grant::ACCOUNT.belongs_to(id)),
+                &QuerySet::new(Grant::ACCOUNT.belongs_to(id)),
                 grant.id,
                 None,
                 vec![field.set(false)],

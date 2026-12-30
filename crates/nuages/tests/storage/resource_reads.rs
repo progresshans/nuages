@@ -204,7 +204,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     initial.migrations().make()?;
     initial.migration_command("apply").await?;
     let app = initial.start().await?;
-    let all = Query::<Item>::new(Filter::all());
+    let all = QuerySet::<Item>::new(Filter::all());
     let mut tx = app.transaction().await?;
     let mut ids = Vec::new();
     for (title, listed) in [

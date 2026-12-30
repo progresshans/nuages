@@ -112,7 +112,7 @@ pub(super) async fn record(mut view: WriteView<Product>) -> Result<Saved<Product
     view.save().await
 }
 
-fn movements(product: Key<Product>) -> Query<Movement> {
+fn movements(product: Key<Product>) -> QuerySet<Movement> {
     // The product lock serializes ID allocation for its movements. A clock
     // adjustment may change displayed timestamps, never the balance sequence.
     Movement::filter(|m| m.product.belongs_to(product)).order_by(|m| m.id.asc())

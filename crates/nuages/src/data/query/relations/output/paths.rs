@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
     app::ModelAccess,
     data::{
-        Date, Decimal, Entity, JsonDocument, Key, LocalTime, Model, Query, Ref, Revision, Row,
+        Date, Decimal, Entity, JsonDocument, Key, LocalTime, Model, QuerySet, Ref, Revision, Row,
         Store, Transaction, UtcDateTime, UuidKey, UuidRef,
         paths::{FieldPath, OptionalValue, Path, Root, ScalarJoins, Slot as PathSlot},
     },
@@ -17,7 +17,7 @@ pub(crate) struct StorageValues<'a, S> {
     access: Arc<ModelAccess>,
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     pub(crate) fn storage_values<'a, S: Projected<M>>(
         &'a self,
         columns: &'a S,

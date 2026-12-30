@@ -1,7 +1,7 @@
 //! One real migration chain for SQLite and the isolated server suites.
 use crate::{
     App, Date, Decimal, Error, LocalTime, Result, UtcDateTime,
-    data::{Filter, Migrations, Model, Query, Upgrade, UuidKey},
+    data::{Filter, Migrations, Model, QuerySet, Upgrade, UuidKey},
     db::{self, Pool},
 };
 use std::path::Path;
@@ -96,7 +96,7 @@ pub(in crate::data::migration) async fn exercise(
 
     let running = typed.start().await?;
     let mut tx = running.transaction().await?;
-    let slots = Query::<Slot>::new(Filter::all());
+    let slots = QuerySet::<Slot>::new(Filter::all());
     let row = tx.get(&slots, KEY.parse::<UuidKey<Slot>>()?).await?;
     assert_eq!(row.amount.to_string(), "-999.99");
     assert_eq!(row.day_no.to_string(), "1969-12-31");

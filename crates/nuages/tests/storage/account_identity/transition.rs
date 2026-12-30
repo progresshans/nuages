@@ -190,7 +190,7 @@ async fn transition(url: Option<String>) -> Result<()> {
     let member = cmd.membership(team, Access::USER, Access::ENABLED).await?;
     assert_eq!(member.id.to_string(), membership);
     assert_eq!(member.user.id(), id);
-    let all = Query::<Mention>::new(Filter::all());
+    let all = QuerySet::<Mention>::new(Filter::all());
     assert!(
         cmd.get(&all, absent.parse::<UuidKey<Mention>>()?)
             .await?

@@ -1,7 +1,7 @@
 //! Set operations for the validated through handle. Only bound keys and
 //! registered columns reach the statements below.
 use super::{
-    Assignment, Conn, Field, Model, Node, ObjectId, Query, RecordKey, Row, Sql, Store,
+    Assignment, Conn, Field, Model, Node, ObjectId, QuerySet, RecordKey, Row, Sql, Store,
     batch::{GROUP_BINDS, insert_many},
     bind_key, db, ident,
     relations::batch_width,
@@ -27,7 +27,7 @@ pub(super) fn restrict_keys(
     sql.push(")");
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// Keys arrive in canonical order without duplicates. Project only the
     /// key even when a parent or target has large text or document columns.
     pub(in crate::data) async fn lock_link_keys(

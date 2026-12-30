@@ -240,7 +240,7 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
             });
             quote!(#fields)
         } else {
-            setup.extend(quote! { let #targets: #rt::Query<#target> = #source; });
+            setup.extend(quote! { let #targets: #rt::QuerySet<#target> = #source; });
             quote!(<#target as #rt::Model>::cols())
         };
         if opts.one.is_some() {
@@ -281,7 +281,7 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
                 let links = format_ident!("__nuages_links_{i}");
                 let link_query = query(&rt, model, &opts.links);
                 setup.extend(quote! {
-                    let #links: #rt::Query<#model> = #link_query;
+                    let #links: #rt::QuerySet<#model> = #link_query;
                     #rt::ProjectionRoot::check_input(&#links)?;
                 });
                 batches.push(quote! {
@@ -390,7 +390,7 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
                 }
 
                 async fn __page(
-                    __nuages_query: &#rt::Query<#model>, __nuages_tx: &mut #rt::Transaction,
+                    __nuages_query: &#rt::QuerySet<#model>, __nuages_tx: &mut #rt::Transaction,
                     __nuages_window: #rt::ProjectionWindow, __nuages_require_one: bool,
                 ) -> #rt::Result<#rt::Page<Self>> {
                     #body

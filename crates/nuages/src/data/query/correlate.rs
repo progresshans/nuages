@@ -1,8 +1,8 @@
 //! Independent correlated aggregates and top rows. Projecting a second
 //! collection cannot change the count or total of the first one.
 use super::{
-    Column, Field, Marker, Measure, Model, Page, Projection, Query, Relation, Row, ScalarSubquery,
-    Selection, Sql, Store,
+    Column, Field, Marker, Measure, Model, Page, Projection, QuerySet, Relation, Row,
+    ScalarSubquery, Selection, Sql, Store,
     aggregate::{AggregateColumn, AggregateInput, Spec, Term, check_binds},
     db, decode_page, ident, paging, relations,
 };
@@ -26,7 +26,7 @@ enum Output<I> {
 /// A single result from the visible children of a parent. A scalar
 /// subquery is evaluated in the database alongside the parent page.
 pub struct Correlated<'q, P, C, T, I = AggregateColumn> {
-    query: &'q Query<C>,
+    query: &'q QuerySet<C>,
     via: &'static Field,
     validate: fn(&'static Field) -> Result<()>,
     output: Output<I>,
@@ -47,7 +47,7 @@ impl<P, C, T, I: Clone> Clone for Correlated<'_, P, C, T, I> {
     }
 }
 
-impl<C: Model> Query<C> {
+impl<C: Model> QuerySet<C> {
     fn correlate<P: Model, T, I, R: Relation<P> + Store + 'static>(
         &self,
         via: Column<C, R>,
@@ -217,7 +217,7 @@ impl AnnotationPlan {
     // annotations to the same authorized parent query before pagination.
     fn compile<M: Model, A: Annotations<M>>(
         tx: &mut Transaction,
-        parent: &Query<M>,
+        parent: &QuerySet<M>,
         annotations: &A,
         columns: Option<String>,
         window: ProjectionSpan,

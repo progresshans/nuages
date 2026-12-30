@@ -3,7 +3,7 @@
 use super::Transaction;
 use crate::{
     Error, Result,
-    data::{Column, Field, Filter, Model, Query, RecordKey, Relation, Store},
+    data::{Column, Field, Filter, Model, QuerySet, RecordKey, Relation, Store},
 };
 use std::collections::BTreeSet;
 
@@ -19,12 +19,12 @@ pub struct RelationChanges {
 /// in the same transaction. The handle never commits the transaction.
 pub struct Through<'a, P: Model, L, T> {
     tx: &'a mut Transaction,
-    parents: Query<P>,
+    parents: QuerySet<P>,
     parent: P::Id,
-    links: Query<L>,
+    links: QuerySet<L>,
     from: &'static Field,
     to: &'static Field,
-    targets: Query<T>,
+    targets: QuerySet<T>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,11 +45,11 @@ impl Transaction {
     /// Wrap recoverable operations in [Self::savepoint].
     pub fn through<P: Model, L: Model, T: Model>(
         &mut self,
-        parents: &Query<P>,
+        parents: &QuerySet<P>,
         parent: impl RecordKey<P>,
         from: Column<L, impl Relation<P> + Store + 'static>,
         to: Column<L, impl Relation<T> + Store + 'static>,
-        targets: &Query<T>,
+        targets: &QuerySet<T>,
     ) -> Result<Through<'_, P, L, T>> {
         self.require_write()?;
         self.authorize::<L>()?;
@@ -86,7 +86,7 @@ impl Transaction {
             return Err(Error::Invalid("through links require a unique pair"));
         }
         let parent = parent.into();
-        let links = Query::new(Filter::<L>::eq(from, parent.json())?).in_scope(self.scope)?;
+        let links = QuerySet::new(Filter::<L>::eq(from, parent.json())?).in_scope(self.scope)?;
         Ok(Through {
             tx: self,
             parents,

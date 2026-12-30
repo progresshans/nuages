@@ -14,7 +14,8 @@ use crate::{
     app::Registry,
     auth::Actor,
     data::{
-        Column, Field, JoinedLeaf, ListWindow, Model, ObjectId, Query, RecordKey, Relation, Store,
+        Column, Field, JoinedLeaf, ListWindow, Model, ObjectId, QuerySet, RecordKey, Relation,
+        Store,
     },
     db::Conn,
     spec::Fields,
@@ -217,7 +218,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         keys: &[M::Id],
         access: KeyAccess<'_>,
     ) -> Result<Batch> {
@@ -280,14 +281,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     // Pickers and nested projections must resolve a key in the same
     // scope. The caller checks the projected id and fields for this row.
-    pub(super) fn target_query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
-        Query::new(self.visibility(actor)?)
+    pub(super) fn target_query(&self, actor: Option<&Actor>) -> Result<QuerySet<M>> {
+        QuerySet::new(self.visibility(actor)?)
             .for_organization(actor.and_then(Actor::selected_organization))
     }
 
     pub(super) async fn find_target(
         conn: &mut Conn,
-        query: Query<M>,
+        query: QuerySet<M>,
         id: ObjectId,
         locked: bool,
     ) -> Result<Option<M>> {

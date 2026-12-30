@@ -563,16 +563,13 @@ pub struct ModelSource<M> {
     pub(super) fetch_mode: super::FetchMode,
 }
 
-/// Storage query spelling retained for low-level transaction callers.
-pub type Query<M> = QuerySet<M>;
-
-impl<M> Clone for Query<M> {
+impl<M> Clone for QuerySet<M> {
     fn clone(&self) -> Self {
         self.branch(None)
     }
 }
 
-impl<M> Query<M> {
+impl<M> QuerySet<M> {
     // Copy only the handles to immutable predicates. Collecting once leaves
     // space for the new condition even when the base filters fill their Vec.
     fn branch(&self, extra: Option<Filter<M>>) -> Self {
@@ -587,7 +584,7 @@ impl<M> Query<M> {
     }
 }
 
-impl<M: Entity> Query<M> {
+impl<M: Entity> QuerySet<M> {
     pub fn new(scope: Filter<M>) -> Self {
         Self::from_source(ModelSource {
             organization: None,
@@ -655,7 +652,7 @@ impl<M: Entity> Query<M> {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     fn predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" WHERE ");
         self.conditions(sql, dialect, 0)
@@ -1176,7 +1173,7 @@ async fn read_written<M: Model>(
     id: M::Id,
     organization: Option<Scope>,
 ) -> Result<M> {
-    Query::<M>::new(Filter::all())
+    QuerySet::<M>::new(Filter::all())
         .in_scope(organization)?
         .get_for_update(conn, id)
         .await
@@ -1220,7 +1217,7 @@ fn decode_window<T>(
     Ok((items, has_next))
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// Bind a plan to the current organization, including its subqueries.
     pub(crate) fn for_organization(
         self,

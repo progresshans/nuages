@@ -182,7 +182,7 @@ pub(super) async fn check(app: &Application, previous: Previous, password: &str)
     } = previous;
     let mut tx = app.snapshot().await?;
     tx.scope(org)?;
-    let row = tx.one(&Query::<Purchase>::new(Filter::all())).await?;
+    let row = tx.one(&QuerySet::<Purchase>::new(Filter::all())).await?;
     assert_eq!(row.id.get(), order);
     assert_eq!(row.total_minor, 450);
     assert_eq!(row.currency, "KRW");

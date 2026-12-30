@@ -1,8 +1,8 @@
 //! Typed reductions. Values are aggregated at the source row's grain.
 //! A group key and its metrics share the same scoped WHERE expression.
 use super::{
-    Column, Field, Filter, Kind, Marker, Model, Node, Ordered, Query, Row, Sql, SqlFunction, Store,
-    ValueExpr,
+    Column, Field, Filter, Kind, Marker, Model, Node, Ordered, QuerySet, Row, Sql, SqlFunction,
+    Store, ValueExpr,
     change::{read_result, readable},
     db, ident, predicate, relations,
 };
@@ -529,7 +529,7 @@ impl Transaction {
     /// Reduce all matching rows in one statement, without a GROUP BY.
     pub async fn aggregate<M: Model, A: Measures<M>>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         measures: A,
     ) -> Result<A::Output> {
         let query = self.prepare(query)?;
@@ -539,7 +539,7 @@ impl Transaction {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     pub(crate) async fn reduce<A: Measures<M>>(
         &self,
         conn: &mut db::Conn,

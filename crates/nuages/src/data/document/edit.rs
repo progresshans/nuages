@@ -3,7 +3,7 @@
 use super::{JsonDocument, JsonSegment, MAX_DEPTH, TOO_DEEP, validate};
 use crate::{
     Error, Result,
-    data::{Column, Model, Query, RecordKey, Revision, Store, Transaction, query},
+    data::{Column, Model, QuerySet, RecordKey, Revision, Store, Transaction, query},
 };
 use serde_json::Value;
 
@@ -130,7 +130,7 @@ impl Transaction {
     /// regular update first. See [JsonPatch] for edit semantics.
     pub async fn patch_json<M: Model, T: JsonField>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: impl RecordKey<M>,
         expected: Option<Revision>,
         column: Column<M, T>,

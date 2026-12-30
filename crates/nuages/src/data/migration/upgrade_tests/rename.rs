@@ -3,7 +3,7 @@ pub(in crate::data::migration) mod constrained;
 
 use crate::{
     App, Date, Decimal, Error, JsonDocument, LocalTime, Result, UtcDateTime,
-    data::{Filter, Key, Model, Query, Upgrade},
+    data::{Filter, Key, Model, QuerySet, Upgrade},
     db::{self, Pool},
 };
 use std::{fs, path::Path};
@@ -152,7 +152,7 @@ pub(in crate::data::migration) async fn exercise(
     let running = new.start().await?;
     let mut tx = running.transaction().await?;
     let rows = tx
-        .all(&Query::new(Filter::all()).order_by_expr(Show::ID.asc()))
+        .all(&QuerySet::new(Filter::all()).order_by_expr(Show::ID.asc()))
         .await?;
     assert_eq!(rows.len(), 3);
     let one = &rows[0];

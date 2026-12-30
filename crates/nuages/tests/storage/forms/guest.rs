@@ -174,7 +174,11 @@ async fn a_delayed_guest_insert_rechecks_a_revoked_browser_inside_the_write() ->
     revoked?;
     reply?.expect_status(403);
     let mut tx = app.transaction().await?;
-    assert_eq!(tx.count(&Query::<Submission>::new(Filter::all())).await?, 2);
+    assert_eq!(
+        tx.count(&QuerySet::<Submission>::new(Filter::all()))
+            .await?,
+        2
+    );
     tx.rollback().await?;
     app.close().await;
     Ok(())

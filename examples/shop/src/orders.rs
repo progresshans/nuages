@@ -187,7 +187,7 @@ pub(crate) async fn reserve(
 
     // Normalization deduplicates and sorts the keys before taking any
     // product locks. Validate every locked snapshot before the stock write.
-    let products = Query::<Product>::new(Filter::all());
+    let products = QuerySet::<Product>::new(Filter::all());
     let keys = intent
         .quantities
         .keys()
@@ -334,7 +334,7 @@ fn receipt_from<L: Borrow<Line>>(
 }
 
 async fn read_receipt(cmd: &mut Command, order: Purchase) -> Result<Receipt> {
-    let query = Query::new(Line::PURCHASE.belongs_to(order.id));
+    let query = QuerySet::new(Line::PURCHASE.belongs_to(order.id));
     receipt(order, cmd.all(&query).await?)
 }
 

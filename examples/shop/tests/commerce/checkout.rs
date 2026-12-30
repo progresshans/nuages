@@ -351,7 +351,7 @@ pub(super) async fn check(
     cmd.membership(f.org, Membership::USER, Membership::ACTIVE)
         .await?;
     cmd.update(
-        &Query::new(Filter::all()),
+        &QuerySet::new(Filter::all()),
         f.notebook,
         None,
         vec![Product::STOCK.set(0)],
@@ -369,7 +369,7 @@ pub(super) async fn check(
 
     let mut tx = f.tx(app).await?;
     tx.update(
-        &Query::new(Filter::all()),
+        &QuerySet::new(Filter::all()),
         f.notebook,
         None,
         vec![
@@ -444,7 +444,7 @@ async fn check_membership(
     detail: &str,
     annex: Key<Organization>,
 ) -> Result<()> {
-    let members = Query::new(Membership::USER.belongs_to(f.buyer));
+    let members = QuerySet::new(Membership::USER.belongs_to(f.buyer));
     let mut tx = f.tx(app).await?;
     let member = tx.one(&members).await?;
     tx.update(

@@ -447,7 +447,7 @@ async fn personal_history(
     for manager in [true, false] {
         let mut tx = app.transaction().await?;
         tx.scope(b)?;
-        let members = Query::new(Member::USER.belongs_to(me));
+        let members = QuerySet::new(Member::USER.belongs_to(me));
         let member = tx.one(&members).await?;
         tx.update(
             &members,
@@ -941,7 +941,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     }
     let mut read = app.snapshot().await?;
     read.scope(a)?;
-    let log = read.one(&Query::new(Edit::PREVIOUS.eq(1))).await?;
+    let log = read.one(&QuerySet::new(Edit::PREVIOUS.eq(1))).await?;
     assert_eq!(log.story.id().to_string(), id);
     read.commit().await?;
     #[cfg(feature = "html")]
@@ -963,7 +963,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
     tx.update(
-        &Query::new(Member::USER.belongs_to(me)),
+        &QuerySet::new(Member::USER.belongs_to(me)),
         member.id,
         None,
         vec![Member::ACTIVE.set(false)],

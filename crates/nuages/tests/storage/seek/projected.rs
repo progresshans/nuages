@@ -3,7 +3,7 @@ mod sets;
 
 pub(super) async fn check(
     tx: &mut Transaction,
-    query: &Query<Entry>,
+    query: &QuerySet<Entry>,
     key: &CursorKey,
     expected: &[UuidKey<Entry>],
 ) -> Result<String> {

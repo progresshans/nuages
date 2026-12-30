@@ -62,7 +62,7 @@ let stored = notebook.into_model();
 ```rust
 let tags = Tag::filter(|t| t.name.contains("Paper")).order_by(|t| t.name.asc()).limit(2);
 let products = Product::prefetch(|p| p.tags.query(tags));
-let page = products.page(1, 20).await?;
+let page = products.page((1, 20)).await?;
 ```
 
 태그가 없는 상품도 남는다. 필터와 정렬을 적용한 뒤 **상품마다** 태그 두 개까지 읽는다. `offset`도 부모별로 계산하며 여러 연결 행이 같은 대상을 가리켜도 대상은 한 번만 센다. 연결 행의 업무 데이터는 `Product::TAGS.links_for(id)?`로 조회한다.

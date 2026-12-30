@@ -149,7 +149,7 @@ macro_rules! load_methods {
         ) -> Selected<M, Loaded<M, P::Output>> {
             let mut query: QuerySet<M> = $query(self);
             paths(M::filter_columns()).register(&mut query.source.loads);
-            Selected::new(query)
+            Selected::from_source(query)
         }
 
         /// Load the requested relationships in separate batches, even for a
@@ -160,7 +160,7 @@ macro_rules! load_methods {
         ) -> Selected<M, Loaded<M, P::Output>> {
             let mut query: QuerySet<M> = $query(self);
             paths(M::filter_columns()).register(&mut query.source.loads);
-            Selected::new(query)
+            Selected::from_source(query)
         }
     };
 }

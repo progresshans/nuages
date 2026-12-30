@@ -393,7 +393,7 @@ pub(super) fn assignments<M: Model>(
     Ok(())
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     pub(in crate::data) async fn update_where(
         &self,
         conn: &mut Conn,

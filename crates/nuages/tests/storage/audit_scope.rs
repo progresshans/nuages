@@ -133,7 +133,7 @@ pub(super) async fn exercise(app: &Application, prior: &Prior) -> Result<()> {
     );
     let updated = cmd
         .update(
-            &Query::<Invoice>::new(Filter::all()),
+            &QuerySet::<Invoice>::new(Filter::all()),
             prior.invoice,
             Some(Revision::INITIAL),
             vec![Invoice::PAID.set(true)],

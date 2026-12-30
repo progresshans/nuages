@@ -66,7 +66,7 @@ impl Outputs {
         Ok(out)
     }
 
-    fn source<M: Model>(&mut self, query: &Query<M>) -> Result<()> {
+    fn source<M: Model>(&mut self, query: &QuerySet<M>) -> Result<()> {
         self.sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
         if let Some(joins) = &self.joins {
             joins.write(&mut self.sql, self.dialect, query.source.organization)?;
@@ -170,7 +170,7 @@ impl Outputs {
     // even though sorting would not change the answer.
     fn selected_order<M: Model>(
         &self,
-        inherited: Option<&Query<M>>,
+        inherited: Option<&QuerySet<M>>,
         options: &Options<M>,
     ) -> Result<Vec<(usize, SortDirection)>> {
         let mut terms = Vec::new();
@@ -207,7 +207,7 @@ impl Outputs {
         Ok(terms)
     }
 
-    fn order<M: Model>(&mut self, query: Option<&Query<M>>, options: &Options<M>) -> Result<()> {
+    fn order<M: Model>(&mut self, query: Option<&QuerySet<M>>, options: &Options<M>) -> Result<()> {
         self.sql.push(" ORDER BY ");
         let inherited = query.filter(|_| options.inherit_order);
         let aliases = self.joins.as_ref().map(|joins| joins as &dyn Aliases);
@@ -215,7 +215,7 @@ impl Outputs {
             if let Some(source) = inherited {
                 return source.order_with(&mut self.sql, self.dialect, 0, aliases);
             }
-            Query::<M>::implicit_order(&mut self.sql, 0);
+            QuerySet::<M>::implicit_order(&mut self.sql, 0);
             return Ok(());
         }
         let terms = self.selected_order(inherited, options)?;
@@ -244,7 +244,7 @@ impl Outputs {
             if separated {
                 self.sql.push(", ");
             }
-            Query::<M>::implicit_order(&mut self.sql, 0);
+            QuerySet::<M>::implicit_order(&mut self.sql, 0);
         }
         Ok(())
     }
@@ -578,7 +578,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
     // filter and order, and direct storage retains its organization.
     pub(crate) async fn window_on(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         conn: &mut db::Conn,
         window: ProjectionWindow,
         distinct: bool,
@@ -653,7 +653,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
 
     fn plan_on(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         dialect: Dialect,
         options: &Options<M>,
         page: Option<(i64, i64)>,
@@ -669,7 +669,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
 
     pub(in crate::data::query) fn cursor_columns(
         &self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         dialect: Dialect,
         keys: impl Iterator<Item = &'static Field>,
     ) -> Result<super::super::cursor::CursorColumns> {

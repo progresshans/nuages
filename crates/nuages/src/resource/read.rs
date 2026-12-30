@@ -14,7 +14,7 @@ use crate::{
     auth::Actor,
     data::{
         ChildPreview, Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery,
-        Groups, KeyedPage, ListWindow, Measures, Model, ObjectId, Page, Query, ReadColumns,
+        Groups, KeyedPage, ListWindow, Measures, Model, ObjectId, Page, QuerySet, ReadColumns,
         RecordKey, Relation, SelectedRow, Selection as Columns, Store,
     },
     web::Context,
@@ -157,7 +157,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         id: M::Id,
         columns: Option<&[&Field]>,
@@ -176,7 +176,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         columns: Option<&[&Field]>,
         require_one: bool,
@@ -240,7 +240,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         window: ListWindow,
         columns: Option<&[&Field]>,
@@ -298,7 +298,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: M::Id,
         lookup: Option<&Inputs<'_>>,
     ) -> Result<Visible<M>> {
@@ -333,7 +333,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: Option<M::Id>,
         window: ListWindow,
     ) -> Result<Option<Rows<M>>> {
@@ -359,7 +359,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         window: ListWindow,
     ) -> Result<Rows<M>> {
         if let Some(rows) = self.joined_rows(conn, actor, query, None, window).await? {
@@ -374,7 +374,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         window: ListWindow,
     ) -> Result<Rows<M>> {
         let result = query
@@ -402,7 +402,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         db: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         window: ListWindow,
     ) -> Result<Rows<M>> {
@@ -462,7 +462,7 @@ async fn read_on<T>(
 
 /// Read operations remain bound to both the registered resource and the current
 /// request. A view can add filters, never replace the original scope.
-pub type Objects<'a, M, Site = ()> = crate::data::QuerySet<M, RequestSource<'a, M, Site>, Value>;
+pub type Objects<'a, M, Site = ()> = QuerySet<M, RequestSource<'a, M, Site>, Value>;
 
 #[doc(hidden)]
 pub struct RequestSource<'a, M: Policy<Site>, Site> {

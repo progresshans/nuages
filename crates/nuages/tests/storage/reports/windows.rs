@@ -3,7 +3,7 @@ use nuages::data::{assert_queries, measure_queries};
 
 pub(super) async fn exercise(
     tx: &mut Transaction,
-    expensive: &Query<Talk>,
+    expensive: &QuerySet<Talk>,
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {
@@ -141,7 +141,7 @@ pub(super) async fn exercise(
     Ok(())
 }
 
-async fn ranked_collections(tx: &mut Transaction, talks: &Query<Talk>) -> Result<()> {
+async fn ranked_collections(tx: &mut Transaction, talks: &QuerySet<Talk>) -> Result<()> {
     let events = Event::filter(|e| e.published).order_by(|e| e.title.asc());
     let top = || {
         events

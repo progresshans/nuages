@@ -86,10 +86,10 @@ impl<M: Model> Unique<M> {
         Ok(values)
     }
 
-    pub(in crate::data) fn lookup(&self, row: &[Assignment<M>]) -> Result<Query<M>> {
+    pub(in crate::data) fn lookup(&self, row: &[Assignment<M>]) -> Result<QuerySet<M>> {
         // Validate individual values even on the existing-row path. Required
         // fields without defaults are checked on insert, as in insert_scoped.
-        let mut query = Query::new(Filter::all());
+        let mut query = QuerySet::new(Filter::all());
         for (&field, value) in self.fields.iter().zip(self.values(row)?) {
             query = query.filter_expr(Filter::new(Expr::Eq(field, value.clone())));
         }
@@ -140,7 +140,7 @@ impl<M: Model> Unique<M> {
         }
         let primary = M::field("id")?;
         let dialect = conn.dialect();
-        let query = Query::<M>::new(Filter::new(Expr::In(field, keys))).in_scope(scope)?;
+        let query = QuerySet::<M>::new(Filter::new(Expr::In(field, keys))).in_scope(scope)?;
         let mut sql = query.row_selection(dialect, M::FIELDS.iter(), &[], None)?;
         sql.push(" ORDER BY q0.id").push(dialect.for_update());
         let matches = sql

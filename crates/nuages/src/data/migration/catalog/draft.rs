@@ -48,7 +48,7 @@ fn type_name(name: &str, taken: &mut BTreeSet<String>) -> String {
                 | "Model"
                 | "User"
                 | "App"
-                | "Query"
+                | "QuerySet"
                 | "Entity"
                 | "Error"
         )

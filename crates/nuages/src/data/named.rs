@@ -1,6 +1,6 @@
 use super::{
     CursorKey, CursorPage, Filter, HasColumns, JoinedQuery, Model, Order, OrderTerms, Page,
-    Projected, ProjectionWindow, Query, Result, Selected, Selection, Transaction,
+    Projected, ProjectionWindow, QuerySet, Result, Selected, Selection, Transaction,
 };
 use std::marker::PhantomData;
 
@@ -178,7 +178,7 @@ impl<T> ProjectionDefault for T {
 /// include local columns and nested to-one joins. Batch
 /// additional collections separately. Pass a query factory with
 /// `query = visible_tags` and optionally `links = active_links` to retain
-/// explicit filters and order. Each factory returns a typed [Query].
+/// explicit filters and order. Each factory returns a typed [QuerySet].
 ///
 /// Use [crate::ReadScope::select] on a mounted resource with a scalar-only
 /// result. Each read checks resource and actor visibility.
@@ -201,7 +201,7 @@ pub trait FromQuery<M: Model>: Send + Sized + 'static {
 
     #[doc(hidden)]
     fn __page(
-        query: &Query<M>,
+        query: &QuerySet<M>,
         tx: &mut Transaction,
         window: ProjectionWindow,
         require_one: bool,
@@ -341,7 +341,7 @@ pub trait QueryView<M: Model>: FromQuery<M> {
     }
 }
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// Read exactly the named projection's columns and relations. Parent
     /// filters and ordering are retained. Use a snapshot for consistency
     /// across a parent page and its batched collections. Like [Self::project],
@@ -360,14 +360,14 @@ impl<M: Model> Query<M> {
 /// own parent. Only the eager loader may assign the initial alias.
 #[doc(hidden)]
 pub struct ProjectionRoot<'q, M> {
-    pub(crate) query: &'q Query<M>,
+    pub(crate) query: &'q QuerySet<M>,
     pub(crate) level: usize,
 }
 
 impl<'q, M: Model> ProjectionRoot<'q, M> {
     /// Infer a shorthand relation's model from its single-source view.
     /// A target factory must return a query over that very same model.
-    pub fn source<V: QueryView<M>>(query: Query<M>) -> (Query<M>, &'static M::Columns)
+    pub fn source<V: QueryView<M>>(query: QuerySet<M>) -> (QuerySet<M>, &'static M::Columns)
     where
         M: HasColumns,
     {
@@ -393,7 +393,7 @@ pub trait BatchResult<M: Model>: FromQuery<M> {
         Self::__validate(query, tx)
     }
 
-    fn __joined(query: &Query<M>) -> Result<JoinedQuery<'_, M, Self>> {
+    fn __joined(query: &QuerySet<M>) -> Result<JoinedQuery<'_, M, Self>> {
         Self::__plan(ProjectionRoot { query, level: 0 })
     }
 
