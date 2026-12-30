@@ -1,9 +1,9 @@
 //! Model terminals compose the same Query used by explicit transactions.
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
-    Assignment, BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection,
-    FromQuery, HasColumns, Measures, Model, Order, OrderTerms, Page, Projected, ProjectionWindow,
-    Query, QueryScope, QuerySource, Result, Revision, current::access,
+    Assignment, BoundedRows, Bounds, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
+    HasColumns, Measures, Model, Order, OrderTerms, Page, Projected, ProjectionWindow, Query,
+    QueryScope, QuerySource, Result, Revision, current::access,
 };
 use crate::db::TxMode::{Snapshot, Write};
 use std::marker::PhantomData;
@@ -252,8 +252,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 
     /// An exact primary key narrows the parent before related rows are read.
     pub async fn get(&self, id: M::Id) -> Result<V> {
-        let id_column = Column::<M, M::Id>::__new(M::field("id")?);
-        let query = self.source.refine(id_column.eq(id));
+        let query = self.source.refine(Filter::<M>::by_id(id)?);
         single(&query).await
     }
 
@@ -275,13 +274,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     }
 
     pub async fn first(&self) -> Result<Option<V>> {
-        Ok(self
-            .rows(Bounds {
-                limit: Some(1),
-                offset: None,
-            })
-            .await?
-            .pop())
+        Ok(self.rows(Bounds::FIRST).await?.pop())
     }
 
     /// Require one parent. Detect a duplicate before loading collections.

@@ -171,6 +171,12 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
             labels.cursor_page(&key, None).await,
             Err(Error::Invalid(_))
         ));
+        let mut labels_only = read
+            .resource::<Tag>("index.labels")?
+            .values(|tag| tag.label);
+        let (blocked, stats) = measure_queries(labels_only.get(Key::new(1)?)).await;
+        assert!(matches!(blocked, Err(Error::Forbidden)));
+        assert_eq!(stats.statements, 0);
         let mut no_keys = read.resource::<Tag>("index.labels")?.select::<TagLabel>();
         let (blocked, stats) = measure_queries(no_keys.get_many(&[])).await;
         assert!(matches!(blocked, Err(Error::Forbidden)));
