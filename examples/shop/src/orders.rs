@@ -1,8 +1,8 @@
 //! A single authorized command owns stock, purchase, lines, the optional
 //! attachment, audit and notification. An idempotent replay only reads them.
-use std::collections::{BTreeMap, HashMap};
+use std::{borrow::Borrow, collections::BTreeMap, sync::Arc};
 
-use nuages::{dto, prelude::*};
+use nuages::{data::LoadedRow, dto, prelude::*};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -254,7 +254,7 @@ pub(crate) async fn reserve(
         let line = cmd
             .insert::<Line>(rows.pop().ok_or(Error::Storage)?)
             .await?;
-        receipt(purchase, vec![line])?
+        receipt(purchase, [line])?
     } else {
         if cmd.insert_many::<Line>(rows).await? != keys.len() {
             return Err(Error::Storage);
@@ -274,16 +274,25 @@ pub(crate) async fn reserve(
     Ok((receipt, true))
 }
 
-/// Recompute solely from immutable line snapshots. A mismatched or incomplete
-/// record is a storage error and must never be returned as a valid receipt.
-fn receipt(purchase: Purchase, mut lines: Vec<Line>) -> Result<Receipt> {
-    if lines.is_empty() || !valid_currency(&purchase.currency) {
+fn receipt(purchase: Purchase, lines: impl IntoIterator<Item = Line>) -> Result<Receipt> {
+    receipt_from(purchase, lines, |line| (line.code, line.name))
+}
+
+/// Recompute the receipt from purchase-time snapshots before committing.
+/// Checkout and detail can move their labels. Prefetched rows share them.
+fn receipt_from<L: Borrow<Line>>(
+    purchase: Purchase,
+    lines: impl IntoIterator<Item = L>,
+    labels: impl Fn(L) -> (String, String),
+) -> Result<Receipt> {
+    if !valid_currency(&purchase.currency) {
         return Err(Error::Storage);
     }
-    lines.sort_unstable_by_key(|line| line.product.id().get());
+    let lines = lines.into_iter();
     let mut total = 0_i64;
-    let mut items = Vec::with_capacity(lines.len());
-    for line in lines {
+    let mut items = Vec::with_capacity(lines.size_hint().0);
+    for snapshot in lines {
+        let line: &Line = snapshot.borrow();
         if line.purchase.id() != purchase.id
             || line.organization != purchase.organization
             || line.currency != purchase.currency
@@ -297,18 +306,23 @@ fn receipt(purchase: Purchase, mut lines: Vec<Line>) -> Result<Receipt> {
             .checked_mul(line.quantity)
             .ok_or(Error::Storage)?;
         total = total.checked_add(subtotal).ok_or(Error::Storage)?;
+        let product_id = line.product.id();
+        let unit_price_minor = line.unit_price_minor.to_string();
+        let quantity = line.quantity.to_string();
+        let (code, name) = labels(snapshot);
         items.push(ReceiptLine {
-            product_id: line.product.id(),
-            code: line.code,
-            name: line.name,
-            unit_price_minor: line.unit_price_minor.to_string(),
-            quantity: line.quantity.to_string(),
+            product_id,
+            code,
+            name,
+            unit_price_minor,
+            quantity,
             subtotal_minor: subtotal.to_string(),
         });
     }
-    if total != purchase.total_minor {
+    if items.is_empty() || total != purchase.total_minor {
         return Err(Error::Storage);
     }
+    items.sort_unstable_by_key(|item| item.product_id.get());
     Ok(Receipt {
         id: purchase.id,
         organization_id: purchase.organization.id(),
@@ -334,22 +348,21 @@ pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) ->
 
 pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Page<Receipt>> {
     let member = membership(&mut cmd, org).await?;
-    let query = Purchase::owned_by(member.user).order_by(|p| p.id);
-    let purchases = cmd.page(&query, page, PAGE_SIZE).await?;
-    let mut grouped = HashMap::<Key<Purchase>, Vec<Line>>::new();
-    if !purchases.items.is_empty() {
-        let ids = purchases.items.iter().map(|row| Ref::new(row.id));
-        let query = Query::new(Line::PURCHASE.is_in(ids));
-        for line in cmd.all(&query).await? {
-            grouped.entry(line.purchase.id()).or_default().push(line);
-        }
-    }
-    let receipts = purchases.try_map(|purchase| {
-        let lines = grouped.remove(&purchase.id).ok_or(Error::Storage)?;
-        receipt(purchase, lines)
-    })?;
-    cmd.commit().await?;
-    Ok(receipts)
+    let orders = Purchase::owned_by(member.user)
+        .order_by(|p| p.id)
+        .prefetch(|p| p.lines);
+    cmd.run(async move {
+        let purchases = orders.page((page, PAGE_SIZE)).await?;
+        purchases.try_map(|order| {
+            let lines = Arc::clone(&order.lines);
+            receipt_from(
+                order.into_model(),
+                lines.iter().map(LoadedRow::model),
+                |line: &Line| (line.code.clone(), line.name.clone()),
+            )
+        })
+    })
+    .await
 }
 
 pub async fn image(
