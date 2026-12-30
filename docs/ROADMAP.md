@@ -4,7 +4,7 @@
 
 ### 공개 QuerySet 재설계
 
-**진행 중** · [합의한 문법과 검증 경계](QUERYSET.md) · [관계 전략 비교](ORM_PERFORMANCE.md) · [기존 34개 항목](ORM_CHECKLIST.md)
+**구현 통합 · 후보 검증 중** · [공개 문법과 검증 경계](QUERYSET.md) · [관계 전략 비교](ORM_PERFORMANCE.md) · [기존 34개 항목](ORM_CHECKLIST.md)
 
 | 순서 | 병렬 개발과 합류 | 실제 결과로 확인할 일 |
 | --- | --- | --- |
@@ -20,6 +20,8 @@
 - [공통 실행기](../crates/nuages/src/data/execute.rs), [결과 타입](../crates/nuages/src/data/named.rs)과 [열 선택](../crates/nuages/src/data/values.rs)이 같은 원본과 권한을 유지한다. [조회 이전](UPGRADING.md#공개-queryset으로-이전할-때)에는 조건식, 정렬, 범위, 번호와 커서의 변경을 함께 적용한다.
 - [Shop](../examples/shop/src/catalog.rs)은 조직 회원을 확인한 뒤 결과 타입으로 카탈로그를 읽고, [Books](../examples/books/src/authors.rs)는 저자의 페이지를 실제 관계 데이터로 검증한다. [Board](../examples/board/examples/discussion/tags.rs)는 권한 조회에서 미리보기와 전체 집계를 분리한다. 저장 모델의 관계 조회로 등록 정책을 건너뛰지 않는다.
 - [관계 조건과 로딩](RELATION_PATHS.md)은 부모 행과 자식의 개수, 보이는 필드와 관계의 비용을 따로 검사한다. [SQL 비교](ORM_PERFORMANCE.md)는 SQLx 클라이언트의 네트워크 실험과 Nuages를 통해 실제 결과를 읽은 비용을 구분한다.
+
+[통합 소스](https://github.com/progresshans/nuages/tree/3801e88317471cc972f6ec20a48c01776d148873)의 [서버 DB·설치·복구 검증](https://github.com/progresshans/nuages/actions/runs/52737649313)을 시작했다. [실제 주문 목록](../examples/shop/src/orders.rs)은 직접 ID를 모으는 코드를 관계 일괄 조회로 바꿨다. [독립 앱 Lantern](../dev/lantern/src/desk.rs)은 질문의 제목과 ID만 읽는 사용자별 추천 목록을 시험한다. [Orchard](../dev/orchard/README.md)는 원래의 런타임과 앱을 보존하고, 후보 런타임에서는 허용한 조회 호출의 변경만 반영한다.
 
 기능별 브랜치는 검토 가능한 독립 단위부터 함께 열고 경량 CI와 Codex 검토를 확인한 뒤 일반 머지로 통합한다. 서버 DB와 설치 검사, 전체 조합은 관련된 통합 시점에만 실행한다. 다음 집중 분야는 모델·폼·응답 스키마·관리자의 통합 사용성이다.
 
