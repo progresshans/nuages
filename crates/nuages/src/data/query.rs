@@ -500,14 +500,40 @@ mod page;
 pub(crate) use page::ListWindow;
 pub use page::Page;
 
-/// The mandatory scope is always ANDed with subsequent predicates. The
-/// builder owns its conditions and never caches rows or borrows a connection.
-pub struct Query<M> {
+/// A composable, model-scoped query. The source carries the exact
+/// application access path. The output determines which operations remain
+/// available. Neither changing the result type nor refining a condition
+/// can acquire broader access. A stored query does not cache rows.
+#[must_use]
+pub struct QuerySet<M, S = ModelSource<M>, R = ModelRowsOutput> {
+    pub(crate) source: S,
+    marker: Marker<(M, R)>,
+}
+
+impl<M, S, R> QuerySet<M, S, R> {
+    pub(crate) fn from_source(source: S) -> Self {
+        Self {
+            source,
+            marker: PhantomData,
+        }
+    }
+}
+
+#[doc(hidden)]
+pub struct ModelRowsOutput;
+
+/// The unbound storage source. The mandatory scope is always ANDed
+/// with subsequent predicates, including across an explicit branch.
+#[doc(hidden)]
+pub struct ModelSource<M> {
     organization: Option<Scope>,
     scope: Filter<M>,
     filters: Vec<Filter<M>>,
     order: Vec<Order<M>>,
 }
+
+/// Storage query spelling retained for low-level transaction callers.
+pub type Query<M> = QuerySet<M>;
 
 impl<M> Clone for Query<M> {
     fn clone(&self) -> Self {
@@ -519,26 +545,26 @@ impl<M> Query<M> {
     // Copy only the handles to immutable predicates. Collecting once leaves
     // space for the new condition even when the base filters fill their Vec.
     fn branch(&self, extra: Option<Filter<M>>) -> Self {
-        Self {
-            organization: self.organization,
-            scope: self.scope.clone(),
-            filters: self.filters.iter().cloned().chain(extra).collect(),
-            order: self.order.clone(),
-        }
+        Self::from_source(ModelSource {
+            organization: self.source.organization,
+            scope: self.source.scope.clone(),
+            filters: self.source.filters.iter().cloned().chain(extra).collect(),
+            order: self.source.order.clone(),
+        })
     }
 }
 
 impl<M: Entity> Query<M> {
     pub fn new(scope: Filter<M>) -> Self {
-        Self {
+        Self::from_source(ModelSource {
             organization: None,
             scope,
             filters: Vec::new(),
             order: Vec::new(),
-        }
+        })
     }
     /// Return a narrower branch, keeping this query and its ordering reusable.
-    /// Use [Self::filter_expr] to extend a chain when the original is no longer needed.
+    /// Use [Self::filter] to extend a chain when the original is no longer needed.
     #[must_use]
     pub fn refine(&self, condition: Filter<M>) -> Self {
         self.branch(Some(condition))
@@ -546,7 +572,7 @@ impl<M: Entity> Query<M> {
 
     #[must_use]
     pub fn filter_expr(mut self, condition: impl Into<Filter<M>>) -> Self {
-        self.filters.push(condition.into());
+        self.source.filters.push(condition.into());
         self
     }
     crate::data::column_selectors!(M);
@@ -576,7 +602,8 @@ impl<M: Entity> Query<M> {
                 | Expr::Compare(..) => true,
             }
         }
-        allowed(&self.scope.0, &permits) && self.filters.iter().all(|f| allowed(&f.0, &permits))
+        allowed(&self.source.scope.0, &permits)
+            && self.source.filters.iter().all(|f| allowed(&f.0, &permits))
     }
 }
 
@@ -605,13 +632,19 @@ impl<M: Model> Query<M> {
     fn conditions(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
         // Internal resource reads and mutations do not go through
         // Transaction::prepare. Never execute an unbound scoped plan.
-        if M::SCOPE.is_some() && self.organization.is_none() {
+        if M::SCOPE.is_some() && self.source.organization.is_none() {
             return Err(Error::Forbidden);
         }
-        predicate(sql, dialect, self.organization, &self.scope.0, level)?;
-        for filter in &self.filters {
+        predicate(
+            sql,
+            dialect,
+            self.source.organization,
+            &self.source.scope.0,
+            level,
+        )?;
+        for filter in &self.source.filters {
             sql.push(" AND ");
-            predicate(sql, dialect, self.organization, &filter.0, level)?;
+            predicate(sql, dialect, self.source.organization, &filter.0, level)?;
         }
         Ok(())
     }
@@ -646,7 +679,7 @@ impl<M: Model> Query<M> {
         level: usize,
         more: bool,
     ) -> Result<bool> {
-        for (i, Order(field, direction, _)) in self.order.iter().enumerate() {
+        for (i, Order(field, direction, _)) in self.source.order.iter().enumerate() {
             if i > 0 {
                 sql.push(", ");
             }
@@ -655,7 +688,7 @@ impl<M: Model> Query<M> {
                 return Ok(true);
             }
         }
-        if more && !self.order.is_empty() {
+        if more && !self.source.order.is_empty() {
             sql.push(", ");
         }
         Ok(false)
@@ -1111,15 +1144,16 @@ impl<M: Model> Query<M> {
     /// Bind at execution so the same plan can be used in different transactions.
     /// Scope is a separate AND term, never inside the caller's OR or NOT.
     pub(super) fn in_scope(mut self, organization: Option<Scope>) -> Result<Self> {
-        if self.organization.is_some() {
-            if self.organization != organization {
+        if self.source.organization.is_some() {
+            if self.source.organization != organization {
                 return Err(Error::Forbidden);
             }
             return Ok(self);
         }
-        self.organization = organization;
+        self.source.organization = organization;
         if let Some((field, key)) = restriction::<M>(organization)? {
-            self.filters
+            self.source
+                .filters
                 .push(Filter::new(Expr::Eq(field, key.scalar())));
         }
         Ok(self)
@@ -1134,12 +1168,12 @@ impl<M: Model> Query<M> {
         projection: String,
         page: Option<(u32, u32)>,
     ) -> Result<Sql> {
-        for condition in std::iter::once(&self.scope).chain(&self.filters) {
+        for condition in std::iter::once(&self.source.scope).chain(&self.source.filters) {
             condition
                 .0
                 .visit_local(&mut |field| registered::<M>(field).map(drop))?;
         }
-        for order in &self.order {
+        for order in &self.source.order {
             registered::<M>(order.field())?;
         }
         let mut sql = db::query("SELECT q0.* FROM (SELECT ");
@@ -1660,7 +1694,7 @@ impl<M: Model> Query<M> {
             // all assigned values were already equal.
             return match sql.execute(&mut *conn).await?.rows_affected() {
                 0 => self.missing(conn, id, expected).await,
-                1 => read_written::<M>(conn, id, self.organization).await,
+                1 => read_written::<M>(conn, id, self.source.organization).await,
                 _ => Err(Error::Storage),
             };
         }

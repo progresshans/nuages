@@ -73,12 +73,14 @@ fn current() -> Option<Arc<Counters>> {
 /// # Ok(())
 /// # }
 /// ```
-pub async fn measure_queries<F: Future>(work: F) -> (F::Output, QueryStats) {
+pub async fn measure_queries<F: IntoFuture>(work: F) -> (F::Output, QueryStats) {
     let counters = Arc::new(Counters {
         parent: current(),
         ..Counters::default()
     });
-    let output = CURRENT.scope(counters.clone(), work).await;
+    let output = CURRENT
+        .scope(counters.clone(), async move { work.await })
+        .await;
     let fetches = counters.fetches.load(Relaxed);
     let stats = QueryStats {
         statements: counters.executions.load(Relaxed) + fetches,
@@ -104,7 +106,7 @@ pub async fn measure_queries<F: Future>(work: F) -> (F::Output, QueryStats) {
 /// # }
 /// ```
 #[track_caller]
-pub fn assert_queries<F: Future>(expected: u64, work: F) -> impl Future<Output = F::Output> {
+pub fn assert_queries<F: IntoFuture>(expected: u64, work: F) -> impl Future<Output = F::Output> {
     let caller = std::panic::Location::caller();
     async move {
         let (output, stats) = measure_queries(work).await;

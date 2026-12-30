@@ -53,6 +53,6 @@ impl<M: Model, V: BatchResult<M>> BatchProjection<M> for &Selected<M, V> {
     where
         Self: 'q,
     {
-        V::__joined(&self.query)
+        V::__joined(&self.source)
     }
 }

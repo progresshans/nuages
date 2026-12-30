@@ -111,7 +111,12 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
         )
         .await?;
     assert_eq!(updated.name, "new");
-    for old in all.clone().filter_expr(!Tag::ID.eq(id)).keys_on(&mut db).await? {
+    for old in all
+        .clone()
+        .filter_expr(!Tag::ID.eq(id))
+        .keys_on(&mut db)
+        .await?
+    {
         all.delete_on(&mut db, old, None).await?;
     }
     assert!(matches!(

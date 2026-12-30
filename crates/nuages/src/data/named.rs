@@ -269,10 +269,10 @@ pub trait QueryView<M: Model>: FromQuery<M> {
     }
 
     /// Refine using an existing typed product of column comparisons.
-    fn filter_expr(condition: impl Into<Filter<M>>) -> Selected<M,Self> {
+    fn filter_expr(condition: impl Into<Filter<M>>) -> Selected<M, Self> {
         M::filter_expr(condition).select()
     }
-    fn exclude_expr(condition: impl Into<Filter<M>>) -> Selected<M,Self> {
+    fn exclude_expr(condition: impl Into<Filter<M>>) -> Selected<M, Self> {
         M::exclude_expr(condition).select()
     }
 

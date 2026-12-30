@@ -3,7 +3,7 @@
 
 use super::{Filter, Model, Order, OrderTerms, Query};
 
-/// A reusable, typed query plan. [Query] is the same type. Building the
+/// A reusable, typed query plan. Building the
 /// plan never acquires a connection or caches result rows.
 ///
 /// `#[queryset(ModelName)]` defines an extension trait and model entry
@@ -87,8 +87,7 @@ use super::{Filter, Model, Order, OrderTerms, Query};
 /// impl ProductQueries {
 ///     pub fn unrestricted(self) -> Self { Product::query() }
 /// }
-/// ```
-pub type QuerySet<M> = Query<M>;
+pub use super::query::QuerySet;
 
 // This module is private. Only framework receivers can participate.
 pub trait Source<M> {}

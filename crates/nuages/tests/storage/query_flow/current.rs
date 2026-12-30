@@ -49,6 +49,11 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             assert_eq!(Offer::get(first.id).await?.stock, 3);
             assert_eq!(available.one().await?.id, first.id);
             let visible = available.clone().select::<OfferCard>();
+            let planned: QuerySet<Offer> = available.clone();
+            let rows = assert_queries(1, planned.limit(1)).await?;
+            assert_eq!(rows[0].id, first.id);
+            let cards = atomic(visible.clone().limit(1)).await?;
+            assert_eq!(cards[0].code, "first");
             assert_eq!(
                 assert_queries(1, visible.get(first.id)).await?.code,
                 "first"

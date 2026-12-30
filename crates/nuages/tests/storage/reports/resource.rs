@@ -297,7 +297,9 @@ async fn storage_batches(app: &Application, ids: &[Key<Item>]) -> Result<()> {
     // Non-Clone model and result. The scan order disagrees with the query
     // order, and the fixed output intentionally omits the key.
     let request = [ids[1], ids[2], ids[3], ids[0], ids[1], Key::new(9900)?];
-    let source = Item::stocked().filter_expr(Item::scope(None)).asc(|c| c.units);
+    let source = Item::stocked()
+        .filter_expr(Item::scope(None))
+        .asc(|c| c.units);
     let (batch, stats) = measure_queries(app.scope(source.get_many(&request))).await;
     let units = batch?
         .into_iter()

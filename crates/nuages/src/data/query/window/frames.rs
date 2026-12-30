@@ -171,7 +171,7 @@ impl sealed::Sealed for Ranking {}
 impl<M: Model> WindowFunctions<M> for Ranking {
     type Output = i64;
     fn write(&self, list: &mut WindowSql<'_, M>) -> Result<()> {
-        if list.query.order.is_empty() && *self != Ranking::RowNumber {
+        if list.query.source.order.is_empty() && *self != Ranking::RowNumber {
             return Err(Error::Invalid("rank requires an order"));
         }
         list.sql.push(", ");
@@ -318,7 +318,7 @@ impl<M: Model, S: Selection<M>, K: Selection<M>, W: WindowFunctions<M>> WindowRo
         if fields.iter().any(|key| key.kind == Kind::Document) {
             return Err(Error::Invalid("JSON document partition"));
         }
-        for order in &query.order {
+        for order in &query.source.order {
             readable::<M>(order.field())?;
         }
         let partition = fields

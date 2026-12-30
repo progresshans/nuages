@@ -137,7 +137,9 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
     );
     // Alice has no supervisor and matches first. Mutating her before
     // evaluating D and E must not make them lose an active supervisor.
-    let missing = staff.refine(!supervised).filter_expr(Employee::ACTIVE.eq(true));
+    let missing = staff
+        .refine(!supervised)
+        .filter_expr(Employee::ACTIVE.eq(true));
     assert_eq!(
         tx.update_where(&missing, vec![Employee::ACTIVE.set(false)])
             .await?,

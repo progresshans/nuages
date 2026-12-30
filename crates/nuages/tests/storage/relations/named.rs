@@ -156,10 +156,7 @@ pub(super) async fn selected(
         assert_queries(1, missing.one()).await,
         Err(Error::NotFound)
     ));
-    let row = programs
-        .filter(|s| s.id.eq(opening))
-        .get(opening)
-        .await?;
+    let row = programs.filter(|s| s.id.eq(opening)).get(opening).await?;
     assert_eq!(row.id, opening);
     Ok(())
 }

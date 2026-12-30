@@ -75,15 +75,12 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     assert_eq!(tx.count(&base.clone().exclude_expr(five.clone())).await?, 2);
     assert_eq!(tx.count(&Session::exclude(|s| s.rating.gt(0))).await?, 2);
     assert_eq!(
-        tx.count(&Session::exclude(|s| s.rating.is_null()))
-            .await?,
+        tx.count(&Session::exclude(|s| s.rating.is_null())).await?,
         2
     );
     let scoped = Session::filter(|s| s.remaining.gt(0));
     assert_eq!(
-        tx.one(&scoped.exclude(|s| s.rating.gt(0)))
-            .await?
-            .remaining,
+        tx.one(&scoped.exclude(|s| s.rating.gt(0))).await?.remaining,
         3
     );
     let combined = base
@@ -95,8 +92,14 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
             .await?,
         3
     );
-    assert_eq!(tx.count(&base.clone().exclude_expr(Filter::all())).await?, 0);
-    assert_eq!(tx.count(&base.clone().exclude_expr(Filter::none())).await?, 3);
+    assert_eq!(
+        tx.count(&base.clone().exclude_expr(Filter::all())).await?,
+        0
+    );
+    assert_eq!(
+        tx.count(&base.clone().exclude_expr(Filter::none())).await?,
+        3
+    );
     let range = Session::STARTS
         .gte(a)
         .and(Session::STARTS.lt(b))
@@ -143,7 +146,8 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         0
     );
     assert!(matches!(
-        tx.count(&base.filter_expr(Session::TOPIC.icontains("\0"))).await,
+        tx.count(&base.filter_expr(Session::TOPIC.icontains("\0")))
+            .await,
         Err(Error::Invalid(_))
     ));
     tx.rollback().await

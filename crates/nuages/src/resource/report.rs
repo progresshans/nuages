@@ -51,7 +51,11 @@ impl<M: Policy<Site>, Site: 'static> ResourceHandle<M, Site> {
 
 /// A reusable selection through the named resource's projection and policy.
 /// Obtain this from [Transaction::resource] or an authenticated [crate::Command].
-pub struct ResourceQuery<'a, M, Site = ()> {
+pub type ResourceQuery<'a, M, Site = ()> =
+    crate::data::QuerySet<M, ReportSource<'a, M, Site>, Value>;
+
+#[doc(hidden)]
+pub struct ReportSource<'a, M, Site> {
     tx: &'a mut Transaction,
     resource: Arc<Resource<M, Site>>,
     actor: Option<Arc<Actor>>,
@@ -87,14 +91,14 @@ impl Transaction {
         if !resource.has_collection() {
             return Err(Error::Forbidden);
         }
-        Ok(ResourceQuery {
+        Ok(ResourceQuery::from_source(ReportSource {
             resource,
             actor: self.reader.clone(),
             tx: self,
             organization: None,
             extra: Filter::all(),
             order: Vec::new(),
-        })
+        }))
     }
 }
 
@@ -102,7 +106,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     /// Apply an additional condition on visible, local scalar columns.
     /// Put private business conditions in the registered scope instead.
     pub fn filter_expr(mut self, predicate: impl Into<Filter<M>>) -> Self {
-        self.extra = self.extra.and(predicate.into());
+        self.source.extra = self.source.extra.and(predicate.into());
         self
     }
 
@@ -111,38 +115,40 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     /// Narrow a branch on the same connection. Finishing it leaves the
     /// parent's predicates and ordering untouched.
     pub fn refine(&mut self, predicate: Filter<M>) -> ResourceQuery<'_, M, Site> {
-        ResourceQuery {
-            tx: self.tx,
-            resource: self.resource.clone(),
-            actor: self.actor.clone(),
-            organization: self.organization.clone(),
-            extra: self.extra.clone().and(predicate),
-            order: self.order.clone(),
-        }
+        ResourceQuery::from_source(ReportSource {
+            tx: self.source.tx,
+            resource: self.source.resource.clone(),
+            actor: self.source.actor.clone(),
+            organization: self.source.organization.clone(),
+            extra: self.source.extra.clone().and(predicate),
+            order: self.source.order.clone(),
+        })
     }
 
     /// Select a candidate for a scoped resource. Its registered membership
     /// check still runs on this connection and cannot switch an active scope.
     pub fn in_organization(mut self, key: impl ToString) -> Self {
-        self.organization = Some(key.to_string());
+        self.source.organization = Some(key.to_string());
         self
     }
 
     async fn prepare(&mut self) -> Result<(&mut Conn, Selection<'_, M, Site>)> {
-        self.tx.check_ready()?;
-        let resource = &self.resource;
+        self.source.tx.check_ready()?;
+        let resource = &self.source.resource;
         if let Some(org) = &resource.organization {
             let key = self
+                .source
                 .organization
                 .clone()
-                .or_else(|| self.tx.organization().map(|(_, id)| id.to_string()))
+                .or_else(|| self.source.tx.organization().map(|(_, id)| id.to_string()))
                 .ok_or(Error::Forbidden)?;
-            let actor = self.actor.as_mut().ok_or(Error::LoginRequired)?;
-            org.admit(self.tx, Arc::make_mut(actor), &key).await?;
-        } else if self.organization.is_some() {
+            let actor = self.source.actor.as_mut().ok_or(Error::LoginRequired)?;
+            org.admit(self.source.tx, Arc::make_mut(actor), &key)
+                .await?;
+        } else if self.source.organization.is_some() {
             return Err(Error::Forbidden);
         }
-        let actor = self.actor.as_deref();
+        let actor = self.source.actor.as_deref();
         let columns = if resource.pages.is_none() && resource.api.is_none() {
             if !resource.admin_allows(actor) {
                 return Err(Error::Forbidden);
@@ -151,8 +157,14 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         } else {
             None
         };
-        let selection = Selection::new(resource, actor, &self.extra, &self.order, columns)?;
-        Ok((self.tx.connection_mut(), selection))
+        let selection = Selection::new(
+            resource,
+            actor,
+            &self.source.extra,
+            &self.source.order,
+            columns,
+        )?;
+        Ok((self.source.tx.connection_mut(), selection))
     }
 
     /// Return the projected record. Hidden and missing records both yield NotFound.
@@ -237,7 +249,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         }
         let mut query = resource
             .query_with_order(actor, order)?
-            .filter_expr(filter.clone());
+            .filter(filter.clone());
         let mut inputs = Inputs::default();
         inputs.require::<M, Site>(&mut query, fields);
         Ok(Self {

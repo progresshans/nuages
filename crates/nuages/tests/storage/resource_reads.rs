@@ -75,7 +75,7 @@ async fn masked_page(
         fixed.cursor_page(&CursorKey::new([3; 32]), None).await,
         Err(Error::Invalid(_))
     ));
-    assert!(matches!(fixed.limit(0).all().await, Err(Error::Invalid(_))));
+    assert!(matches!(fixed.limit(0).await, Err(Error::Invalid(_))));
     assert_eq!(selection.count().await?, 1);
     assert!(selection.exists().await?);
     assert_eq!(selection.first().await?.unwrap()["title"], "In store");
@@ -89,7 +89,6 @@ async fn masked_page(
         .limit(2)
         .limit(1)
         .offset(0)
-        .all()
         .await?;
     assert_eq!(rows, page.items);
     assert!(
@@ -385,12 +384,25 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert!(empty?.is_empty());
     assert_eq!(stats.statements, 0);
     let low = || Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
-    assert_eq!(tx.resource::<Item>(items)?.filter_expr(low()).count().await?, 1);
-    let first = tx.resource::<Item>(items)?.filter_expr(low()).page(1).await?;
+    assert_eq!(
+        tx.resource::<Item>(items)?
+            .filter_expr(low())
+            .count()
+            .await?,
+        1
+    );
+    let first = tx
+        .resource::<Item>(items)?
+        .filter_expr(low())
+        .page(1)
+        .await?;
     assert_eq!(first.items[0]["id"], json!(ids[0]));
     assert!(!first.has_next);
     assert!(matches!(
-        tx.resource::<Item>(items)?.filter_expr(low()).get(ids[1]).await,
+        tx.resource::<Item>(items)?
+            .filter_expr(low())
+            .get(ids[1])
+            .await,
         Err(Error::NotFound)
     ));
     assert!(matches!(
@@ -494,7 +506,10 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     ));
     // A hidden column on either side of a comparison may not be inferred from counts.
     assert!(matches!(
-        tx.resource::<Item>(cards)?.filter_expr(!low()).count().await,
+        tx.resource::<Item>(cards)?
+            .filter_expr(!low())
+            .count()
+            .await,
         Err(Error::Forbidden)
     ));
     tx.commit().await?;
