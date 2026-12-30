@@ -189,7 +189,7 @@ impl<M: Model, S: Projected<M>> ValueRows<M, S> {
         access(Snapshot, async |tx| {
             self.source
                 .query
-                .project(columns.clone())
+                .storage_values(columns, tx)
                 .cursor_page(tx, key, after, size)
                 .await
         })
