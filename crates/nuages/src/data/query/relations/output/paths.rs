@@ -10,7 +10,7 @@ use crate::{
         paths::{FieldPath, OptionalValue, Path, Root, ScalarJoins, Slot as PathSlot},
     },
 };
-use std::{slice::Iter, sync::Arc};
+use std::{any::TypeId, slice::Iter, sync::Arc};
 
 pub(crate) struct StorageValues<'a, S> {
     columns: &'a S,
@@ -128,6 +128,7 @@ impl<M: Model, T: Store + Send + 'static, P: Forward<T, Root = M>, const I: usiz
             None,
             Slot {
                 column: None,
+                related: Some((TypeId::of::<P>(), field)),
                 nullable: Self::Output::NULLABLE,
                 kind: field.kind,
             },

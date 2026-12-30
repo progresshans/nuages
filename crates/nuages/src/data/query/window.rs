@@ -156,6 +156,9 @@ impl Transaction {
 impl<M: Model> Query<M> {
     fn partition_order(&self, key: &Field) -> SortDirection {
         for term in &self.source.order {
+            if term.is_related() {
+                continue;
+            }
             if term.field() == key {
                 return term.direction();
             }

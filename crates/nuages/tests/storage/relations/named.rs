@@ -174,6 +174,12 @@ pub(super) async fn program(
     ids: [Key<Show>; 4],
 ) -> Result<()> {
     nested(tx, ids).await?;
+    // Meeting filters out the unlisted lead. Its filtered join cannot
+    // supply the order for the original unfiltered relationship.
+    let order = Show::order_by(|s| s.lead.name.asc());
+    let by_name = assert_queries(1, order.page_as::<Meeting>(tx, 1, 4)).await?;
+    assert_eq!(by_name.items[0].id, ids[1]);
+    assert!(by_name.items[0].lead.is_none());
     // A joined child keeps its payload even if the optional target was
     // filtered out. A real target with a NULL name remains distinguishable.
     let (lineups, stats) = measure_queries(shows.page_as::<Lineup>(tx, 1, 3)).await;

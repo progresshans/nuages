@@ -15,6 +15,7 @@ pub(super) struct ReviewLink {
 }
 
 pub(super) async fn values() -> Result<()> {
+    ordered().await?;
     // Two optional steps, followed by a required step. A missing FK must
     // keep the ticket, while an existing speaker may have a NULL name.
     let passes = Ticket::filter(|t| t.valid)
@@ -116,6 +117,82 @@ pub(super) async fn values() -> Result<()> {
     ));
     assert!(matches!(
         assert_queries(0, protected.limit(0)).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+async fn ordered() -> Result<()> {
+    let sorted = Ticket::order_by(|t| (t.show.lead.name.asc(), t.seat));
+    let tickets = assert_queries(1, sorted.all()).await?;
+    let seats = tickets.iter().map(|t| t.seat).collect::<Vec<_>>();
+    assert_eq!(seats, [4, 3, 2, 1, 6, 5]);
+    assert_eq!(sorted.first().await?.unwrap().seat, 4);
+    assert!(matches!(
+        assert_queries(0, sorted.cursor_page(&CursorKey::new([9; 32]), (None, 2))).await,
+        Err(Error::Invalid(_))
+    ));
+
+    // Reuse both aliases already selected by values instead of looking up
+    // the same show and speaker again for ORDER BY.
+    let selected = sorted.values(|t| (t.seat, t.show.lead.name));
+    let (pairs, stats) = measure_queries(selected.all()).await;
+    assert_eq!(pairs?.iter().map(|p| p.0).collect::<Vec<_>>(), seats);
+    assert_eq!((stats.statements, stats.bind_count), (1, 3));
+    let loaded = Ticket::with(|t| t.show).order_by(|t| (t.show.name.asc(), t.seat.asc()));
+    let (rows, stats) = measure_queries(loaded.all()).await;
+    assert_eq!(
+        rows?.iter().map(|t| t.seat).collect::<Vec<_>>(),
+        [6, 1, 2, 3, 4, 5]
+    );
+    assert_eq!((stats.statements, stats.bind_count), (1, 2));
+
+    let names = Ticket::values(|t| t.show.lead.name)
+        .order_by(|t| t.show.lead.name.desc().nulls_first())
+        .distinct();
+    assert_eq!(
+        names.all().await?,
+        [None, Some("Kim".into()), Some("Draft".into())]
+    );
+    assert_eq!(names.count().await?, 3);
+    // Both columns are named "name", but these are different paths.
+    let unrelated = Ticket::values(|t| t.show.name)
+        .distinct()
+        .order_by(|t| t.show.lead.name);
+    assert!(matches!(
+        assert_queries(0, unrelated.count()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        assert_queries(0, unrelated.all()).await,
+        Err(Error::Invalid(_))
+    ));
+    // Counts and probes omit ORDER BY but still reject unsortable paths.
+    let document = Ticket::order_by(|t| t.show.lead.profile);
+    assert!(matches!(
+        assert_queries(0, document.count()).await,
+        Err(Error::Invalid("JSON document ordering"))
+    ));
+    assert!(matches!(
+        assert_queries(0, document.exists()).await,
+        Err(Error::Invalid("JSON document ordering"))
+    ));
+    assert!(matches!(
+        assert_queries(0, document.all()).await,
+        Err(Error::Invalid("JSON document ordering"))
+    ));
+    let protected = ReviewLink::order_by(|r| r.review.speaker.name);
+    assert!(matches!(
+        assert_queries(0, protected.exists()).await,
+        Err(Error::Forbidden)
+    ));
+    let hidden = Ticket::order_by(|t| (t.id, t.show.lead.notes));
+    assert!(matches!(
+        assert_queries(0, hidden.count()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, hidden.limit(0)).await,
         Err(Error::Forbidden)
     ));
     Ok(())

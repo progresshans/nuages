@@ -27,6 +27,7 @@ struct Speaker {
     owner: UuidRef<Team>,
     name: Option<String>,
     listed: bool,
+    profile: Option<nuages::data::JsonDocument>,
     #[column(private)]
     notes: Option<String>,
 }
