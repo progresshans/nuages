@@ -69,7 +69,7 @@ async fn summary(
 ) -> Result<((i64, i64), Page<StockLine>, Option<i64>)> {
     let mut products = STOCK.read(report)?.low_inventory();
     let counts = products
-        .aggregate_with(|c| (c.id.count(), c.id.count().filter(c.on_hand.eq(0))))
+        .aggregate(|c| (c.id.count(), c.id.count().filter(c.on_hand.eq(0))))
         .await?;
     let stock = products.select::<StockLine>().page(page).await?;
     let pending = if manager(report.actor()) {

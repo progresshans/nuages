@@ -64,20 +64,11 @@ impl<M: Model> Query<M> {
         access(Snapshot, async |tx| tx.keys(self).await).await
     }
 
-    pub async fn aggregate<A: Measures<M>>(&self, values: A) -> Result<A::Output> {
-        access(Snapshot, async move |tx| tx.aggregate(self, values).await).await
-    }
+    crate::data::aggregate_selector!(pub for M);
 
-    /// Choose measures once from this model's columns. Per-measure filters
-    /// apply within the source's existing predicates and organization.
-    pub fn aggregate_with<A: Measures<M>>(
-        &self,
-        select: impl FnOnce(&M::Columns) -> A,
-    ) -> impl Future<Output = Result<A::Output>> + Send
-    where
-        M: HasColumns,
-    {
-        self.aggregate(select(M::cols()))
+    /// Execute a previously constructed reduction with this query's scope.
+    pub async fn aggregate_expr<A: Measures<M>>(&self, values: A) -> Result<A::Output> {
+        access(Snapshot, async move |tx| tx.aggregate(self, values).await).await
     }
 
     /// Read a page of typed columns or expressions on the current connection.
@@ -117,18 +108,6 @@ impl<M: Model> Query<M> {
         self.group_by(keys).annotate(measures).all().await
     }
 
-    /// Choose the grouping keys and measures in one selector.
-    pub fn grouped_with<K: Projected<M>, A: Measures<M>>(
-        &self,
-        select: impl FnOnce(&M::Columns) -> (K, A),
-    ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send
-    where
-        M: HasColumns,
-    {
-        let (keys, measures) = select(M::cols());
-        self.grouped(keys, measures)
-    }
-
     /// Page the reduced groups, including one lookahead group.
     pub async fn grouped_page<K: Projected<M>, A: Measures<M>>(
         &self,
@@ -141,20 +120,6 @@ impl<M: Model> Query<M> {
             .annotate(measures)
             .page(number, size)
             .await
-    }
-
-    /// Choose grouping keys and measures for a page on the active transaction.
-    pub fn grouped_page_with<K: Projected<M>, A: Measures<M>>(
-        &self,
-        number: u32,
-        size: u32,
-        select: impl FnOnce(&M::Columns) -> (K, A),
-    ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send
-    where
-        M: HasColumns,
-    {
-        let (keys, measures) = select(M::cols());
-        self.grouped_page(keys, measures, number, size)
     }
 
     /// Keep this query's predicates and ordering when choosing a named result.
