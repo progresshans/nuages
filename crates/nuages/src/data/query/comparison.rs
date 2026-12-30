@@ -186,22 +186,40 @@ pub(super) fn insensitive(
                 present[usize::from(b - b'a')] = true;
             }
             sql.push("instr(");
-            for _ in present.iter().filter(|b| **b) {
-                sql.push("REPLACE(");
-            }
-            sql.push("CAST(").push(column).push(" AS BINARY)");
-            for (b, yes) in (b'a'..=b'z').zip(present) {
-                if yes {
-                    sql.push(format!(
-                        ", '{}','{}')",
-                        char::from(b.to_ascii_uppercase()),
-                        char::from(b)
-                    ));
-                }
-            }
+            mysql_ascii_case(sql, false, present, |sql| {
+                sql.push("CAST(").push(column).push(" AS BINARY)");
+                Ok(())
+            })?;
             sql.push(",");
         }
     }
     sql.push_bind(needle).push(") > 0");
+    Ok(())
+}
+
+// MySQL's native case conversion also folds non-ASCII characters.
+// REPLACE matches literally. For icontains, only the ASCII letters
+// present in the needle need to change case.
+pub(super) fn mysql_ascii_case(
+    sql: &mut Sql,
+    upper: bool,
+    letters: [bool; 26],
+    input: impl FnOnce(&mut Sql) -> Result<()>,
+) -> Result<()> {
+    for _ in letters.iter().filter(|&&present| present) {
+        sql.push("REPLACE(");
+    }
+    input(sql)?;
+    for (lower, present) in ('a'..='z').zip(letters) {
+        if present {
+            let capital = lower.to_ascii_uppercase();
+            let (from, to) = if upper {
+                (lower, capital)
+            } else {
+                (capital, lower)
+            };
+            sql.push(format!(", '{from}', '{to}')"));
+        }
+    }
     Ok(())
 }
