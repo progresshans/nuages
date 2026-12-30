@@ -10,6 +10,9 @@ use std::{future::IntoFuture, pin::Pin};
 /// A typed, reusable selection of values. A single column returns its
 /// scalar type and a tuple preserves the requested order and nullability.
 /// Use [crate::ReadScope::values] on an authorized resource.
+/// In storage, to-one paths use a left join. Any nullable step or nullable
+/// leaf makes the result an `Option`. For a distinction between a missing
+/// parent and a present parent with a null leaf, use [super::FromQuery].
 ///
 /// ```no_run
 /// use nuages::prelude::*;
@@ -23,6 +26,45 @@ use std::{future::IntoFuture, pin::Pin};
 /// let first_ten: Vec<(Key<Product>, String)> = items.limit(10).await?;
 /// # Ok(())
 /// # }
+/// ```
+///
+/// A nullable relationship lifts a custom scalar once, including when
+/// the column itself is optional.
+///
+/// ```no_run
+/// use nuages::prelude::*;
+/// #[derive(ModelField)]
+/// struct Code(String);
+/// #[derive(Model)]
+/// #[model(name = "shop.Category", table = "category")]
+/// struct Category { id: Key<Self>, code: Code, previous: Option<Code> }
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product {
+///     id: Key<Self>,
+///     #[column(on_delete = Restrict)] category: Option<Ref<Category>>,
+/// }
+/// # async fn example() -> Result<()> {
+/// let codes: Vec<(Option<Code>, Option<Code>)> =
+///     Product::values(|p| (p.category.code, p.category.previous)).all().await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// A collection has no implicit scalar value.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Category", table = "category", has_many(items = Product::CATEGORY))]
+/// struct Category { id: Key<Self> }
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product {
+///     id: Key<Self>, price: i64,
+///     #[column(on_delete = Restrict)] category: Ref<Category>,
+/// }
+/// let _ = Category::values(|c| c.items.price);
 /// ```
 pub type ValueRows<M, S, Q = Query<M>> = QuerySet<M, ValueSource<Q, S>, ValueOutput>;
 
@@ -46,11 +88,11 @@ impl<M, S: Clone, Q: Clone> Clone for ValueRows<M, S, Q> {
 impl<M: Model> Query<M> {
     /// Select a column, a typed expression or a tuple on this query.
     /// The selector runs once at construction, without performing I/O.
-    pub fn values<S: Projected<M>>(self, select: impl FnOnce(&M::Columns) -> S) -> ValueRows<M, S>
+    pub fn values<S: Projected<M>>(self, select: impl FnOnce(&M::Filters) -> S) -> ValueRows<M, S>
     where
         M: HasColumns,
     {
-        ValueRows::from_columns(self, select(M::cols()))
+        ValueRows::from_columns(self, select(M::filter_columns()))
     }
 }
 
@@ -103,12 +145,12 @@ impl<M: Model, S, Q: QueryScope<M>> QueryScope<M> for ValueRows<M, S, Q> {
     }
 }
 
-impl<M: Model, S: Projected<M> + Clone> ValueRows<M, S> {
+impl<M: Model, S: Projected<M>> ValueRows<M, S> {
     async fn window(&self, window: ProjectionWindow) -> Result<Page<S::Output>> {
         access(Snapshot, async |tx| {
             let query = tx.prepare(&self.source.query)?;
             query
-                .project(self.source.columns.clone())
+                .storage_values(&self.source.columns, tx)
                 .window_on(&query, tx.connection_mut(), window, self.source.distinct)
                 .await
         })
@@ -131,7 +173,7 @@ impl<M: Model, S: Projected<M> + Clone> ValueRows<M, S> {
         access(Snapshot, async |tx| {
             let query = tx.prepare(&self.source.query)?;
             query
-                .project(self.source.columns.clone())
+                .storage_values(&self.source.columns, tx)
                 .cardinality_on(tx.connection_mut(), self.source.distinct, probe)
                 .await
         })
@@ -148,7 +190,7 @@ impl<M: Model, S: Projected<M> + Clone> ValueRows<M, S> {
     }
 }
 
-impl<M: Model, S: Projected<M> + Clone> BoundedRows<M, ValueRows<M, S>> {
+impl<M: Model, S: Projected<M>> BoundedRows<M, ValueRows<M, S>> {
     pub async fn all(&self) -> Result<Vec<S::Output>> {
         Ok(self
             .query
@@ -158,7 +200,7 @@ impl<M: Model, S: Projected<M> + Clone> BoundedRows<M, ValueRows<M, S>> {
     }
 }
 
-impl<M: Model, S: Projected<M> + Clone + 'static> IntoFuture for BoundedRows<M, ValueRows<M, S>> {
+impl<M: Model, S: Projected<M> + 'static> IntoFuture for BoundedRows<M, ValueRows<M, S>> {
     type Output = Result<Vec<S::Output>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
