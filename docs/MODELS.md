@@ -575,7 +575,7 @@ let (counts, rows, by_threshold) = ctx.read(async |db| {
     let counts = products
         .aggregate(|p| (p.id.count(), p.id.count().filter(p.on_hand.eq(0))))
         .await?;
-    let rows = products.project_page((p.id, p.name, p.on_hand), 1).await?;
+    let rows = products.branch().values_expr((p.id, p.name, p.on_hand)).page(1).await?;
     let groups = products
         .group_by(p.reorder_at)
         .annotate((p.id.count(), p.on_hand.sum()))
@@ -588,7 +588,7 @@ let (counts, rows, by_threshold) = ctx.read(async |db| {
 [핸들](../crates/nuages/src/resource/report.rs)은 이름과 타입만 보관한다. 실행하는 앱에 그 이름이 없으면 `NotFound`, 등록한 모델이나 정책 타입이 다르면 `Forbidden`이다. 별도 정책 표식은 `ResourceHandle<Product, Site>`로 지정한다. 일반 트랜잭션은 익명이고 명령은 해당 트랜잭션에서 확인한 사용자를 쓴다. 조직 리소스는 `in_organization`이나 현재 범위로 멤버십을 확인한다. 다른 앱이나 다음 명령으로 사용자 판정을 넘기지 않는다.
 
 - [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`는 `Objects`를, [등록된 조회](../crates/nuages/src/resource/report.rs)의 `STOCK.read(&mut report)?`는 `ResourceQuery`를 반환한다. [`impl ReadScope<Product>`](API.md#화면과-명령에서-같은-보고서-쓰기)를 받는 함수에서 양쪽에 같은 `filter`, `filter_expr`, `refine`과 열 선택·집계를 적용할 수 있다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
-- `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
+- `values_expr(columns).page(number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
 - 예제의 세 실행은 같은 스냅샷에서 각자 SQL을 실행한다. `group_by`는 전달받은 리소스 조회를 사용한다. 이후에도 원본을 사용하려면 먼저 `products.refine(조건)`으로 분기한다. [정렬과 상위 그룹](#조건부-집계와-상위-그룹)에서 지표를 기준으로 결과를 줄이는 방법을 볼 수 있다.
 - `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
@@ -1229,7 +1229,7 @@ let tickets = QuerySet::new(Ticket::VALID.eq(true)).order_by_expr(Ticket::SEAT.a
 let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT)).await?;
 ```
 
-- 직접 조회에서는 `shows.project(Show::ID).page(&mut tx, 1, 20)`으로 지정한 열의 한 페이지를 읽는다. [권한이 적용된 조회](#권한을-적용한-열-선택과-집계)는 `scope.project_page(Show::ID, 1)`을 사용한다. `join_page`는 자식 조건을 LEFT JOIN의 ON에 넣는다. 참조가 비어 있거나 조건을 통과한 대상이 없으면 `None`이다. 대상은 있지만 선택한 열이 NULL이면 `Some(None)`이다.
+- 직접 조회에서는 `shows.project(Show::ID).page(&mut tx, 1, 20)`으로 지정한 열의 한 페이지를 읽는다. [권한이 적용된 조회](#권한을-적용한-열-선택과-집계)는 `scope.values(|s| s.id).page(1)`을 사용한다. `join_page`는 자식 조건을 LEFT JOIN의 ON에 넣는다. 참조가 비어 있거나 조건을 통과한 대상이 없으면 `None`이다. 대상은 있지만 선택한 열이 NULL이면 `Some(None)`이다.
 - `prefetch`의 결과는 부모 키를 기준으로 묶은 목록이다. 보이는 자식이 없는 키는 결과 맵에서 빠진다. 부모 조건을 다시 검사하므로 다른 조직의 키를 섞거나 페이지 조회 후 접근 권한이 바뀌어도 범위를 넓히지 않는다.
 - `prefetch_through`는 중간 모델의 필터와 정렬도 적용한다. 다중 관계마다 별도 목록을 얻으며 페이지를 증식시키지 않는다. 키를 중복 제거하고 기존 필터의 바인딩 수를 반영해 나눈다. [혼합 키와 조회 횟수 검사](../crates/nuages/tests/storage/relations.rs)는 1개, 20개, 905개의 부모를 읽는다.
 
@@ -1240,7 +1240,7 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 | 상황 | 호출과 처리 |
 | --- | --- |
 | 고정된 공개 필드 | `#[projection(read)]`를 선언하고 `.read_as::<Card>()`로 리소스를 읽기 전용으로 만든다. 관리 화면만 고를 때는 `.columns::<Card>()`를 사용한다. |
-| 직원별 열 또는 행별 권한 | `page_as::<Card>()`는 현재 리소스와 직원에게 허용된 고정 열만 조회한다. 행마다 달라지는 열이나 중첩 객체, 선택기와 문서 열은 리소스의 `page`로 읽는다. [제한 검증](../crates/nuages/tests/storage/reports/resource.rs) |
+| 직원별 열 또는 행별 권한 | `select::<Card>()`는 현재 리소스와 직원에게 허용된 고정 열만 조회한다. 행마다 달라지는 열이나 중첩 객체, 선택기와 문서 열은 리소스의 `page`로 읽는다. [제한 검증](../crates/nuages/tests/storage/reports/resource.rs) |
 | 자동 HTML 입력 배치 | `Card::columns()`를 `field_order`나 `fieldset`에 전달한다. 이때는 모든 열이 해당 폼에서 수정 가능한 입력이어야 한다. 키·읽기 전용 열까지 포함한 목록은 표시용으로 두고 입력 열은 따로 고른다. |
 | 타입으로 고정한 JSON 응답 | `#[projection(dto)]`는 저장 열의 변환과 공개 스키마를 따른다. 선택한 속성은 모두 포함하며, SQL NULL은 JSON `null`로 나타낸다. 선택 문서의 JSON null은 `{"value":null}`로 구별한다. 입력용 역직렬화는 생성하지 않는다. |
 
@@ -1302,7 +1302,7 @@ let result = threads.prefetch(tags, ArticleTag::POST, 5).await?.into_page();
 - `select::<T>().first()`는 부모를 최대 한 행 읽고 `one()`은 최대 두 행으로 중복을 확인한다. [관계가 있는 결과](../crates/nuages/tests/storage/relations/named.rs)에서 `one()`은 여러 부모가 일치하면 자식 조회를 시작하지 않는다. `get(id)`는 기존 조건을 유지한다. 리소스에서 키를 조회하려면 해당 키에도 접근할 수 있어야 한다.
 - `select::<T>().offset(10).limit(20).all()`은 요청한 부모 범위만 가져온다. `page(…)`는 다음 페이지 여부를 확인하려고 부모를 한 행 더 읽을 수 있다. 관계가 있는 저장 모델은 부모에 먼저 범위를 적용한 뒤 선택된 부모의 자식만 읽는다. 저장 모델은 `all()`로 전체를 읽을 수 있다. 리소스에서는 등록한 페이지 크기 이하의 `limit`을 명시해야 한다.
 - 로컬 열만 고정한 결과는 `cursor_page(&key, after, size)`로 이어 읽는다. 리소스에서는 `cursor_page(&key, after)`가 등록한 페이지 크기를 사용한다. 결과 구조체에서 빠진 정렬 열과 기본 키도 읽기 권한을 확인한다. 정렬이나 리소스가 달라지면 이전 커서를 거절한다. [정렬 열을 생략한 결과와 다른 리소스로 이동한 커서](../crates/nuages/tests/storage/resource_reads/first.rs)
-- 기존 리소스의 `scope.page_as::<StockLine>(number)`와 트랜잭션의 `query.page_as::<Message>(&mut tx, number, size)`도 같은 페이지 실행 경로를 사용한다.
+- 권한 리소스는 `scope.select::<StockLine>().page(number)`로, 직접 빌린 트랜잭션은 `query.page_as::<Message>(&mut tx, number, size)`로 실행한다. 권한이 걸린 입력에서 앞선 조건을 여러 보고서에 쓸 때는 `scope.branch()`로 빌린다.
 
 모델 열의 타입을 그대로 사용할 때는 `projection!`에서 열을 선택한다. 아래 예시의 `id`는 `Key<Inquiry>`, `contact`는 `Option<String>`이다. `as`는 결과 필드 이름만 바꾼다. 모델에 열을 추가해도 응답 범위는 늘어나지 않는다.
 
@@ -1526,7 +1526,7 @@ let (totals, groups) = tx.run(async {
 }).await?;
 ```
 
-그룹을 모두 읽으려면 `talks.group_by(t.rating).annotate(t.id.count()).all().await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `project_page_with(번호, 크기, |n| (n.id, n.status))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
+그룹을 모두 읽으려면 `talks.group_by(t.rating).annotate(t.id.count()).all().await?`를 사용한다. 그룹을 만들지 않고 행별 결과를 읽을 때는 [Shop 배송 이력](../examples/shop/src/delivery.rs)처럼 `values(|n| (n.id, n.status)).page((number, size))`로 필요한 열을 고른다. 권한이 적용된 `ReadScope`에서는 등록한 페이지 크기를 사용하므로 번호와 선택 함수만 전달한다. [필터·NULL·조직 범위 대조](../crates/nuages/tests/storage/reports/aggregates.rs)
 
 [행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
 

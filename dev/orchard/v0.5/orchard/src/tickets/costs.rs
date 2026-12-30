@@ -25,8 +25,8 @@ pub(super) fn check_estimate(input: &Values) -> Result<()> {
     Ok(())
 }
 
-async fn estimates(mut tickets: impl ReadScope<Ticket>, page: u32) -> Result<Page<Estimate>> {
-    tickets.page_as::<Estimate>(page).await
+async fn estimates(tickets: impl ReadScope<Ticket>, page: u32) -> Result<Page<Estimate>> {
+    tickets.select::<Estimate>().page(page).await
 }
 
 async fn report(ctx: Context) -> Result<Page<Estimate>> {

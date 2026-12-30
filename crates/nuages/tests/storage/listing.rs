@@ -231,7 +231,7 @@ pub(super) async fn compare_flags(app: &Application, expected: Value) -> Result<
     assert!(!hidden.exists().await?);
     assert!(hidden.first().await?.is_none());
     assert!(matches!(
-        visible.project_page(Offer::MEMO, 1).await,
+        visible.values_expr(Offer::MEMO).page(1).await,
         Err(Error::Invalid(_))
     ));
     tx.commit().await
@@ -340,19 +340,17 @@ async fn affected_columns(app: &Application) -> Result<()> {
     assert_eq!(last.get(id).await?, *row);
     assert_eq!(last.first().await?.as_ref(), Some(row));
     assert_eq!(
-        last.project_page(Offer::TITLE, 1).await?.items,
+        last.branch().values(|o| o.title).page(1).await?.items,
         ["prod-0007"]
     );
     assert_eq!(last.aggregate(|o| o.id.count()).await?, 1);
     // Excluding a nonmatch must still require visibility of the input.
-    let mut excluded = last
-        .refine(Filter::all())
-        .exclude(|o| o.memo.eq("different"));
+    let mut excluded = last.branch().exclude(|o| o.memo.eq("different"));
     assert_eq!(excluded.count().await?, 0);
     assert!(matches!(excluded.get(id).await, Err(Error::NotFound)));
     drop(excluded);
     assert!(matches!(
-        last.refine(Filter::all())
+        last.branch()
             .exclude_expr(Offer::NOTE.eq("other"))
             .count()
             .await,
@@ -369,7 +367,7 @@ async fn affected_columns(app: &Application) -> Result<()> {
     let ((), stats) = measure_queries(async {
         let mut hidden = last.refine(restricted());
         assert!(matches!(
-            hidden.project_page(Offer::TITLE, 1).await,
+            hidden.branch().values_expr(Offer::TITLE).page(1).await,
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
@@ -377,11 +375,11 @@ async fn affected_columns(app: &Application) -> Result<()> {
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            last.project_page(Offer::MEMO, 1).await,
+            last.branch().values_expr(Offer::MEMO).page(1).await,
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            last.refine(Filter::all())
+            last.branch()
                 .group_by(|o| o.memo)
                 .annotate(|o| o.id.count())
                 .all()

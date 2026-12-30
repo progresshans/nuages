@@ -180,8 +180,8 @@ impl<T> ProjectionDefault for T {
 /// `query = visible_tags` and optionally `links = active_links` to retain
 /// explicit filters and order. Each factory returns a typed [QuerySet].
 ///
-/// Use [crate::ReadScope::page_as] on a mounted resource with a scalar-only
-/// result. It checks resource and actor visibility before reading any field.
+/// Use [crate::ReadScope::select] on a mounted resource with a scalar-only
+/// result. Each read checks resource and actor visibility.
 ///
 /// A result struct cannot silently decode a different Rust type.
 /// ```compile_fail

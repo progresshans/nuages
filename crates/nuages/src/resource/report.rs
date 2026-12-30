@@ -112,17 +112,23 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
 
     crate::data::column_selectors!(M);
 
-    /// Narrow a branch on the same connection. Finishing it leaves the
-    /// parent's predicates and ordering untouched.
-    pub fn refine(&mut self, predicate: Filter<M>) -> ResourceQuery<'_, M, Site> {
+    /// Reborrow the transaction with the same mount, actor, organization,
+    /// filters and order. Subsequent reads still check membership.
+    pub fn branch(&mut self) -> ResourceQuery<'_, M, Site> {
         ResourceQuery::from_source(ReportSource {
             tx: self.source.tx,
             resource: self.source.resource.clone(),
             actor: self.source.actor.clone(),
             organization: self.source.organization.clone(),
-            extra: self.source.extra.clone().and(predicate),
+            extra: self.source.extra.clone(),
             order: self.source.order.clone(),
         })
+    }
+
+    /// Narrow a branch on the same connection. Finishing it leaves the
+    /// parent's predicates and ordering untouched.
+    pub fn refine(&mut self, predicate: Filter<M>) -> ResourceQuery<'_, M, Site> {
+        self.branch().filter_expr(predicate)
     }
 
     /// Select a candidate for a scoped resource. Its registered membership

@@ -751,6 +751,11 @@ pub trait Model: Entity + Sized {
         Self::query().values(select)
     }
 
+    /// Start a read with previously constructed columns or expressions.
+    fn values_expr<S: Projected<Self>>(columns: S) -> ValueRows<Self, S> {
+        Self::query().values_expr(columns)
+    }
+
     /// Start a grouped report from one local column, expression or tuple.
     fn group_by<K: Projected<Self>>(select: impl FnOnce(&Self::Columns) -> K) -> Grouped<Self, K>
     where

@@ -5,7 +5,7 @@ use crate::{
     Result,
     data::{
         BoundedRows, Bounds, CursorKey, CursorPage, Filter, Model, Page, ProjectionWindow,
-        Selection, ValueRows,
+        QueryScope, Selection, ValueRows,
     },
 };
 use std::future::IntoFuture;
@@ -44,13 +44,20 @@ impl From<Bounds> for ValueWindow {
 }
 
 impl<M: Model, S: Selection<M>, Q: ReadScope<M>> ValueRows<M, S, Q> {
+    /// Reborrow the same source, preserving the columns and DISTINCT.
+    pub fn branch(&mut self) -> ValueRows<M, S, impl ReadScope<M> + '_> {
+        let mut branch = self.source.query.branch().values_expr(self.source.columns);
+        branch.source.distinct = self.source.distinct;
+        branch
+    }
+
     /// Narrow the same authorized source to a visible primary key. This
     /// still checks the key when it is absent from the requested values.
     pub async fn get(&mut self, id: M::Id) -> Result<S::Output> {
-        let query = self.source.query.refine(Filter::<M>::by_id(id)?);
-        let mut branch = ValueRows::<M, S, _>::from_columns(query, self.source.columns);
-        branch.source.distinct = self.source.distinct;
-        branch.one().await
+        self.branch()
+            .filter_expr(Filter::<M>::by_id(id)?)
+            .one()
+            .await
     }
 
     /// Read at most one visible result, preserving a selected NULL.

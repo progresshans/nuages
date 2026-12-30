@@ -62,6 +62,66 @@ def contents(root):
     return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def current_calls(files):
+    """Expected bridge tree after the public query API migration only.
+
+    Operate on an in-memory copy of the pinned inputs. Do not edit either
+    project or disregard other changes to these same Rust source files.
+    """
+    changes = {
+        "lib.rs": [(".order_by(Note::ID.desc())", ".order_by(|row| row.id)")],
+        "tickets.rs": [
+            (".order_by(Ticket::ID.desc())", ".order_by(|row| row.id)"),
+            ('.filter_with(|t| t.status.eq("open".into()))', '.filter(|t| t.status.eq("open"))'),
+        ],
+        "tickets/costs.rs": [
+            (".order_by(Ticket::ID.desc())", ".order_by(|row| row.id)"),
+            ("estimates(mut tickets:", "estimates(tickets:"),
+            ("tickets.page_as::<Estimate>(page)", "tickets.select::<Estimate>().page(page)"),
+        ],
+        "tickets/queue.rs": [
+            ("queue_totals(mut tickets:", "queue_totals(tickets:"),
+            (".grouped_with(|t| ((t.status, t.priority), (t.id.count(), t.asset_tag.count())))",
+             """.group_by(|t| (t.status, t.priority))
+        .annotate(|t| (t.id.count(), t.asset_tag.count()))
+        .all()"""),
+        ],
+        "tickets/visits.rs": [
+            (".order_by(Ticket::ID.desc())", ".order_by(|row| row.id)"),
+            ('.filter_with(|t| t.status.eq("open".into()) &', '.filter(|t| t.status.eq("open") &'),
+            (".filter_with(|t| t.follow_up", ".filter(|t| t.follow_up"),
+            (""".grouped_page_with(page, |t| {
+            (
+                t.follow_up,
+                (t.id.count(), t.id.count().filter(t.priority.eq(1))),
+            )
+        })""",
+             """.group_by(|t| t.follow_up)
+        .annotate(|t| (t.id.count(), t.id.count().filter(t.priority.eq(1))))
+        .page(page)"""),
+        ],
+        "supplies.rs": [
+            (".aggregate((Reservation::ID.count(), Reservation::QUANTITY.sum()))",
+             ".aggregate(|r| (r.id.count(), r.quantity.sum()))"),
+        ],
+    }
+    expected = files.copy()
+    for source, replacements in changes.items():
+        path = Path("src") / source
+        if path in files:
+            for previous, current in replacements:
+                expected[path] = expected[path].replace(previous.encode(), current.encode())
+    return expected
+
+
+def compare_sources(original, current, stage):
+    expected = original if stage == "reader" else current_calls(original)
+    changed = sorted(str(p) for p in expected.keys() | current.keys()
+                     if expected.get(p) != current.get(p))
+    if changed:
+        raise SystemExit(f"Unexpected source delta in {stage}: {', '.join(changed)}")
+
+
 def materialize(work, source, previous, p58, history):
     """Pin each installed source independently and reuse a single candidate runtime."""
     for repo, rev, stage in ((previous, BASE, "v0.4"), (p58, PREVIOUS, "installed"),
@@ -73,16 +133,15 @@ def materialize(work, source, previous, p58, history):
     case = work / "candidate/nuages/dev/orchard"
     for path in case.glob("*.py"):
         shutil.copyfile(path, work / path.name)
-    overlays = {4: released, 5: released, 6: pinned, 7: case}
+    overlays = {4: released, 5: released, 6: pinned}
     for stage, minor in STAGES.items():
-        overlay(overlays[minor], work / stage, minor)
+        overlay(case if stage in CANDIDATE else overlays[minor], work / stage, minor)
 
     # Before adapting the direct ring edge in the temporary lockfiles, compare
     # whole apps, including files present on only one side of an upgrade.
     for original, stage in (("v0.4", "bridge"), ("installed", "v0.5"),
                             ("p66", "reader"), ("p66", "v0.6")):
-        if contents(work / original / "orchard") != contents(work / stage / "orchard"):
-            raise SystemExit(f"Unexpected source delta in {stage}")
+        compare_sources(contents(work / original / "orchard"), contents(work / stage / "orchard"), stage)
     for stage in ("reader", *CANDIDATE):
         reader_lock(work / stage / "orchard")
 

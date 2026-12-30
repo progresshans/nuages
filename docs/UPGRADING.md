@@ -12,6 +12,10 @@
 | `.desc(\|p\| p.price).then_asc(\|p\| p.name)` | `.order_by(\|p\| (p.price, p.name.asc()))` |
 | `.limit(20).all().await?` | `.limit(20).await?` |
 | `.page(1, 20)` | `.page((1, 20))` |
+| `.cursor_page(&key, after, 20)` | `.cursor_page(&key, (after, 20))` |
+| `.project_page_with(…, selector)` | `.values(selector).page((page, size))` |
+| 권한 범위의 `.page_as::<Card>(n)` | `.select::<Card>().page(n)` |
+| 같은 권한 범위를 계속 쓸 때 `.refine(Filter::all())` | `.branch()`로 빌리고 사용이 끝난 뒤 원래 범위를 사용 |
 | `Product::select::<Card>().get(id)` | 원본이 하나면 `Card::get(id)`. 기존 입력 조건을 유지할 때는 select 유지 |
 
 모델과 결과 타입을 반환하는 기존 함수의 `Query` 가져오기, `Query::new`, `Query<M>`을 `QuerySet`으로 옮긴다. 새 조회에서 기본 조건이 없으면 `Product::query()`로 시작한다. `QuerySet::new(Filter::all())`만으로 타입을 정하기 어려울 때도 이 방법을 쓴다. 여러 모델에 쓰는 공용 함수는 `impl QueryScope<M>`을 받아 원래 소스를 그대로 돌려준다.
@@ -125,7 +129,7 @@ P58까지 같은 동작을 제공하던 다음 호출을 한 가지 표기로 �
 | `admin.filter(column)`, `admin.filter_as(column, key)` | 리소스와 마찬가지로 `admin.filter_by(column)`, `admin.filter_by_as(column, key)`를 쓴다. 쿼리의 조건과 집계에는 계속 `.filter(...)`를 쓴다. |
 | `admin.action_label(label)` | `admin.action_label_for(action, label)`로 작업을 직접 지정한다. 단건과 선택 작업에 같은 이름이 적용된다. |
 | `resource.list_view(name, path, f)` | `resource.view(Route::list(name, path, f))`로 등록한다. 기존 경로 이름, 인증 기본값과 응답 범위를 유지한다. |
-| `tx.project_page(query.project(cols), n, size)` | `query.project(cols).page(&mut tx, n, size)`를 쓴다. 리소스의 `scope.project_page(cols, n)`은 등록한 페이지 크기와 권한을 함께 적용하므로 유지한다. |
+| `tx.project_page(query.project(cols), n, size)` | `query.project(cols).page(&mut tx, n, size)`를 쓴다. 리소스는 `scope.values_expr(cols).page(n)`으로 등록한 크기와 권한을 유지한다. |
 | `resource.article_layout()` | [게시 화면](WEB.md#게시물의-표시-역할-선택하기)에서 `resource.editorial(nuages::Editorial::new(M::TITLE, M::CONTENT))`로 열을 고른다. 작성자, 메모와 게시 작업은 해당 역할이 있을 때만 명시한다. |
 
 자동 HTML의 상세와 목록에는 [공개 데이터와 서버 조작을 분리한 값](MODELS.md#데이터와-화면-조작을-구분하는-템플릿)만 제공한다. 이전 상세의 `article.title`은 `record.title`, `article.edit_url`은 `links.edit`, 대표 이미지와 버전은 `media.cover`와 `revision`으로 교체한다. 목록은 `{% for row in records %}`에서 `row.record`, `row.links`, `row.fields`와 `row.actions`를 읽는다. JSON의 `items`와 앱이 직접 제공한 `page.items`는 바뀌지 않는다. [Agenda 상세](../examples/agenda/src/workshops/workshop.html)와 [Board 토론](../examples/board/examples/discussion/detail.html)이 이 경로를 사용한다.

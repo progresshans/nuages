@@ -92,7 +92,13 @@ impl<M: Model> QuerySet<M> {
     where
         M: HasColumns,
     {
-        ValueRows::from_columns(self, select(M::filter_columns()))
+        self.values_expr(select(M::filter_columns()))
+    }
+
+    /// Select previously constructed columns or expressions. Clone the
+    /// source before selecting when other reports need the original query.
+    pub fn values_expr<S: Projected<M>>(self, columns: S) -> ValueRows<M, S> {
+        ValueRows::from_columns(self, columns)
     }
 }
 

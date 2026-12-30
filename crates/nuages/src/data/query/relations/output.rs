@@ -563,23 +563,6 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         self.plan_on(&query, tx.connection_mut().dialect(), options, page)
     }
 
-    // Resource reports already hold an authorized query. Never rebuild it
-    // from a model, which would discard its scope, filters, and order.
-    pub(crate) async fn page_on(
-        &self,
-        conn: &mut db::Conn,
-        number: u32,
-        size: u32,
-    ) -> Result<Page<S::Output>> {
-        self.window_on(
-            self.query,
-            conn,
-            ProjectionWindow::page(number, size),
-            false,
-        )
-        .await
-    }
-
     #[doc(hidden)]
     pub async fn __window(
         &self,
@@ -591,6 +574,8 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
             .await
     }
 
+    // Use the prepared query so a bound resource retains its authorization,
+    // filter and order, and direct storage retains its organization.
     pub(crate) async fn window_on(
         &self,
         query: &QuerySet<M>,
