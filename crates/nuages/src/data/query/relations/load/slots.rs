@@ -1,11 +1,15 @@
 //! Each selected field supplies one typed fragment. A JOIN contributes its
 //! decoding to the parent's SQL. A batch contributes a placeholder that is
 //! filled for the entire selected slice before any row reaches the caller.
-use super::super::{Membership, batch_width, eager::JoinVia, reference};
+use super::super::{
+    Membership, batch_width,
+    eager::{JoinVia, JoinedParts},
+    reference,
+};
 use super::{
-    Auto, Batch, Expansion, Layout, LoadModel, Missing, check_target,
+    Auto, Batch, ChildQuery, Expansion, Layout, LoadModel, Missing,
     plan::{Key as PathKey, child},
-    record,
+    prepare_target, record,
     selection::{Filtered, Many, One, Original},
 };
 use crate::{
@@ -20,26 +24,29 @@ use std::{collections::HashMap, sync::Arc};
 
 #[doc(hidden)]
 pub trait Slot<M: Model, const I: usize>: 'static {
+    type Prepared: Send + 'static;
     type Draft: Send + 'static;
     type Output: Send + Sync + 'static;
     const BATCH: bool;
-    fn check(source: &QuerySet<M>, tx: &mut Transaction) -> Result<()>;
+    fn prepare(source: &QuerySet<M>, tx: &mut Transaction) -> Result<Self::Prepared>;
     fn join<V: Send + 'static>(
         plan: JoinedQuery<'_, M, V>,
     ) -> Result<JoinedQuery<'_, M, (V, Self::Draft)>>;
     fn expand<'a>(
         tx: &'a mut Transaction,
         source: &'a QuerySet<M>,
+        prepared: Self::Prepared,
         rows: Vec<(&'a M, &'a mut Self::Draft)>,
     ) -> Expansion<'a>;
     fn finish(draft: Self::Draft) -> Result<Self::Output>;
 }
 
 impl<M: Model, const I: usize> Slot<M, I> for Missing {
+    type Prepared = ();
     type Draft = Self;
     type Output = Self;
     const BATCH: bool = false;
-    fn check(_: &QuerySet<M>, _: &mut Transaction) -> Result<()> {
+    fn prepare(_: &QuerySet<M>, _: &mut Transaction) -> Result<Self::Prepared> {
         Ok(())
     }
     fn join<V: Send + 'static>(
@@ -50,6 +57,7 @@ impl<M: Model, const I: usize> Slot<M, I> for Missing {
     fn expand<'a>(
         _: &'a mut Transaction,
         _: &'a QuerySet<M>,
+        _: Self::Prepared,
         _: Vec<(&'a M, &'a mut Self)>,
     ) -> Expansion<'a> {
         Box::pin(std::future::ready(Ok(())))
@@ -117,14 +125,15 @@ where
     R::Target: LoadModel,
     S: Layout<R::Target>,
 {
+    type Prepared = S::Prepared;
     type Draft = Option<S::Draft>;
     type Output = Policy::Loaded<S::Row>;
     const BATCH: bool = S::BATCH;
 
-    fn check(source: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
+    fn prepare(source: &QuerySet<M>, tx: &mut Transaction) -> Result<Self::Prepared> {
         reference::<M, R::Target>(M::COLUMN)?;
         let target = child::<M, R::Target>(source, PathKey::Field(I))?;
-        check_target::<R::Target, S>(&target.query, tx)
+        prepare_target::<R::Target, S>(&target.query, tx)
     }
 
     fn join<V: Send + 'static>(
@@ -139,6 +148,7 @@ where
     fn expand<'a>(
         tx: &'a mut Transaction,
         source: &'a QuerySet<M>,
+        prepared: Self::Prepared,
         rows: Vec<(&'a M, &'a mut Self::Draft)>,
     ) -> Expansion<'a> {
         Box::pin(async move {
@@ -147,7 +157,7 @@ where
                 .filter_map(|(_, slot)| slot.as_mut())
                 .collect();
             let target = child::<M, R::Target>(source, PathKey::Field(I))?;
-            S::expand(tx, &target.query, rows).await
+            S::expand(tx, &target.query, prepared, rows).await
         })
     }
 
@@ -156,18 +166,48 @@ where
     }
 }
 
+// Prepared once per execution, never retained on a reusable QuerySet.
+// The child source and its checked decoder/joins travel together even
+// when an empty parent slice skips the entire batch.
+#[doc(hidden)]
+pub struct PreparedBatch<T: LoadModel, S: Layout<T>> {
+    target: ChildQuery<T>,
+    projection: JoinedParts<T, S::Draft>,
+    nested: S::Prepared,
+}
+
+impl<T: LoadModel, S: Layout<T>> PreparedBatch<T, S> {
+    fn new(target: ChildQuery<T>, tx: &mut Transaction) -> Result<Box<Self>> {
+        let nested = prepare_target::<T, S>(&target.query, tx)?;
+        let joined = record::<T, S>(&target.query, 0)?;
+        joined.__check_batches(tx)?;
+        let projection = joined.into_parts();
+        Ok(Box::new(Self {
+            target,
+            projection,
+            nested,
+        }))
+    }
+}
+
 // One target can be shared across multiple parents on this page. Bucket by
 // the typed FK and read each key once. The target query still binds its
 // organization and validates every child path, even on an empty range.
 async fn targets<T: LoadModel, S: Layout<T>>(
     tx: &mut Transaction,
-    query: &QuerySet<T>,
+    batch: Box<PreparedBatch<T, S>>,
     mut keys: Vec<T::Id>,
 ) -> Result<HashMap<T::Id, Arc<S::Row>>> {
+    let PreparedBatch {
+        target,
+        projection,
+        nested,
+    } = *batch;
+    let query = &target.query;
     keys.sort_unstable_by_key(|key| key.object_id());
     keys.dedup();
     let prepared = tx.prepare(query)?;
-    let joined = record::<T, S>(query, 0)?;
+    let joined = projection.bind(query);
     let dialect = tx.connection_mut().dialect();
     let statement = |tx: &mut Transaction| {
         // A named child need not include its primary key. Keep a private
@@ -203,7 +243,13 @@ async fn targets<T: LoadModel, S: Layout<T>>(
         sql = statement(tx)?;
     }
     if S::BATCH && !drafts.is_empty() {
-        S::expand(tx, query, drafts.iter_mut().map(|(_, row)| row).collect()).await?;
+        S::expand(
+            tx,
+            query,
+            nested,
+            drafts.iter_mut().map(|(_, row)| row).collect(),
+        )
+        .await?;
     }
     drafts
         .into_iter()
@@ -218,12 +264,15 @@ where
     R::Target: LoadModel,
     S: Layout<R::Target>,
 {
+    type Prepared = Box<PreparedBatch<R::Target, S>>;
     type Draft = Option<Arc<S::Row>>;
     type Output = Policy::Loaded<Arc<S::Row>>;
     const BATCH: bool = true;
 
-    fn check(source: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
-        <One<R, Auto, S, Policy> as Slot<M, I>>::check(source, tx)
+    fn prepare(source: &QuerySet<M>, tx: &mut Transaction) -> Result<Self::Prepared> {
+        reference::<M, R::Target>(M::COLUMN)?;
+        let target = child::<M, R::Target>(source, PathKey::Field(I))?;
+        PreparedBatch::<R::Target, S>::new(target, tx)
     }
     fn join<V: Send + 'static>(
         plan: JoinedQuery<'_, M, V>,
@@ -232,7 +281,8 @@ where
     }
     fn expand<'a>(
         tx: &'a mut Transaction,
-        source: &'a QuerySet<M>,
+        _: &'a QuerySet<M>,
+        prepared: Self::Prepared,
         rows: Vec<(&'a M, &'a mut Self::Draft)>,
     ) -> Expansion<'a> {
         Box::pin(async move {
@@ -240,8 +290,7 @@ where
                 .iter()
                 .filter_map(|(row, _)| row.reference_value().id())
                 .collect();
-            let target = child::<M, R::Target>(source, PathKey::Field(I))?;
-            let by_id = targets::<R::Target, S>(tx, &target.query, ids).await?;
+            let by_id = targets::<R::Target, S>(tx, prepared, ids).await?;
             for (row, slot) in rows {
                 *slot = row
                     .reference_value()
@@ -326,15 +375,16 @@ impl<M: Model, L: Model, T: Model> CollectionSource<M, T> for ManyToMany<M, L, T
 }
 
 impl<M: Declared<T, I>, T: LoadModel, S: Layout<T>, const I: usize> Slot<M, I> for Many<T, S> {
+    type Prepared = Box<PreparedBatch<T, S>>;
     type Draft = Option<Arc<[S::Row]>>;
     type Output = Arc<[S::Row]>;
     const BATCH: bool = true;
 
-    fn check(source: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
+    fn prepare(source: &QuerySet<M>, tx: &mut Transaction) -> Result<Self::Prepared> {
         super::super::selected(Column::<M, M::Id>::__new(M::field("id")?))?;
         M::source().check(tx)?;
         let target = child::<M, T>(source, PathKey::Collection(I))?;
-        check_target::<T, S>(&target.query, tx)
+        PreparedBatch::<T, S>::new(target, tx)
     }
     fn join<V: Send + 'static>(
         plan: JoinedQuery<'_, M, V>,
@@ -344,18 +394,23 @@ impl<M: Declared<T, I>, T: LoadModel, S: Layout<T>, const I: usize> Slot<M, I> f
     fn expand<'a>(
         tx: &'a mut Transaction,
         parents: &'a QuerySet<M>,
+        prepared: Self::Prepared,
         rows: Vec<(&'a M, &'a mut Self::Draft)>,
     ) -> Expansion<'a> {
         Box::pin(async move {
             let keys: Vec<_> = rows.iter().map(|(model, _)| model.id()).collect();
-            let target = child::<M, T>(parents, PathKey::Collection(I))?;
-            let child = record::<T, S>(&target.query, 0)?;
+            let PreparedBatch {
+                target,
+                projection,
+                nested,
+            } = *prepared;
+            let child = projection.bind(&target.query);
             let mut groups = M::source()
                 .fetch(tx, parents, &keys, child, ChildWindow(target.bounds))
                 .await?;
             if S::BATCH {
                 let items = groups.values_mut().flatten().collect();
-                S::expand(tx, &target.query, items).await?;
+                S::expand(tx, &target.query, nested, items).await?;
             }
             // Several joined parents can share one intermediate row. Attach
             // its children everywhere without requiring Clone on the model.

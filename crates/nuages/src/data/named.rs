@@ -387,6 +387,12 @@ impl<'q, M: Model> ProjectionRoot<'q, M> {
     note = "select scalar fields and to-one references; batch further collections separately"
 )]
 pub trait BatchResult<M: Model>: FromQuery<M> {
+    /// Hand-written results may have checks outside their SQL plan. The
+    /// derive expresses every dependency in the joined plan itself.
+    fn __check_input(query: &super::QuerySet<M>, tx: &mut Transaction) -> Result<()> {
+        Self::__validate(query, tx)
+    }
+
     fn __joined(query: &QuerySet<M>) -> Result<JoinedQuery<'_, M, Self>> {
         Self::__plan(ProjectionRoot { query, level: 0 })
     }

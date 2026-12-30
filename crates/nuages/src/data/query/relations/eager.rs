@@ -31,6 +31,43 @@ pub struct JoinedQuery<'q, M, V> {
     pub(super) decode: Box<Read<V>>,
 }
 
+// A prepared batch owns its child query. Keep the joined projection
+// separately so it can borrow that query only during execution.
+pub(super) struct JoinedParts<M, V> {
+    model: std::marker::PhantomData<fn() -> M>,
+    columns: Vec<super::SelectedFields>,
+    joins: Vec<Box<AddJoin>>,
+    aliases: JoinAliases,
+    order: Vec<(usize, &'static Field, SortDirection)>,
+    decode: Box<Read<V>>,
+}
+
+impl<M, V> JoinedQuery<'_, M, V> {
+    pub(super) fn into_parts(self) -> JoinedParts<M, V> {
+        JoinedParts {
+            model: std::marker::PhantomData,
+            columns: self.columns,
+            joins: self.joins,
+            aliases: self.aliases,
+            order: self.order,
+            decode: self.decode,
+        }
+    }
+}
+
+impl<M, V> JoinedParts<M, V> {
+    pub(super) fn bind(self, source: &crate::data::QuerySet<M>) -> JoinedQuery<'_, M, V> {
+        JoinedQuery {
+            source,
+            columns: self.columns,
+            joins: self.joins,
+            aliases: self.aliases,
+            order: self.order,
+            decode: self.decode,
+        }
+    }
+}
+
 impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
     #[doc(hidden)]
     pub fn __joined(self) -> Result<JoinedQuery<'q, M, S::Output>> {

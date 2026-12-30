@@ -44,9 +44,7 @@ impl<M: Model, V: BatchResult<M>> Input<M> for View<V> {
     type Value = V;
 
     fn check(query: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
-        // The view's preflight already compiles every target join, even
-        // when the parent page will be empty.
-        V::__validate(query, tx)
+        V::__check_input(query, tx)
     }
 
     fn project(query: &QuerySet<M>, level: usize) -> Result<JoinedQuery<'_, M, V>> {
@@ -60,6 +58,7 @@ impl<M: Model, V: BatchResult<M>> Input<M> for View<V> {
 
 impl<M: Model, V: BatchResult<M> + Sync> Layout<M> for View<V> {
     type Input = Self;
+    type Prepared = ();
     type Draft = V;
     type Row = V;
     const BATCH: bool = false;
@@ -69,7 +68,7 @@ impl<M: Model, V: BatchResult<M> + Sync> Layout<M> for View<V> {
         M::Id::read(row, "$load_key")
     }
 
-    fn check(_: &QuerySet<M>, _: &mut Transaction) -> Result<()> {
+    fn prepare(_: &QuerySet<M>, _: &mut Transaction) -> Result<Self::Prepared> {
         Ok(())
     }
 
@@ -77,7 +76,12 @@ impl<M: Model, V: BatchResult<M> + Sync> Layout<M> for View<V> {
         Ok(plan)
     }
 
-    fn expand<'a>(_: &'a mut Transaction, _: &'a QuerySet<M>, _: Vec<&'a mut V>) -> Expansion<'a> {
+    fn expand<'a>(
+        _: &'a mut Transaction,
+        _: &'a QuerySet<M>,
+        _: Self::Prepared,
+        _: Vec<&'a mut V>,
+    ) -> Expansion<'a> {
         Box::pin(std::future::ready(Ok(())))
     }
 
