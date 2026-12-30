@@ -4,6 +4,106 @@ use nuages::data::{ManyToMany, assert_queries, measure_queries};
 pub(super) const SPEAKERS: ManyToMany<Show, Appearance, Speaker> =
     ManyToMany::new(Appearance::SHOW, Appearance::SPEAKER);
 
+#[derive(Model)]
+#[model(name = "lineup.ReviewLink", table = "rel_review_link", scope = owner)]
+pub(super) struct ReviewLink {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    owner: UuidRef<Team>,
+    #[column(on_delete = Restrict)]
+    review: Option<Ref<Review>>,
+}
+
+pub(super) async fn values() -> Result<()> {
+    // Two optional steps, followed by a required step. A missing FK must
+    // keep the ticket, while an existing speaker may have a NULL name.
+    let passes = Ticket::filter(|t| t.valid).asc(|t| t.seat).values(|t| {
+        (
+            t.seat,
+            t.show.name,
+            t.show.lead.name,
+            t.show.lead.owner.name,
+            t.show.lead.listed,
+        )
+    });
+    let (rows, stats) = measure_queries(passes.all()).await;
+    let rows = rows?;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 5));
+    // The predicate and the three scoped models each bind once, even
+    // though several selected fields share the Show and Speaker aliases.
+    assert_eq!(stats.bind_count, 4);
+    assert_eq!(
+        rows[0],
+        (
+            1,
+            Some("Opening".into()),
+            Some("Kim".into()),
+            Some("A".into()),
+            Some(true)
+        )
+    );
+    assert_eq!(
+        rows[2],
+        (
+            4,
+            Some("Preview".into()),
+            Some("Draft".into()),
+            Some("A".into()),
+            Some(false)
+        )
+    );
+    assert_eq!(rows[3], (5, None, None, None, None));
+    assert_eq!(
+        rows[4],
+        (
+            6,
+            Some("Closing".into()),
+            None,
+            Some("A".into()),
+            Some(true)
+        )
+    );
+    assert_eq!(passes.page((2, 2)).await?.items, rows[2..4]);
+    assert_eq!(passes.offset(2).limit(1).await?, rows[2..3]);
+
+    let names = Ticket::values(|t| t.show.lead.name).distinct();
+    assert_eq!(names.count().await?, 3);
+    assert_eq!(
+        names.all().await?,
+        [Some("Draft".into()), Some("Kim".into()), None]
+    );
+    let required: Vec<String> = Appearance::values(|a| a.show.name).all().await?;
+    assert_eq!(required.len(), 5);
+    let keys: Vec<Option<Ref<Show>>> = Ticket::values(|t| t.show).all().await?;
+    assert_eq!(keys.iter().filter(|key| key.is_none()).count(), 1);
+
+    let hidden = Ticket::values(|t| t.show.lead.notes);
+    assert!(matches!(
+        assert_queries(0, hidden.count()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, hidden.exists()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, hidden.limit(0)).await,
+        Err(Error::Forbidden)
+    ));
+    // A protected intermediate target must fail before an empty table
+    // or a zero-row request can turn the same path into an existence probe.
+    let protected = ReviewLink::values(|link| link.review.speaker.name);
+    assert!(matches!(
+        assert_queries(0, protected.exists()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, protected.limit(0)).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
 pub(super) async fn exercise(tx: &mut Transaction, schedule: &Schedule) -> Result<()> {
     let [opening, preview, workshop, closing] = schedule.ids;
     let (lineup, stats) = measure_queries(async {

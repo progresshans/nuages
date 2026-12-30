@@ -86,6 +86,7 @@ pub(super) fn register(app: App) -> App {
         .model::<Ticket>()
         .model::<Appearance>()
         .model::<Review>()
+        .model::<paths::ReviewLink>()
 }
 
 fn show(
@@ -377,6 +378,10 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 
     explicit_reads(&mut tx, &schedule, &shows, &speakers, &lineup, &tickets).await?;
     tx.commit().await?;
+
+    let mut snapshot = app.snapshot().await?;
+    snapshot.scope(schedule.team)?;
+    snapshot.run(paths::values()).await?;
 
     let mut tx = app.transaction().await?;
     tx.scope(schedule.other_team)?;

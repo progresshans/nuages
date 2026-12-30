@@ -201,6 +201,9 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
         impl #rt::ModelField for #name {
             type Storage = #inner;
         }
+        impl #rt::paths::OptionalValue for #name {
+            type Optional = ::core::option::Option<Self>;
+        }
         impl #rt::Store for #name {
             const KIND: #rt::Kind = #stored::KIND;
             #conversion
