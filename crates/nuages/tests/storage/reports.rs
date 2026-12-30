@@ -16,7 +16,9 @@ struct Team {
 }
 
 #[derive(Model)]
-#[model(name="reports.Event",table="report_event",scope=team)]
+#[model(name = "reports.Event", table = "report_event", scope = team,
+        has_many(talks = Talk::EVENT), has_many(attendance = Attendance::EVENT),
+        has_many(pending = Pending::EVENT))]
 struct Event {
     id: UuidKey<Self>,
     #[column(on_delete=Restrict)]

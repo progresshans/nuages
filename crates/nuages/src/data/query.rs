@@ -4,7 +4,7 @@
 mod cursor;
 pub use cursor::{CursorKey, CursorPage};
 mod correlate;
-pub use correlate::{Annotations, Correlated};
+pub use correlate::{Annotated, Annotations, Correlated, PathMeasure};
 pub mod paths;
 mod subqueries;
 pub use subqueries::{ScalarSubquery, Subquery};

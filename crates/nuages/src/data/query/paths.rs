@@ -398,8 +398,14 @@ pub(super) struct CountComparison {
     pub distinct: Option<&'static Field>,
 }
 
-/// A correlated collection size used in a predicate.
+/// A correlated collection size for predicates and annotations.
 pub struct Count<P, T, const I: usize>(Collection<P, T, I>);
+impl<P, T, const I: usize> Copy for Count<P, T, I> {}
+impl<P, T, const I: usize> Clone for Count<P, T, I> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 macro_rules! compare_count {
     ($($name:ident => $op:ident),+) => {
         impl<P: Path, T: Model, const I: usize> Count<P, T, I>
