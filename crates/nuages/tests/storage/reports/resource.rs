@@ -110,11 +110,10 @@ impl ItemQueries {
 // Do not select a fresh resource here. The caller may have narrowed the
 // fields or rows, or already opened an authenticated snapshot.
 async fn totals_for(source: impl ReadScope<Item>) -> Result<Vec<(String, (i64, Option<i64>))>> {
-    let c = Item::cols();
     source
         .stocked()
-        .group_by(c.category)
-        .annotate((c.id.count(), c.units.sum()))
+        .group_by(|c| c.category)
+        .annotate(|c| (c.id.count(), c.units.sum()))
         .all()
         .await
 }
@@ -127,9 +126,9 @@ async fn highest_categories(
     let total = c.units.sum();
     source
         .stocked()
-        .group_by(c.category)
+        .group_by(|c| c.category)
         .having(c.id.count().gt(1))
-        .annotate(total)
+        .annotate_expr(total)
         .order_by_expr(total.desc())
         .page(number)
         .await
@@ -168,12 +167,11 @@ async fn report(view: ListView<Item>) -> Result<Response> {
         assert_queries(1, totals_for(view.objects())).await?,
         totals()
     );
-    let c = Item::cols();
     assert_eq!(
         items
             .refine(Filter::all())
-            .group_by(c.category)
-            .annotate((c.id.count(), c.units.sum()))
+            .group_by(|c| c.category)
+            .annotate(|c| (c.id.count(), c.units.sum()))
             .page(page)
             .await?
             .items,
@@ -250,8 +248,11 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     assert!(!tx.exists(&none).await?);
     let query = Item::query().filter_expr(Item::scope(None)).stocked();
     assert_eq!(
-        tx.grouped(query.group_by(c.category), (c.id.count(), c.units.sum()))
-            .await?,
+        tx.grouped(
+            query.clone().group_by_expr(c.category),
+            (c.id.count(), c.units.sum())
+        )
+        .await?,
         totals()
     );
     tx.commit().await?;
@@ -262,8 +263,8 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     // page. The unlisted ten-unit item must not affect the result.
     let total = c.units.sum();
     let groups = query
-        .group_by(c.category)
-        .annotate((c.id.count(), total))
+        .group_by(|c| c.category)
+        .annotate(|c| (c.id.count(), total))
         .having(total.gt(4))
         .order_by_expr(total.desc());
     let all = assert_queries(1, app.scope(groups.all())).await?;
@@ -274,6 +275,14 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     let first = assert_queries(1, app.scope(groups.page((1, 1)))).await?;
     assert_eq!(first.items, all[..1]);
     assert!(first.has_next);
+    // A model starter sees the ten-unit item before the resource is
+    // mounted. The authorized version below keeps its live-row scope.
+    let top = Item::group_by(|i| (i.category, i.units))
+        .order_by(|i| i.units.sum().desc())
+        .annotate(|i| i.id.count())
+        .top_per(|i| i.category, 1);
+    let rows = assert_queries(1, app.scope(top.all())).await?;
+    assert_eq!(rows, [(("A".into(), 10), 1), (("B".into(), 7), 1)]);
     Ok(())
 }
 
@@ -347,8 +356,7 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
     let c = Item::cols();
     let metrics = (c.id.count(), c.units.sum());
     assert!(matches!(
-        tx.grouped(Item::query().group_by(c.category), metrics)
-            .await,
+        tx.grouped(Item::group_by(|c| c.category), metrics).await,
         Err(Error::Forbidden)
     ));
     // The same named entry point cannot grant raw storage access. Bound
@@ -366,19 +374,38 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
     let top = STOCK
         .read(tx)?
         .stocked()
-        .group_by((c.category, c.units))
-        .annotate(c.id.count())
+        .group_by(|c| (c.category, c.units))
+        .annotate(|c| c.id.count())
         .order_by_expr(c.units.sum().desc())
-        .top_per(c.category, 1);
+        .top_per(|c| c.category, 1);
     let best = assert_queries(1, top.all()).await?;
     assert_eq!(best, [(("A".into(), 3), 1), (("B".into(), 7), 1)]);
+
+    let partition = STOCK
+        .read(tx)?
+        .group_by(|i| i.category)
+        .annotate(|i| i.id.count())
+        .top_per(|i| i.price, 1);
+    assert!(matches!(
+        assert_queries(0, partition.all()).await,
+        Err(Error::Forbidden)
+    ));
+    let sort = STOCK
+        .read(tx)?
+        .group_by_expr(c.category)
+        .annotate_expr(c.id.count())
+        .order_by(|i| i.note);
+    assert!(matches!(
+        assert_queries(0, sort.page(1)).await,
+        Err(Error::Forbidden)
+    ));
 
     // A private value can change membership or position even if it is
     // never selected. All branches and conditional metrics are checked.
     let forbidden = STOCK
         .read(tx)?
-        .group_by(c.category)
-        .annotate(c.id.count())
+        .group_by(|c| c.category)
+        .annotate(|c| c.id.count())
         .having(c.units.sum().gte(0).or(c.price.sum().gt(100)));
     assert!(matches!(
         assert_queries(0, forbidden.all()).await,
@@ -386,17 +413,17 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
     ));
     let denied = STOCK
         .read(tx)?
-        .group_by(c.category)
+        .group_by(|c| c.category)
         .order_by_expr(c.id.count().filter(c.note.eq("public")).desc())
-        .annotate(c.units.sum());
+        .annotate(|c| c.units.sum());
     assert!(matches!(
         assert_queries(0, denied.page(1)).await,
         Err(Error::Forbidden)
     ));
     let labels = tx
         .resource::<Item>("stock.labels")?
-        .group_by(c.category)
-        .annotate(c.id.count())
+        .group_by(|c| c.category)
+        .annotate(|c| c.id.count())
         .having(c.units.sum().is_not_null());
     assert!(matches!(
         assert_queries(0, labels.all()).await,
@@ -462,9 +489,26 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     );
     let mut empty = items.refine(c.units.gt(7));
     assert_eq!(empty.aggregate_expr(metrics).await?, (0, None));
-    assert!(empty.grouped(c.category, metrics).await?.is_empty());
-    let first = items.grouped_page(c.category, metrics, 1).await?;
-    let second = items.grouped_page(c.category, metrics, 2).await?;
+    assert!(
+        empty
+            .group_by_expr(c.category)
+            .annotate_expr(metrics)
+            .all()
+            .await?
+            .is_empty()
+    );
+    let first = items
+        .refine(Filter::all())
+        .group_by_expr(c.category)
+        .annotate_expr(metrics)
+        .page(1)
+        .await?;
+    let second = items
+        .refine(Filter::all())
+        .group_by_expr(c.category)
+        .annotate_expr(metrics)
+        .page(2)
+        .await?;
     assert!(first.has_next && !second.has_next);
     assert_eq!([first.items, second.items].concat(), totals());
     let page = items
@@ -577,7 +621,12 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.grouped(c.price, metrics).await,
+            items
+                .refine(Filter::all())
+                .group_by_expr(c.price)
+                .annotate_expr(metrics)
+                .all()
+                .await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
@@ -617,7 +666,12 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.grouped(c.note, metrics).await,
+            items
+                .refine(Filter::all())
+                .group_by_expr(c.note)
+                .annotate_expr(metrics)
+                .all()
+                .await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
@@ -640,7 +694,12 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            labels.grouped(c.category, metrics).await,
+            labels
+                .refine(Filter::all())
+                .group_by_expr(c.category)
+                .annotate_expr(metrics)
+                .all()
+                .await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
@@ -665,7 +724,9 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
     );
     assert_eq!(
         tx.resource::<Item>("stock.labels")?
-            .grouped(c.category, c.id.count())
+            .group_by(|i| i.category)
+            .annotate(|i| i.id.count())
+            .all()
             .await?,
         [("B".into(), 3)]
     );

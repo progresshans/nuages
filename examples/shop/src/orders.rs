@@ -113,11 +113,11 @@ pub struct Total {
 /// multiple products counts once, and equal amounts count separately.
 pub(crate) async fn totals_by_currency(
     cmd: &mut Command,
-    orders: &QuerySet<Purchase>,
+    orders: QuerySet<Purchase>,
 ) -> Result<Vec<Total>> {
     let p = Purchase::cols();
     cmd.grouped(
-        orders.group_by(p.currency),
+        orders.group_by(|p| p.currency),
         (p.id.count(), p.total_minor.sum()),
     )
     .await?

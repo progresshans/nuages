@@ -330,8 +330,16 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     /// Build an ordered report over visible keys. An aggregate used in
     /// HAVING or sorting needs the same access as a returned measure.
     /// The resource retains its row filters, organization and page size.
-    fn group_by<K: Selection<M>>(self, keys: K) -> Groups<M, K, Self> {
-        Groups::new(self, keys)
+    fn group_by<K: Selection<M>>(self, select: impl FnOnce(&M::Columns) -> K) -> Groups<M, K, Self>
+    where
+        M: HasColumns,
+    {
+        self.group_by_expr(select(M::cols()))
+    }
+
+    /// Group by previously selected visible columns on this source.
+    fn group_by_expr<K: Selection<M>>(self, keys: K) -> Groups<M, K, Self> {
+        Groups::from_keys(self, keys)
     }
 
     #[doc(hidden)]
@@ -339,21 +347,6 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         &mut self,
         group: Groups<M, K, (), A>,
         number: Option<PageRequest>,
-    ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
-
-    /// Return all groups in the typed keys' order.
-    fn grouped<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        keys: K,
-        measures: A,
-    ) -> impl Future<Output = Result<Vec<(K::Output, A::Output)>>> + Send;
-
-    /// Page groups after aggregation at the default or a smaller size.
-    fn grouped_page<K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        keys: K,
-        measures: A,
-        number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
 
     /// Choose a page's typed columns once from the model's column handles.
@@ -632,21 +625,6 @@ macro_rules! source {
                 number: Option<PageRequest>,
             ) -> Result<Page<(K::Output, A::Output)>> {
                 $source::groups(self, group, number).await
-            }
-            async fn grouped<K: Selection<M>, A: Measures<M>>(
-                &mut self,
-                keys: K,
-                measures: A,
-            ) -> Result<Vec<(K::Output, A::Output)>> {
-                $source::grouped(self, keys, measures).await
-            }
-            async fn grouped_page<K: Selection<M>, A: Measures<M>>(
-                &mut self,
-                keys: K,
-                measures: A,
-                number: impl Into<PageRequest> + Send,
-            ) -> Result<Page<(K::Output, A::Output)>> {
-                $source::grouped_page(self, keys, measures, number).await
             }
         }
     };

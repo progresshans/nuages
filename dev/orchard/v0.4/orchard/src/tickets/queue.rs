@@ -24,10 +24,9 @@ pub(super) async fn download(view: ListView<Ticket>) -> Result<Response> {
 }
 
 async fn queue_totals(tickets: impl ReadScope<Ticket>) -> Result<Value> {
-    let t = Ticket::cols();
     let groups = tickets
-        .group_by((t.status, t.priority))
-        .annotate((t.id.count(), t.asset_tag.count()))
+        .group_by(|t| (t.status, t.priority))
+        .annotate(|t| (t.id.count(), t.asset_tag.count()))
         .all()
         .await?
         .into_iter()

@@ -188,7 +188,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     let february: Date = "2024-02-29".parse::<Date>()?;
     let month = slots.refine(s.day.trunc_month().eq("2024-02-01".parse::<Date>()?));
     let groups = tx
-        .grouped(month.group_by(s.day.trunc_month()), s.id.count())
+        .grouped(month.group_by(|s| s.day.trunc_month()), s.id.count())
         .await?;
     assert_eq!(groups, [("2024-02-01".parse::<Date>()?, 2)]);
     assert_eq!(
