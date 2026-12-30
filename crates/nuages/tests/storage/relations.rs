@@ -1,5 +1,6 @@
 //! Relation fixtures share the storage runner's real application and database.
 mod eager;
+mod loaded;
 mod named;
 mod paths;
 use nuages::prelude::*;
@@ -381,7 +382,12 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 
     let mut snapshot = app.snapshot().await?;
     snapshot.scope(schedule.team)?;
-    snapshot.run(paths::values()).await?;
+    snapshot
+        .run(async {
+            paths::values().await?;
+            loaded::exercise(&schedule).await
+        })
+        .await?;
 
     let mut tx = app.transaction().await?;
     tx.scope(schedule.other_team)?;
@@ -412,7 +418,11 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     // separate cardinality check really sees two in-scope matches.
     tx.update(&Show::query(), first, None, vec![Show::OPEN.set(true)])
         .await?;
-    tx.run(named::selected(first, second, local)).await
+    tx.run(async {
+        loaded::batches().await?;
+        named::selected(first, second, local).await
+    })
+    .await
 }
 
 // SQLite emits query events on its worker thread. Count only this fixture's

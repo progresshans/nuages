@@ -1,5 +1,6 @@
 //! Derive the storage description, typed handles and selected inputs together.
 mod check;
+mod load;
 mod named;
 mod paths;
 mod projection;
@@ -894,6 +895,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
     let handle_set = format_ident!("__Nuages{}Columns", model);
+    let load_layout = load::expand(&rt, model, vis, &paths);
     let (path_sets, path_columns) = paths.expand(&rt, model, vis, &handle_set);
     let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
     let cells = readable_types.iter().map(|(ident, ty, _)| {
@@ -939,6 +941,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             #vis struct #handle_set { #(#handle_fields),* }
             #slots
             #path_sets
+            #load_layout
             impl #rt::HasColumns for #model {
                 #path_columns
                 type Columns = #handle_set;
