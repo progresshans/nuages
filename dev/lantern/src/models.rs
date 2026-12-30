@@ -38,6 +38,13 @@ pub struct Question {
     pub version: Revision,
 }
 
+#[queryset(Question)]
+impl QuestionQueries {
+    pub fn matching_subject(self, term: &str) -> Self {
+        self.filter(|q| q.subject.contains(term))
+    }
+}
+
 impl Policy for Question {
     const STAFF_PERMISSIONS: bool = true;
 
