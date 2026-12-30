@@ -89,9 +89,9 @@ pub(super) async fn selection<M: super::Model, V: super::FromQuery<M>>(
 
 // Invalidate on both sides of the operation. A concurrent read may start
 // after the writer is admitted but before the commit becomes visible.
-struct Mutation;
+pub(super) struct Mutation;
 impl Mutation {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         invalidate();
         Self
     }

@@ -2,6 +2,7 @@ use nuages::prelude::*;
 
 mod batch;
 mod custom;
+mod deferred;
 mod json_edit;
 mod number;
 mod scalar;
@@ -133,7 +134,8 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     scalar::exercise(app, event.id, engine).await?;
     json_edit::exercise(app, event.id, engine).await?;
     related_writes(app).await?;
-    batch::exercise(app).await
+    batch::exercise(app).await?;
+    deferred::check(app).await
 }
 
 #[derive(Model)]

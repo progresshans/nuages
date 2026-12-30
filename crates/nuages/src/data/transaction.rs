@@ -47,6 +47,9 @@ pub struct Transaction {
     scope: Option<Scope>,
     membership: MembershipState,
     read_only: bool,
+    // Explicit writes in an application scope can bypass the model terminals.
+    // Invalidate result-local peers at commit, even after an uncertain reply.
+    write_attempted: bool,
     // Allocation identity distinguishes frames at the same nesting depth.
     active_savepoint: Option<Arc<u32>>,
     callbacks: Vec<Box<dyn FnOnce() + Send>>,
@@ -82,6 +85,7 @@ impl Transaction {
             scope: None,
             membership: MembershipState::Unchecked,
             read_only: mode != TxMode::Write,
+            write_attempted: false,
             active_savepoint: None,
             callbacks: Vec::new(),
             #[cfg(feature = "cache")]
@@ -103,6 +107,7 @@ impl Transaction {
         if self.read_only {
             return Err(Error::Forbidden);
         }
+        self.write_attempted = true;
         Ok(())
     }
 
@@ -588,6 +593,7 @@ impl Transaction {
             self.inner.rollback().await?;
             return Err(Error::Storage);
         }
+        let _mutation = self.write_attempted.then(super::current::Mutation::start);
         #[cfg(feature = "cache")]
         let inner = crate::cache::flush(self.inner, self.cache_changes).await?;
         #[cfg(not(feature = "cache"))]
