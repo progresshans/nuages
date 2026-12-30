@@ -114,7 +114,9 @@ pub(super) async fn check(
             assert_eq!(pen.tags.len(), 1);
 
             // Both declarations reuse the public card from the app crate.
-            let tags = Tag::select::<NamedRef>().asc(|tag| tag.name).limit(1);
+            let tags = Tag::select::<NamedRef>()
+                .order_by(|tag| tag.name.asc())
+                .limit(1);
             let labels = Product::with(|p| p.category.query(Category::select::<NamedRef>()))
                 .prefetch(|p| p.tags.query(tags));
             let item = assert_queries(2, labels.get(fixture.notebook)).await?;
