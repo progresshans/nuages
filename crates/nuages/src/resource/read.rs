@@ -651,6 +651,30 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             .await
     }
 
+    pub(super) async fn project_values<S: Columns<M>>(
+        &self,
+        columns: S,
+        distinct: bool,
+        window: super::scope::ValueWindow,
+    ) -> Result<Page<S::Output>> {
+        self.read(async |selected, db| selected.project_values(db, columns, distinct, window).await)
+            .await
+    }
+
+    pub(super) async fn project_cardinality<S: Columns<M>>(
+        &self,
+        columns: S,
+        distinct: bool,
+        probe: bool,
+    ) -> Result<i64> {
+        self.read(async |selected, db| {
+            selected
+                .project_cardinality(db, columns, distinct, probe)
+                .await
+        })
+        .await
+    }
+
     pub(super) async fn project_cursor<S: Columns<M>>(
         &self,
         columns: S,
