@@ -51,7 +51,7 @@ struct StockValue {
 }
 
 async fn stock_total(mut items: impl ReadScope<Item>) -> Result<Option<i64>> {
-    items.aggregate_with(|i| i.stock.sum()).await
+    items.aggregate(|i| i.stock.sum()).await
 }
 
 // Both concrete sources must keep ordering inputs and visibility checks

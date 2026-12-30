@@ -26,15 +26,13 @@ struct Day {
 // Use the original caller's scope, page size and account. The grouped SQL
 // counts tickets, then pages distinct dates rather than individual tickets.
 async fn schedule(tickets: impl ReadScope<Ticket>, page: u32) -> Result<Schedule> {
+    let t = Ticket::cols();
     let groups = tickets
         .open_repairs()
         .filter(|t| t.follow_up.is_not_null())
-        .grouped_page_with(page, |t| {
-            (
-                t.follow_up,
-                (t.id.count(), t.id.count().filter(t.priority.eq(1))),
-            )
-        })
+        .group_by(t.follow_up)
+        .annotate((t.id.count(), t.id.count().filter(t.priority.eq(1))))
+        .page(page)
         .await?;
     let mut days = Vec::with_capacity(groups.items.len());
     for (date, (requests, urgent)) in groups.items {

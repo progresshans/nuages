@@ -64,7 +64,10 @@ async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Res
     assert!(matches!(fixed.page((1, 3)).await, Err(Error::Invalid(_))));
     drop(fixed);
     let groups = scope
-        .grouped_page_with(chosen, |e| (e.title, e.id.count()))
+        .refine(Filter::all())
+        .group_by(Entry::TITLE)
+        .annotate(Entry::ID.count())
+        .page(chosen)
         .await?;
     assert_eq!(groups.items, [("c".to_owned(), 1)]);
 
