@@ -604,11 +604,21 @@ impl<M: Entity> Query<M> {
     crate::data::column_selectors!(M);
 
     // Even an EXISTS nested under OR or NOT can reveal protected rows.
-    pub(super) fn permits_relations(&self, storage: &HashSet<TypeId>) -> bool {
-        self.source.order.iter().all(|term| {
-            term.3
-                .is_none_or(|path| path.allowed(term.field(), storage))
-        }) && self.all_relations(|model, _| storage.contains(&model))
+    pub(super) fn check_dependencies(&self, storage: &HashSet<TypeId>) -> Result<()> {
+        if !self.all_relations(|model, _| storage.contains(&model)) {
+            return Err(Error::Forbidden);
+        }
+        // A count, existence probe or exact key lookup can skip ORDER BY.
+        // Check all caller terms even after a primary-key tie breaker.
+        for &term in &self.source.order {
+            if let Some(path) = term.3
+                && !path.allowed(term.field(), storage)
+            {
+                return Err(Error::Forbidden);
+            }
+            check_sortable(term.field())?;
+        }
+        Ok(())
     }
 
     fn all_relations(&self, permits: impl Fn(TypeId, &str) -> bool) -> bool {
@@ -791,6 +801,13 @@ impl<M: Model> Query<M> {
     }
 }
 
+fn check_sortable(field: &Field) -> Result<()> {
+    if field.kind == Kind::Document {
+        return Err(Error::Invalid("JSON document ordering"));
+    }
+    Ok(())
+}
+
 fn order_term(
     sql: &mut Sql,
     dialect: Dialect,
@@ -799,9 +816,7 @@ fn order_term(
     direction: SortDirection,
     nullable: bool,
 ) -> Result<()> {
-    if field.kind == Kind::Document {
-        return Err(Error::Invalid("JSON document ordering"));
-    }
+    check_sortable(field)?;
     let column = format!("q{level}.{}", ident(field.column));
     direction.column(sql, dialect, &column, nullable)
 }

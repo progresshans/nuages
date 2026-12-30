@@ -517,8 +517,22 @@ impl Transaction {
         if ids.is_empty() || bounds.limit == Some(0) {
             return Ok(grouped);
         }
-        let range_binds = usize::from(offset > 0) + usize::from(end.is_some());
-        let width = batch_width(dialect, sql.bind_count() + range_binds)?;
+        // A window's sort keys are already in the statement prefix. For
+        // an unbounded batch, scoped path lookups bind after the key list.
+        let suffix_binds = if ranged {
+            usize::from(offset > 0) + usize::from(end.is_some())
+        } else if targets.source.order.iter().any(|term| term.is_related())
+            || through
+                .as_ref()
+                .is_some_and(|(links, _)| links.source.order.iter().any(|term| term.is_related()))
+        {
+            let mut suffix = db::query("");
+            order(&mut suffix)?;
+            suffix.bind_count()
+        } else {
+            0
+        };
+        let width = batch_width(dialect, sql.bind_count() + suffix_binds)?;
         let mut keys = ids.to_vec();
         keys.sort_unstable_by_key(|k| k.object_id());
         keys.dedup();
