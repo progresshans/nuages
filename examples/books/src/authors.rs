@@ -101,7 +101,7 @@ async fn list(ctx: Context) -> Result<Response> {
         .links_for(id)?
         .order_by(|c| c.id.asc())
         .select::<CreditLine>();
-    let rows = read.run(authors.page(ctx.page()?, 20)).await?;
+    let rows = read.run(authors.page((ctx.page()?, 20))).await?;
     let items = rows.try_map(|row| {
         let author = row.author.ok_or(Error::Storage)?;
         Ok::<_, Error>(credit(row.id, author.id, &author.name))
