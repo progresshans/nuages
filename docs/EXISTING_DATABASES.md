@@ -99,7 +99,7 @@ async fn list_books(project: &nuages::Project) -> Result<Vec<LegacyBook>> {
         return Err(Error::Schema(report.differences.join(", ")));
     }
     tables.read(async |tx| {
-        tx.all(&LegacyBook::filter(|b| b.stock.gt(0)).asc(|b| b.id)).await
+        tx.all(&LegacyBook::filter(|b| b.stock.gt(0)).order_by(|b| b.id.asc())).await
     }).await
 }
 ```
@@ -125,7 +125,7 @@ let editions = project.existing().partial::<Edition>();
 let rows = editions.read(async |tx| {
     let e = Edition::cols();
     Edition::query()
-        .order_by(e.id.asc())
+        .order_by_expr(e.id.asc())
         .project((e.id, e.code))
         .page(tx, 1, 20)
         .await
@@ -156,7 +156,7 @@ let catalog = project.existing().native_partial::<Edition>()
 
 let minimum = "15.5000".parse::<Decimal<18, 4>>()?;
 let titles = Edition::filter(|e| e.active & e.amount.gte(minimum))
-    .asc(|e| e.code);
+    .order_by(|e| e.code.asc());
 let page = catalog.page(&titles, 1, 20).await?;
 ```
 

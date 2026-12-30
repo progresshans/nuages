@@ -15,8 +15,8 @@ projection!(ProductView for Product { id, stock, price });
 
 let product = Product::get(id).await?;
 let active = Product::filter(|p| p.is_active & p.stock.gt(0));
-let products = active.clone().desc(|p| p.price).limit(20).await?;
-let cards = active.select::<ProductView>().desc(|p| p.price);
+let products = active.clone().order_by(|p| p.price).limit(20).await?;
+let cards = active.select::<ProductView>().order_by(|p| p.price);
 let offers = cards.clone().limit(20).await?;
 let card = cards.get(id).await?;
 ```
@@ -203,7 +203,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 ```rust
 let mut tx = app.transaction().await?;
 tx.scope(org)?;
-let rows = tx.page(&Query::new(Filter::all()).order_by(Product::ID.asc()), 1, 20).await?;
+let rows = tx.page(&Query::new(Filter::all()).order_by_expr(Product::ID.asc()), 1, 20).await?;
 tx.commit().await?;
 ```
 
@@ -654,7 +654,7 @@ struct Product {
 
 async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
     let query = Product::filter(|p| p.is_active & p.stock.gt(0))
-        .desc(|p| p.price)
+        .order_by(|p| p.price)
         .limit(20);
     tx.all(&query).await
 }
@@ -668,9 +668,9 @@ async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
 | 첫 조건으로 시작 | `Product::filter(\|p\| p.is_active)` |
 | 기존 조건에 추가 | `query.filter(\|p\| p.stock.gt(minimum))` 또는 `query.filter_expr(Product::STOCK.gt(minimum))` |
 | 원본을 보존하며 분기 | `query.refine(Product::STOCK.gt(minimum))` |
-| 가격이 높은 순으로 교체 | `query.desc(\|p\| p.price)` 또는 `query.order_by(Product::PRICE.desc())` |
-| 가격이 같으면 재고가 적은 순으로 | `query.desc(\|p\| p.price).then_asc(\|p\| p.stock)` |
-| 위 순서를 한 번에 지정 | `query.order_by((Product::PRICE.desc(), Product::STOCK.asc()))` |
+| 가격이 높은 순으로 교체 | `query.order_by(\|p\| p.price)` 또는 `query.order_by_expr(Product::PRICE)` |
+| 가격이 같으면 재고가 적은 순으로 | `query.order_by(\|p\| (p.price, p.stock.asc()))` |
+| 위 순서를 한 번에 지정 | `query.order_by_expr((Product::PRICE.desc(), Product::STOCK.asc()))` |
 | 명시한 정렬 지우기 | `query.clear_ordering()` |
 
 같은 열을 여러 곳에서 쓰면 `cols()`로 한 번만 가져온다. 다음 코드는 위와 같은 조건과 정렬을 만든다. [Shop의 구매자 집계](API.md#통화별로-상위-구매자-조회하기)도 이 방식으로 여러 그룹과 합계를 구성한다.
@@ -679,13 +679,13 @@ async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
 let p = Product::cols();
 let query = Product::query()
     .filter_expr(p.is_active & p.stock.gt(0))
-    .order_by(p.price.desc());
+    .order_by_expr(p.price.desc());
 let rows = tx.all(&query.limit(20)).await?;
 ```
 
 - `p.stock`과 `Product::STOCK`은 같은 타입의 열이다. 상수·열 묶음·클로저는 한 조회 안에서 섞어 쓸 수 있다. 이미 만든 쿼리에서 `.filter_expr(...)`는 조건을, `.filter(...)`는 열에서 조건을 만드는 클로저를 받는다.
 - `bool` 열은 위 필터에서 그대로 쓰면 `.eq(true)`, `!p.is_active`는 `.eq(false)`다. 조건을 합칠 때는 `&`, `|`와 괄호를 쓴다. `Option<bool>`은 `.eq(Some(true))`, `.eq(Some(false))`, `.is_null()`로 구분한다. `refine`이나 집계의 조건처럼 `Filter`를 직접 받는 곳에서는 명시적 비교를 쓴다.
-- `order_by`, `asc`, `desc`는 매번 이전 정렬을 교체한다. 동점 기준은 `then_by`, `then_asc`, `then_desc`로 추가한다. 열을 직접 지정할 때는 한 항목 또는 튜플을 넘긴다. 조건과 권한은 어느 경우에도 바뀌지 않는다.
+- `order_by`는 이전 정렬을 교체한다. 방향을 생략한 열은 내림차순이다. 동점 기준까지 튜플 하나에 담는다. 준비한 정렬은 `order_by_expr`에 단일 열·튜플 또는 정렬 목록의 슬라이스로 전달한다. 조건과 권한은 어느 경우에도 바뀌지 않는다.
 - 일반 모델 조회는 기본 키가 빠져 있으면 마지막에 기본 키 오름차순을 추가한다. 이미 키로 순서를 정했다면 이후 기준은 결과에 영향을 주지 않는다.
 - [목록과 보고서](API.md#5-orm-자동-처리와-직접-작성한-뷰)에서는 `ctx.objects()`나 `tx.resource::<M>(...)?`에서 이어서 `filter`와 정렬을 쓴다. 이 경로의 필드 공개 정책과 행별 제한은 그대로다. `Model::filter`로 다시 시작하면 원래 조회에 붙은 조건을 물려받지 않는다.
 
@@ -694,7 +694,7 @@ let rows = tx.all(&query.limit(20)).await?;
 페이지 정보가 필요 없으면 필터와 정렬을 마친 뒤 `limit`·`offset`을 지정한다. 예를 들어 가격순으로 21번째부터 최대 10개를 가져오려면 다음과 같이 쓴다.
 
 ```rust
-let base = Product::filter(|p| p.is_active).desc(|p| p.price);
+let base = Product::filter(|p| p.is_active).order_by(|p| p.price);
 let range = base.clone().offset(20).limit(10);
 let sql = tx.preview_all(&range)?;
 let rows = tx.all(&range).await?;
@@ -708,7 +708,7 @@ let total = tx.count(&base).await?;
 다음 페이지가 필요한 화면은 기존처럼 `page`로 한 행을 더 요청한다. 다음은 이름에 `rust`가 들어가는 태그의 첫 페이지다.
 
 ```rust
-let query = Tag::filter(|t| t.name.contains("rust")).desc(|t| t.id);
+let query = Tag::filter(|t| t.name.contains("rust")).order_by(|t| t.id);
 let page = tx.page(&query, 1, 10).await?;
 ```
 
@@ -751,16 +751,16 @@ impl ProductQueries {
 
 let all: QuerySet<Product> = Product::query();
 let ready = Product::available();
-let low = Product::scarce(3).asc(|p| p.stock);
+let low = Product::scarce(3).order_by(|p| p.stock.asc());
 let budget = Product::filter(|p| p.price.lt(100)).available();
-let cards = Product::select::<ProductView>().available().desc(|p| p.price);
+let cards = Product::select::<ProductView>().available().order_by(|p| p.price);
 let budget_card = cards.refine(Product::PRICE.lt(100)).first().await?;
 ```
 
 `QuerySet<Product>`와 기존 `Query<Product>`는 같은 타입이다. 매크로가 `ProductQueries`라는 확장 트레이트와 모델에서 바로 호출하는 함수를 만든다. 다른 모듈에서 `.available()`처럼 이어 쓰려면 그 모듈에 `use crate::catalog::ProductQueries;`처럼 정의한 트레이트를 가져온다. `Product::available()`에는 모델만 있으면 된다.
 
 - 메서드는 같은 공개 범위로 선언하고 `self`를 받아 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
-- 본문에서 `self.filter`, `self.filter_expr`, `self.order_by`, `self.then_by`와 정렬 클로저를 조합한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
+- 본문에서 `self.filter`, `self.filter_expr`, `self.order_by`, `self.order_by_expr`와 정렬 클로저를 조합한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
 - [Shop 상품 목록](../examples/shop/src/catalog.rs)처럼 `select::<ProductView>()` 뒤에도 이름 붙인 조건과 정렬을 이어 쓸 수 있다. 조건과 정렬은 결과 구조체에 없는 원본 열도 사용할 수 있다. 조회에 이어서 쓸 때는 선택 전후 모두 `filter_expr(Product::STOCK.gt(0))` 또는 `filter(|p| p.stock.gt(0))`을 사용한다. 모델에서 시작하는 클로저는 `Product::filter(|p| …)`로 쓴다. 기존 조회를 유지하면서 조건을 더할 때는 `refine(조건)`으로 분기한다. `clone()`은 데이터나 연결을 복사하지 않으며 결과 타입이 `Clone`일 필요도 없다.
 - 관계를 포함한 결과에서 `one()`은 부모를 최대 두 행 확인한다. 여러 부모가 일치하면 자식 목록을 가져오기 전에 `MultipleObjects`를 반환한다. 한 부모가 일치하면 별도 건수 조회 없이 해당 관계를 읽는다. `first()`와 `page(1, 1)`는 여러 건이 일치해도 첫 행의 관계를 읽는다. [같은 조회에서 SQL 횟수와 결과 비교](../crates/nuages/tests/storage/relations/named.rs)
 - 등록 리소스에서는 `view.objects().available()` 또는 `report.resource::<Product>("catalog.items")?.available()`처럼 기존 조회에 붙인다. 메서드는 호출한 조회의 권한, 부모, 조직, 필터를 유지한다. 예제의 `is_active`와 `stock`이 이 리소스에서 허용된 열이어야 한다. [Supply](../examples/supply/src/inventory.rs)는 이 방식으로 관리자 목록과 보고서에 같은 재고 조건을 적용한다.
@@ -771,7 +771,7 @@ let budget_card = cards.refine(Product::PRICE.lt(100)).first().await?;
 `Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`는 조건을 추가하고 `order_by`는 정렬을 교체한다. `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
 
 ```rust
-let all = Tag::query().order_by(Tag::ID.desc());
+let all = Tag::query().order_by_expr(Tag::ID.desc());
 let matches = all.refine(Tag::NAME.contains("rust"));
 let planned = tx.preview_page(&matches, 2, 10)?;
 let total = tx.count(&all).await?;
@@ -801,7 +801,7 @@ pub struct Item {
 }
 
 pub async fn in_stock(tx: &mut Transaction) -> Result<Vec<(Key<Item>, String)>> {
-    let available = Item::filter(|i| i.stock.gt(0)).asc(|i| i.stock);
+    let available = Item::filter(|i| i.stock.gt(0)).order_by(|i| i.stock.asc());
     let selected = available.project_with(|i| (i.id, i.sku)).limit(20);
     let (items, stats) = measure_queries(selected.all(tx)).await;
     let items = items?;
@@ -823,7 +823,7 @@ pub async fn in_stock(tx: &mut Transaction) -> Result<Vec<(Key<Item>, String)>> 
 
 ```rust
 pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
-    let q = Item::filter(|i| i.stock.gt(0)).asc(|i| i.stock);
+    let q = Item::filter(|i| i.stock.gt(0)).order_by(|i| i.stock.asc());
     let preview = tx.preview_page(&q, 1, 20)?;
     let plan = tx.explain_page(&q, 1, 20).await?;
     assert_eq!(preview.bind_count, plan.bind_count);
@@ -1000,7 +1000,7 @@ let label = ticket_label(Showing::TITLE.expr());
 let day: Date = "2024-11-03".parse()?;
 let s = Showing::cols();
 let during = s.starts_at.in_local_day(day, "America/New_York")?;
-let query = Showing::query().filter_expr(during).asc(|s| s.starts_at);
+let query = Showing::query().filter_expr(during).order_by(|s| s.starts_at.asc());
 let shows = tx.all(&query).await?;
 ```
 
@@ -1069,8 +1069,7 @@ let changed = tx.patch_json(
 ```rust
 let s = Showing::cols();
 let query = Showing::query()
-    .order_by(s.starts_at.asc().nulls_first())
-    .then_by(s.id.asc());
+    .order_by_expr((s.starts_at.asc().nulls_first(), s.id.asc()));
 ```
 
 `nulls_first()`와 `nulls_last()`는 오름차순·내림차순과 독립적이다. 기본은 양방향 모두 NULL 마지막이다. 모델 열, 선택한 계산식, 집계 정렬과 관계 조회에도 적용한다. 순위나 그룹별 상위 결과에서 구간 키 자체에 정렬을 지정했다면 구간 간 순서에도 반영한다. 커서를 사용할 때는 같은 순서와 NULL 위치를 유지한다. [정렬과 커서](../crates/nuages/tests/storage/seek/ordering.rs)
@@ -1109,7 +1108,7 @@ struct Visit {
 let s = Session::cols();
 let v = Visit::cols();
 let sessions = Session::query();
-let visits = Visit::query().desc(|v| v.id);
+let visits = Visit::query().order_by(|v| v.id);
 let related = visits.subquery::<Session>()
     .related(v.session)?
     .where_outer(v.track, Compare::Eq, s.track)?;
@@ -1130,7 +1129,7 @@ let rows = tx.annotate_page(
 
 ```rust
 let v = Visit::cols();
-let visits = Visit::query().desc(|v| v.fee);
+let visits = Visit::query().order_by(|v| v.fee);
 let report = visits.project((v.id, v.fee)).window_by(v.session, (
     v.fee.sum().over(Rows::running()),
     v.fee.avg().over(Rows::preceding(2)),
@@ -1163,7 +1162,7 @@ let sessions = Session::query();
 let visits = Visit::query();
 let tracks = sessions.project(Session::TRACK)
     .intersection(visits.project(Visit::TRACK))
-    .order_by(Session::TRACK.asc())
+    .order_by_expr(Session::TRACK.asc())
     .limit(50);
 let total = tracks.count(&mut tx).await?;
 let page = tracks.page(&mut tx, 1, 20).await?;
@@ -1176,7 +1175,7 @@ let page = tracks.page(&mut tx, 1, 20).await?;
 #### 선택 열 스트리밍과 커서
 
 ```rust
-let sessions = Session::query().desc(|s| s.fee);
+let sessions = Session::query().order_by(|s| s.fee);
 let listing = sessions.project((Session::ID, Session::TITLE));
 let plan = listing.preview_stream(&mut tx)?;
 let mut bytes = 0_u64;
@@ -1219,14 +1218,14 @@ if let Some(after) = first.next.as_deref() {
 [관계 조회](../crates/nuages/src/data/query/relations.rs)는 저장 서비스에서 등록과 조직을 확인한 부모·자식 쿼리를 받는다. `project`에는 공개한 열이나 그 튜플을 넘긴다. 결과 타입도 같은 구조다. 모델 전체를 다시 만드는 과정이 없다.
 
 ```rust
-let shows = Query::new(Show::OPEN.eq(true)).order_by(Show::PRIORITY.asc());
+let shows = Query::new(Show::OPEN.eq(true)).order_by_expr(Show::PRIORITY.asc());
 let speakers = Query::new(Speaker::LISTED.eq(true));
 let page = tx.join_page(
     shows.project((Show::ID, Show::NAME)),
     Show::LEAD, speakers.project(Speaker::NAME), 1, 20,
 ).await?;
 let ids: Vec<_> = page.items.iter().map(|((id, _), _)| *id).collect();
-let tickets = Query::new(Ticket::VALID.eq(true)).order_by(Ticket::SEAT.asc());
+let tickets = Query::new(Ticket::VALID.eq(true)).order_by_expr(Ticket::SEAT.asc());
 let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT)).await?;
 ```
 
@@ -1278,8 +1277,8 @@ let products = Product::query().filter_expr(Product::TAGS.matching(&named)?);
 
 ```rust
 let posts = report.resource::<Article>("board.cards")?
-    .desc(|p| p.id).load_page(number).await?;
-let comments = report.resource::<Comment>("board.comments")?.desc(|c| c.id);
+    .order_by(|p| p.id).load_page(number).await?;
+let comments = report.resource::<Comment>("board.comments")?.order_by(|c| c.id);
 let threads = posts.prefetch_with(comments, Comment::POST, 2, Comment::ID.count()).await?;
 let tags = report.resource::<ArticleTag>("board.article_tags")?;
 let result = threads.prefetch(tags, ArticleTag::POST, 5).await?.into_page();
@@ -1291,7 +1290,7 @@ let result = threads.prefetch(tags, ArticleTag::POST, 5).await?.into_page();
 
 #### 이름 있는 조회 결과와 관계
 
-`select::<T>()`는 원래 조회에 결과 타입을 붙인다. 선택 전후에 같은 조건과 정렬을 쓸 수 있다. `order_by`는 명시한 정렬을 교체하고 `then_by`는 동률을 가르는 기준을 추가한다. `refine`으로 범위를 좁힌 뒤에도 원래 조회를 다시 사용할 수 있다.
+`select::<T>()`는 원래 조회에 결과 타입을 붙인다. 선택 전후에 같은 조건과 정렬을 쓸 수 있다. `order_by`에 동률을 가르는 기준까지 함께 전달한다. `refine`으로 범위를 좁힌 뒤에도 원래 조회를 다시 사용할 수 있다.
 
 [Supply의 재고 CSV](../examples/supply/src/inventory.rs)는 `view.objects().select::<StockLine>().low_inventory().page(number)`를, [재고 화면](../examples/supply/src/restock.rs)은 `STOCK.read(report)?.low_inventory().select::<StockLine>().page(number)`를 사용한다. 둘 다 같은 재고 수량을 `i64`로 읽어 부족분을 계산한다. 권한과 연결은 각각 호출한 화면과 보고서에서 가져온다.
 
@@ -1319,7 +1318,7 @@ projection! {
     }
 }
 
-let page = Inquiry::query().desc(|i| i.id)
+let page = Inquiry::query().order_by(|i| i.id)
     .page_as::<Message>(&mut tx, 1, 20).await?;
 ```
 
@@ -1351,7 +1350,7 @@ struct ProductCard {
     tags: Vec<Label>,
 }
 
-let products = Product::filter(|p| p.stock.gt(0)).asc(|p| p.id);
+let products = Product::filter(|p| p.stock.gt(0)).order_by(|p| p.id.asc());
 let page = products.page_as::<ProductCard>(&mut tx, 1, 20).await?;
 ```
 
@@ -1362,11 +1361,11 @@ let page = products.page_as::<ProductCard>(&mut tx, 1, 20).await?;
 
 ```rust
 fn visible_tags() -> Query<Tag> {
-    Tag::filter(|t| t.name.ne(String::new())).asc(|t| t.name)
+    Tag::filter(|t| t.name.ne(String::new())).order_by(|t| t.name.asc())
 }
 
 fn ordered_links() -> Query<ProductTag> {
-    ProductTag::query().desc(|l| l.id)
+    ProductTag::query().order_by(|l| l.id)
 }
 
 #[derive(FromQuery)]
@@ -1386,10 +1385,10 @@ struct Tagged {
 [Shop 카탈로그](../examples/shop/src/catalog.rs)는 상품에 분류 한 건과 태그 여러 개를 붙인다. 회원 자격을 확인한 같은 스냅샷에서 분류를 LEFT JOIN으로 읽고, 그 페이지의 상품에 연결된 태그만 추가로 읽는다.
 
 ```rust
-let products = Product::query().order_by(Product::ID.asc());
+let products = Product::query().order_by_expr(Product::ID.asc());
 let categories = Category::query();
 let links = ProductTag::query();
-let tags = Tag::query().order_by(Tag::NAME.asc());
+let tags = Tag::query().order_by(|t| t.name.asc());
 let rows = products.project(Product::NAME)
     .select_related(Product::CATEGORY, categories.project(Category::NAME))?
     .load_page(&mut tx, 1, 20).await?
@@ -1417,8 +1416,8 @@ projection! {
     }
 }
 
-let orders = Purchase::owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
-let lines = Line::select::<SpendingLine>().asc(|line| line.product);
+let orders = Purchase::owned_by(member.user).order_by_expr(Purchase::TOTAL_MINOR.desc());
+let lines = Line::select::<SpendingLine>().order_by(|line| line.product.asc());
 let purchases = orders
     .project((Purchase::ID, Purchase::TOTAL_MINOR, Purchase::BUYER_ACKNOWLEDGED))
     .partition_by(Purchase::CURRENCY, Ranking::Rank)
@@ -1457,7 +1456,7 @@ let net = (Line::UNITS.expr() * Line::PRICE.expr()
 let lines = Line::query().filter_expr(net.clone().gt(0));
 let top = lines.project((Line::AISLE, net.clone()))
     .distinct()
-    .order_by(net.desc())
+    .order_by_expr(net.desc())
     .limit(10);
 let first = top.page(&mut tx, 1, 5).await?;
 let second = top.page(&mut tx, 2, 5).await?;
@@ -1465,7 +1464,7 @@ let second = top.page(&mut tx, 2, 5).await?;
 
 - `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 페이지를 읽을 때는 `lines.project(net).page(&mut tx, 1, 5).await?`를 호출한다. 계산식은 저장 열을 추가하지 않는다.
 - `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
-- `project`는 원래 조회의 정렬을 물려받는다. 결과에서 `order_by`를 쓰면 원래 정렬까지 교체하고, `then_by`를 쓰면 원래 정렬 뒤에 동점 기준을 더한다. 두 경우 모두 원본 조회는 그대로다. 일반 조회에서는 마지막 동률을 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
+- `project`는 원래 조회의 정렬을 물려받는다. 결과에서 `order_by`를 쓰면 원래 정렬까지 교체한다. 원본 조회는 그대로다. 일반 조회에서는 마지막 동률을 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
 - 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. [그룹 키](#계산식으로-그룹-나누기)에는 계산식을 사용할 수 있다. 관계 조인의 참조와 `top_per`의 구분 기준에는 실제 모델 열을 지정한다.
 
 ```rust
@@ -1490,7 +1489,7 @@ let quantity = Line::UNITS.expr().null_if(0);
 let rate = net.clone().quotient(quantity.clone()).named("unit_rate");
 let left = net.remainder(quantity);
 let rows = lines.project((rate.clone(), left))
-    .order_by(rate.desc()).page(&mut tx, 1, 20).await?;
+    .order_by_expr(rate.desc()).page(&mut tx, 1, 20).await?;
 ```
 
 `quotient`는 0을 향해 소수 부분을 버리고 `remainder`의 부호는 나누어지는 수를 따른다. 예를 들어 -7과 3의 몫은 -2, 나머지는 -1이다. 두 메서드 모두 입력에 NULL이 있거나 0으로 나누면 `None`을 반환하므로 위 예의 `null_if(0)`은 생략할 수 있다. `i64::MIN`을 -1로 나누면 몫을 표현할 수 없어 두 메서드 모두 `Error::Constraint`로 실패한다. 이 오류는 `coalesce`로 대체되지 않는다.
@@ -1557,7 +1556,7 @@ let p = Purchase::cols();
 let total = p.total_minor.sum().named("total");
 let groups = approved.group_by((p.currency, p.buyer))
     .annotate((p.id.count(), total))
-    .order_by(total.desc())
+    .order_by_expr(total.desc())
     .top_per(p.currency, 10);
 let buyers = cmd.run(groups.all()).await?;
 ```
@@ -1574,7 +1573,7 @@ let total = Talk::PRICE.sum().named("total");
 let highly_rated = Talk::ID.count().filter_expr(Talk::RATING.gte(5));
 let groups = talks.group_by((Talk::EVENT, Talk::RATING))
     .having(highly_rated.gt(0).or(total.gt("10.00".parse()?)))
-    .order_by(total.desc())
+    .order_by_expr(total.desc())
     .top_per(Talk::EVENT, 3);
 let metrics = (total, highly_rated);
 let plan = tx.preview_grouped(&groups, &metrics)?;
@@ -1584,7 +1583,7 @@ let rows = tx.grouped(groups, metrics).await?;
 - 한 지표의 `filter`에 여러 조건을 붙이면 AND로 결합한다. 조건은 같은 모델에서 읽을 수 있는 열에만 적용한다. 관계 조건은 원래 쿼리에 지정하고 자식별 지표는 `related_measure`로 연결한다. 선택·정렬·그룹·조건에서 권한을 검사한다.
 - `having`을 반복하면 AND로 결합한다. 조건끼리 `.and()`, `.or()`, `!`를 사용한다. 합계와 최솟값·최댓값에는 `.is_null()`과 `.is_not_null()`도 쓴다. 별칭은 영문자·숫자·밑줄로 1~63자다. 같은 결과에서 대소문자만 다른 중복 별칭을 거부한다.
 - `count().distinct()`는 `count_distinct()`와 같다. `sum().distinct()`와 `avg().distinct()`는 NULL을 제외하고 같은 **값**을 한 번만 사용한다. 금액이 같은 두 결제의 합계를 구할 때는 일반 `sum()`을 쓴다.
-- `order_by(total.desc())`는 DB에서 숫자로 정렬한다. 여러 지표로 순서를 지정할 수 있다. `top_per(그룹_열, n)`은 `HAVING` 이후 `ROW_NUMBER()`로 각 기준값마다 최대 n개 그룹을 골라 기준값과 순위 순으로 반환한다. 동점에서도 n개를 넘지 않는다. `limit(n)`은 전체 결과의 상한이다. `tx.grouped_page(groups, metrics, 페이지, 크기)`는 같은 제한 안에서 다음 행을 하나 더 읽어 `has_next`를 계산한다.
+- `order_by_expr(total.desc())`는 DB에서 숫자로 정렬한다. 여러 지표로 순서를 지정할 수 있다. `top_per(그룹_열, n)`은 `HAVING` 이후 `ROW_NUMBER()`로 각 기준값마다 최대 n개 그룹을 골라 기준값과 순위 순으로 반환한다. 동점에서도 n개를 넘지 않는다. `limit(n)`은 전체 결과의 상한이다. `tx.grouped_page(groups, metrics, 페이지, 크기)`는 같은 제한 안에서 다음 행을 하나 더 읽어 `has_next`를 계산한다.
 - `preview_grouped`는 `grouped`에 사용할 SQL과 바인딩 수를 보여 준다. 필터 값과 제한은 매개변수로 전달하고 미리 보기에 노출하지 않는다.
 
 계산식을 집계의 입력으로 사용할 수 있다. 아래는 NULL 평점을 0으로 처리하고 각 평점에 1을 더한 뒤, 결과가 1보다 큰 행의 점수를 더하는 예다. `sum`, `avg`, `count`, `count_distinct`, `min`, `max`에 일반 열과 같은 타입 규칙을 적용한다. 식의 별칭은 집계에 이어지고 `sum().named(...)`로 바꿀 수 있다. `CASE`에서 선택되지 않은 분기의 읽기 권한도 확인한다. 그룹 키로도 모델 열과 계산식을 함께 지정할 수 있다.
@@ -1594,7 +1593,7 @@ let score = Talk::RATING.expr().coalesce(0) + 1;
 let points = score.clone().named("points").sum().filter(score.gt(1));
 let groups = talks.group_by(Talk::EVENT)
     .having(points.gte(10))
-    .order_by(points.desc());
+    .order_by_expr(points.desc());
 let totals = tx.grouped(groups, points).await?;
 ```
 
@@ -1611,7 +1610,7 @@ let band = ValueExpr::when(
 let count = Talk::ID.count();
 let groups = talks.group_by((Talk::EVENT, band.clone()))
     .having(count.gte(1))
-    .order_by((count.desc(), band.asc()))
+    .order_by_expr((count.desc(), band.asc()))
     .top_per(Talk::EVENT, 1);
 let rows = tx.grouped(groups, count).await?;
 ```
@@ -1656,7 +1655,7 @@ let rows = events.limit(20).await?;
 [상관 서브쿼리](../crates/nuages/src/data/query/correlate.rs)는 부모 한 건마다 조건을 만족하는 자식의 값을 구한다. 여러 결과를 요청해도 부모 페이지 전체를 한 SQL 문으로 읽는다. 아래의 세 값은 출석한 사람 수, 보이는 발표의 총액, 가장 비싼 발표의 제목이다.
 
 ```rust
-let expensive = visible.clone().order_by(Talk::PRICE.desc());
+let expensive = visible.clone().order_by_expr(Talk::PRICE.desc());
 let metrics = (
     checked.related_measure(Attendance::EVENT, Attendance::ID.count()),
     visible.related_measure(Talk::EVENT, Talk::PRICE.sum()),
