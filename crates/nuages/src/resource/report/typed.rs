@@ -186,10 +186,10 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         page: Option<PageRequest>,
     ) -> Result<Page<(K::Output, A::Output)>> {
         let check = self.check_fields(true)?;
-        for field in fields(group.keys)? {
+        for field in fields(group.source.keys)? {
             check(field)?;
         }
-        let bound = BoundMeasures::new(&group.measures);
+        let bound = BoundMeasures::new(&group.source.measures);
         bound.visit_fields(&check)?;
         // Every predicate and ordering metric participates in a result,
         // even when it does not appear in the output tuple.
@@ -298,29 +298,5 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     ) -> Result<Page<(K::Output, A::Output)>> {
         let (db, selected) = self.prepare().await?;
         selected.groups(db, group, page).await
-    }
-
-    /// Reduce all matching rows in SQL, ordered by the typed local group
-    /// keys. Uses the same permission checks as [Self::aggregate].
-    pub async fn grouped<K: Columns<M>, A: Measures<M>>(
-        &mut self,
-        keys: K,
-        measures: A,
-    ) -> Result<Vec<(K::Output, A::Output)>> {
-        Ok(self
-            .groups(Groups::new((), keys).annotate(measures), None)
-            .await?
-            .items)
-    }
-
-    /// Page groups after aggregation, using the resource's page size.
-    pub async fn grouped_page<K: Columns<M>, A: Measures<M>>(
-        &mut self,
-        keys: K,
-        measures: A,
-        page: impl Into<PageRequest> + Send,
-    ) -> Result<Page<(K::Output, A::Output)>> {
-        self.groups(Groups::new((), keys).annotate(measures), Some(page.into()))
-            .await
     }
 }

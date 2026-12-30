@@ -408,6 +408,16 @@ impl<M> ProjectionOrder<M> {
             .position(|key| self.key.matches(key.field, None, &key.alias))
             .ok_or(Error::Invalid("order by a selected group key"))
     }
+
+    /// A bound group's sort input must be a visible local field. An alias
+    /// is resolved against the already checked selection during compilation.
+    pub(in crate::data::query) fn group_input(&self) -> Result<Option<&'static Field>> {
+        match &self.key {
+            SortKey::Column(field) => Ok(Some(*field)),
+            SortKey::Related(..) => Err(Error::Forbidden),
+            SortKey::Name(_) => Ok(None),
+        }
+    }
 }
 
 impl<M> From<Order<M>> for ProjectionOrder<M> {
