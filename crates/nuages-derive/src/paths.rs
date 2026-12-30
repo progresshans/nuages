@@ -7,11 +7,16 @@ use syn::{
     Error, Ident, Path, Result, Token, Type, Visibility, meta::ParseNestedMeta, parenthesized,
 };
 
+pub(super) enum Source {
+    Reverse(Path),
+    Through(Path),
+}
+
 #[derive(Default)]
 pub(super) struct Paths {
     names: BTreeSet<String>,
-    collections: Vec<(Ident, Path, TokenStream)>,
-    fields: Vec<(Ident, Type, Ident, bool)>,
+    pub(super) collections: Vec<(Ident, Path, Source)>,
+    pub(super) fields: Vec<(Ident, Type, Ident, bool)>,
 }
 
 impl Paths {
@@ -28,7 +33,7 @@ impl Paths {
             if target.segments.len() < 2 {
                 return Err(Error::new_spanned(target, "expected Child::PARENT_COLUMN"));
             }
-            let expr = quote!(reverse(#target));
+            let expr = Source::Reverse(target.clone());
             target.segments.pop();
             target.segments.pop_punct();
             expr
@@ -40,7 +45,7 @@ impl Paths {
             }
             input.parse::<Token![=]>()?;
             let handle = input.parse::<Path>()?;
-            quote!(through(#handle))
+            Source::Through(handle)
         };
         if !input.is_empty() {
             input.parse::<Token![,]>()?;
@@ -98,6 +103,7 @@ impl Paths {
                 declarations.push(quote! {
                     impl #rt::paths::Slot<#ty, #index> for #model {
                         const COLUMN: #rt::Column<Self, #ty> = #model::#handle;
+                        fn reference_value(&self) -> #ty { self.#name }
                     }
                 });
             }
@@ -108,6 +114,12 @@ impl Paths {
             } else {
                 quote!(#target)
             };
+            let source = match relation {
+                Source::Reverse(via) => quote! { let __link: #rt::Column<#target, _> = #via; },
+                Source::Through(handle) => {
+                    quote! { let __link: #rt::ManyToMany<Self, _, #target> = #handle; }
+                }
+            };
             let value = quote!(#name: #rt::paths::Collection::__new());
             nested_fields.push(quote!(pub #name: #rt::paths::Collection<#path, #target, #index>));
             nested_values.push(value.clone());
@@ -115,8 +127,9 @@ impl Paths {
             direct_values.push(value);
             declarations.push(quote! {
                 impl #rt::paths::Declared<#target, #index> for #model {
-                    fn relation() -> #rt::paths::CollectionLink<Self, #target> {
-                        #rt::paths::CollectionLink::#relation
+                    fn source() -> impl #rt::load::CollectionSource<Self, #target> {
+                        #source
+                        __link
                     }
                 }
             });

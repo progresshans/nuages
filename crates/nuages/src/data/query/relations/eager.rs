@@ -96,13 +96,17 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         } else {
             select::<M, S>(source.selection, level, &format!("r{level}_"))
         }?;
-        Ok(Self {
-            source: source.query,
+        Ok(Self::from_fields(source.query, fields))
+    }
+
+    pub(super) fn from_fields(source: &'q Query<M>, fields: super::Selected<V>) -> Self {
+        Self {
+            source,
             columns: vec![fields.fields.clone()],
             joins: vec![],
             order: vec![],
             decode: Box::new(move |row| fields.read(row)),
-        })
+        }
     }
 
     /// Add a to-one projection. Explicit target order terms are applied
