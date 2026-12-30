@@ -161,6 +161,20 @@ async fn ordered() -> Result<()> {
         assert_queries(0, unrelated.all()).await,
         Err(Error::Invalid(_))
     ));
+    // Counts and probes omit ORDER BY but still reject unsortable paths.
+    let document = Ticket::order_by(|t| t.show.lead.profile);
+    assert!(matches!(
+        assert_queries(0, document.count()).await,
+        Err(Error::Invalid("JSON document ordering"))
+    ));
+    assert!(matches!(
+        assert_queries(0, document.exists()).await,
+        Err(Error::Invalid("JSON document ordering"))
+    ));
+    assert!(matches!(
+        assert_queries(0, document.all()).await,
+        Err(Error::Invalid("JSON document ordering"))
+    ));
     let protected = ReviewLink::order_by(|r| r.review.speaker.name);
     assert!(matches!(
         assert_queries(0, protected.exists()).await,

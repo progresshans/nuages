@@ -5,7 +5,7 @@ use crate::{
     Error, Result,
     data::{
         Column, Field, Model, Order, Projected, Store,
-        query::{Dialect, Kind, Scope, SortDirection, Sql, ident, relations::selected},
+        query::{Dialect, Scope, SortDirection, Sql, check_sortable, ident, relations::selected},
     },
 };
 use std::{any::TypeId, collections::HashSet, marker::PhantomData};
@@ -103,9 +103,7 @@ impl PathOrder {
         aliases: Option<&dyn Aliases>,
     ) -> Result<()> {
         let path = self.checked(field)?;
-        if field.kind == Kind::Document {
-            return Err(Error::Invalid("JSON document ordering"));
-        }
+        check_sortable(field)?;
         let mut parent = level;
         let mut rest = path.as_slice();
         while let Some((edge, suffix)) = rest.split_first()

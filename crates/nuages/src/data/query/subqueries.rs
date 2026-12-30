@@ -234,8 +234,12 @@ impl<C: Model> Query<C> {
         for filter in std::iter::once(&self.source.scope).chain(&self.source.filters) {
             filter.0.check_subquery(Some(change::readable::<C>))?;
         }
+        // The transaction validates each related leaf against its actual
+        // target model. Only local columns belong to the child's own mask.
         for order in &self.source.order {
-            change::readable::<C>(order.local_field()?)?;
+            if !order.is_related() {
+                change::readable::<C>(order.field())?;
+            }
         }
         Ok(())
     }
