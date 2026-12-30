@@ -1,0 +1,67 @@
+use super::*;
+use nuages::data::{assert_queries, measure_queries};
+
+pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
+    let [first, second, third, _] = schedule.ids;
+    let plan = assert_queries(0, async { Ticket::with(|t| (t.show.team, t.show, t.team)) }).await;
+    let tickets = assert_queries(1, plan.clone().asc(|t| t.seat).all()).await?;
+    assert_eq!(tickets.len(), 6);
+    assert_eq!(tickets[0].show.as_ref().unwrap().team.name, "A");
+    assert_eq!(tickets[0].team.id, schedule.team);
+    assert_eq!(tickets[0].model().show.unwrap().id(), first);
+    assert!(tickets[4].show.is_none());
+
+    // Explicit prefetch wins over with regardless of order. All three tickets
+    // for the opening share the same immutable target on this page.
+    let batched = plan.prefetch(|t| t.show).with(|t| t.show).asc(|t| t.seat);
+    let (tickets, stats) = measure_queries(batched.limit(3).all()).await;
+    let tickets = tickets?;
+    assert_eq!((stats.statements, stats.rows_returned), (2, 4));
+    assert!(std::sync::Arc::ptr_eq(
+        tickets[0].show.as_ref().unwrap(),
+        tickets[2].show.as_ref().unwrap(),
+    ));
+    assert_eq!(tickets[0].show.as_ref().unwrap().team.name, "A");
+
+    let program = Show::prefetch(|s| (s.tickets, s.team)).with(|s| s.tickets.team);
+    let (page, stats) = measure_queries(program.page(1, 2)).await;
+    let page = page?;
+    // Two parents + one lookahead, four tickets and one team.
+    assert_eq!((stats.statements, stats.rows_returned), (3, 8));
+    assert!(page.has_next);
+    assert_eq!(page.items[0].id, first);
+    assert_eq!(page.items[1].id, second);
+    assert_eq!(page.items[0].tickets.len(), 3);
+    assert_eq!(page.items[1].tickets[0].team.id, schedule.team);
+    assert_queries(1, async {
+        assert!(matches!(program.one().await, Err(Error::MultipleObjects)));
+    })
+    .await;
+    let item = assert_queries(3, program.get(third)).await?;
+    assert!(item.tickets.is_empty());
+    let missing = Show::with(|s| s.lead);
+
+    assert!(matches!(
+        assert_queries(0, missing.limit(0).all()).await,
+        Err(Error::Forbidden)
+    ));
+    let forbidden = Speaker::prefetch(|p| p.reviews);
+    assert!(matches!(
+        assert_queries(0, forbidden.first()).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+pub(super) async fn batches() -> Result<()> {
+    let series = Ticket::filter(|t| t.show.name.eq("Series")).prefetch(|t| t.show);
+    let (rows, stats) = measure_queries(series.all()).await;
+    let rows = rows?;
+    assert_eq!(rows.len(), 905);
+    assert_eq!((stats.statements, stats.rows_returned), (3, 1810));
+    assert!(
+        rows.iter()
+            .all(|row| { row.show.as_ref().map(|show| show.id) == row.model().show.map(Ref::id) })
+    );
+    Ok(())
+}

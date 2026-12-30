@@ -19,3 +19,25 @@ let sellers = Organization::filter(|org| {
 - `p.tags.name.eq("Paper") & p.tags.name.eq("Stationery")`는 두 태그를 각각 찾는다. 한 행이 조건을 모두 만족해야 하면 `p.tags.any(|t| t.name.contains("Paper") & t.name.contains("A5"))`로 묶는다.
 - `none(|t| ...)`은 조건을 만족하는 대상이 없을 때, `is_empty()`는 대상이 하나도 없을 때 참이다. `exists()`는 대상이 있는지 확인한다. `count()`는 다대다 연결이 중복돼도 서로 다른 대상 키의 개수를 비교한다.
 - 저장 조회에서 부모·중간·대상 모델 모두 직접 조회가 가능해야 한다. 각 단계의 조직 범위와 참조 열, 참조한 대상 열의 공개 여부를 검사한다. 리소스에 추가하는 조건에는 로컬 열만 허용한다. 관계를 따라 리소스 정책을 우회할 수 없다.
+
+## 조회한 관계를 필드로 읽기
+
+```rust
+let products = Product::filter(|p| p.tags.name.eq("Stationery"))
+    .with(|p| p.category.organization)
+    .prefetch(|p| (p.organization, p.tags));
+let notebook = products.get(id).await?;
+if let Some(category) = notebook.category.as_ref() {
+    println!("{}", category.organization.slug);
+}
+for tag in notebook.tags.iter() {
+    println!("{}", tag.name);
+}
+let stored = notebook.into_model();
+```
+
+`with`는 단일 참조를 JOIN한다. 컬렉션과 `prefetch`로 지정한 참조는 부모 페이지가 정해지면 필요한 키만 묶어 읽는다. 같은 경로를 여러 번 요청해도 명시한 `prefetch`가 우선한다. 위 조회에서 태그 조건은 상품만 고른다. 상품에 붙은 다른 태그도 함께 읽는다.
+
+필수 참조의 대상이 없으면 `NotFound`가 된다. 선택 참조는 `Option`이고 대상이 없으면 `None`이다. 원래 키는 `model()`로 확인한다. 묶어서 읽은 단일 대상과 자식 목록은 같은 조회 안에서 `Arc`로 공유한다. 불러오지 않은 관계의 타입은 `Missing`이다. 필드 접근 자체는 SQL을 실행하지 않는다.
+
+관련 모델 전체를 반환하려면 모든 열을 선택할 수 있어야 한다. 비공개 열이 있다면 [이름 있는 조회 결과](MODELS.md#이름-있는-조회-결과와-관계)에서 필요한 열만 지정한다. 등록된 리소스와 필수 감사 대상의 접근 제한은 그대로 적용된다.

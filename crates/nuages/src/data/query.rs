@@ -16,6 +16,7 @@ mod aggregate;
 pub(crate) use aggregate::BoundMeasures;
 pub use aggregate::{Average, Grouped, Groups, Having, Measure, MeasureOrder, Measures, Summable};
 mod relations;
+pub use relations::load;
 pub use relations::{BatchProjection, Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use relations::{JoinedQuery, KeyedPage, ManyToMany, Projection, RelatedPage, Selection};
 mod columns;
