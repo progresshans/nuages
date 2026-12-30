@@ -827,7 +827,7 @@ async fn stock_lines(products: impl ReadScope<Product>, page: u32)
 }
 ```
 
-`low_inventory()`는 [Supply에서 선언한 조건](../examples/supply/src/inventory.rs)이다. 이 예제는 `ProductQueries`를 가져온 모듈에서 사용한다. 등록한 페이지 크기와 기존 조건·정렬을 유지하며 `low_inventory().select::<StockLine>()` 순서로도 쓸 수 있다. 기존 `scope.page_as::<StockLine>(page)`는 이미 구성한 범위를 빌려 바로 실행한다. 재고 열이 빠진 공개 카탈로그로 같은 함수를 호출하면 거부된다. 별칭이 필요한 일반 `projection!`에서 `name as label`로 결과 이름을 바꿔도 원본 열의 권한을 검사한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
+`low_inventory()`는 [Supply에서 선언한 조건](../examples/supply/src/inventory.rs)이다. 이 예제는 `ProductQueries`를 가져온 모듈에서 사용한다. 등록한 페이지 크기와 기존 조건·정렬을 유지하며 `low_inventory().select::<StockLine>()` 순서로도 쓸 수 있다. `scope.branch().select::<StockLine>().page(page)`로 기존 조건과 권한을 빌려 실행하면 원래 범위를 계속 쓸 수 있다. 재고 열이 빠진 공개 카탈로그로 같은 함수를 호출하면 거부된다. 별칭이 필요한 일반 `projection!`에서 `name as label`로 결과 이름을 바꿔도 원본 열의 권한을 검사한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
 
 [직접 조회](MODELS.md#이름-있는-조회-결과와-관계)에서는 `query.select::<Message>().page(page, size)`로 읽는다. 트랜잭션을 직접 전달할 때는 `query.page_as::<Message>(&mut tx, page, size)`를 사용한다. 이 경로는 참여하는 모든 모델에 직접 접근할 수 있을 때만 쓴다. [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 `Message`에 `Serialize`와 `JsonSchema`도 구현해 같은 `Page<Message>`를 HTML과 JSON에 사용한다. 별도의 응답 구조체로 같은 필드를 다시 선언할 필요가 없다.
 
@@ -844,7 +844,7 @@ projection! {
 let guide = Resource::<Event>::new().read_as::<Program>().narrow(published);
 
 async fn schedule(mut rows: impl ReadScope<Event>, page: u32) -> Result<Page<Program>> {
-    rows.page_as::<Program>(page).await
+    rows.select::<Program>().page(page).await
 }
 ```
 
@@ -908,7 +908,7 @@ view.json(page)
 
 [Agenda 앱](../examples/agenda/src/lib.rs)은 `Resource::view`로 `Route::list`와 `Route::list_page`를 등록한다. 두 핸들러 모두 `ListView<Event>`를 받는다. `ctx.param("slug")?`와 `ctx.query::<&str>("q")?`를 읽어 `ctx.objects()`에 조건을 추가한다. [공개 경로 선언](WEB.md#p6-공개-경로와-입력-선언)은 로그인 필요 여부만 바꾸며 행·필드 조건을 제거하지 않는다.
 
-직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 [`#[projection(read, dto)]`를 붙인 Program](#리소스와-응답이-열을-공유할-때)의 네 열을 `read_as::<Program>()`과 `page_as::<Program>()`에서 함께 쓴다. `narrow`로 승인된 항목을 제한한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
+직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 [`#[projection(read, dto)]`를 붙인 Program](#리소스와-응답이-열을-공유할-때)의 네 열을 `read_as::<Program>()`과 `select::<Program>()`에서 함께 쓴다. `narrow`로 승인된 항목을 제한한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
 
 ### 행사와 발표 신청 함께 저장하기
 
@@ -1337,7 +1337,7 @@ report.commit().await?;
 | 앱에서 하는 일 | P66에서 쓰던 경로 | 현재 호출과 적용 범위 |
 | --- | --- | --- |
 | 단건과 사용자 조건 | `Product::get(id)`, `Product::filter(…)`, `#[queryset(Product)]` | 같은 호출을 유지한다. `available()`은 앱에서 정의한 조건이 필요한 곳에서만 사용한다. [조건과 정렬](MODELS.md#자주-쓰는-조회에-이름-붙이기) |
-| 고정된 열로 목록 읽기 | 저장 조회의 `select::<T>().page(n, size)`, 리소스의 `page_as::<T>(n)` | 두 경로 모두 `select::<T>().limit(20).all()`을 지원한다. 리소스는 허용된 로컬 열과 등록된 페이지 크기 이내의 명시적 상한이 필요하다. [목록·커서](MODELS.md#이름-있는-조회-결과와-관계) |
+| 고정된 열로 목록 읽기 | 저장 조회의 `select::<T>().page(n, size)`, 리소스의 `select::<T>().page(n)` | 두 경로 모두 `select::<T>().limit(20).all()`을 지원한다. 리소스는 허용된 로컬 열과 등록된 페이지 크기 이내의 명시적 상한이 필요하다. [목록·커서](MODELS.md#이름-있는-조회-결과와-관계) |
 | 권한이 있는 비용표 | [Orchard 0.6](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)의 `COSTS.read(&mut snapshot)`과 명시적 종료 | [Orchard 0.7](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)은 `ctx.read(…)`에서 받은 명령으로 같은 관리 전용 리소스를 조회한다. |
 | 다대다 관계 변경 | `cmd.through(…)`에 양쪽 조회와 두 참조를 전달 | [Shop](../examples/shop/src/catalog.rs)은 `Product::TAGS`를 카드와 `.edit(&mut cmd, id)?.add(&tags)`에 공유한다. 별도 업무 값이나 필수 감사가 있는 연결은 [직접 명령](MODELS.md#같은-다대다-관계-읽고-변경하기)에서 바꾼다. |
 | 집계 후 조건과 정렬 | `tx.grouped(groups, measures)` | `group_by(keys).annotate(measures).having(condition).order_by_expr(order)` 뒤에 `all()` 또는 `page(…)`를 쓴다. [관리 화면과 저장 조회](MODELS.md#조건부-집계와-상위-그룹)에 같은 그룹 연산을 적용한다. |

@@ -74,7 +74,11 @@ def current_calls(files):
             (".order_by(Ticket::ID.desc())", ".order_by(|row| row.id)"),
             ('.filter_with(|t| t.status.eq("open".into()))', '.filter(|t| t.status.eq("open"))'),
         ],
-        "tickets/costs.rs": [(".order_by(Ticket::ID.desc())", ".order_by(|row| row.id)")],
+        "tickets/costs.rs": [
+            (".order_by(Ticket::ID.desc())", ".order_by(|row| row.id)"),
+            ("estimates(mut tickets:", "estimates(tickets:"),
+            ("tickets.page_as::<Estimate>(page)", "tickets.select::<Estimate>().page(page)"),
+        ],
         "tickets/queue.rs": [
             ("queue_totals(mut tickets:", "queue_totals(tickets:"),
             (".grouped_with(|t| ((t.status, t.priority), (t.id.count(), t.asset_tag.count())))",
