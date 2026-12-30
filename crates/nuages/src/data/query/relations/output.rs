@@ -1,6 +1,6 @@
 //! Typed result columns. A distinct page cannot include an implicit row ID:
 //! it would turn every distinct tuple back into a set of individual rows.
-use super::super::{Marker, Order, ValueExpr, change::read_result};
+use super::super::{Marker, Order, ValueExpr, change::read_result, paths::Aliases};
 use super::*;
 use crate::data::{QueryPlan, SqlPreview};
 use std::marker::PhantomData;
@@ -30,6 +30,7 @@ pub struct Outputs {
 
 struct Slot {
     column: Option<&'static Field>,
+    related: Option<(TypeId, &'static Field)>,
     nullable: bool,
     kind: Kind,
 }
@@ -158,7 +159,7 @@ impl Outputs {
         self.slots
             .iter()
             .zip(&self.names)
-            .position(|(slot, alias)| key.matches(slot.column, alias))
+            .position(|(slot, alias)| key.matches(slot.column, slot.related, alias))
             .ok_or(Error::Invalid(
                 "order by a selected column or named expression",
             ))
@@ -184,7 +185,7 @@ impl Outputs {
             // A distinct result has no hidden source columns.
             for term in inherited.into_iter().flat_map(|q| &q.source.order) {
                 add(
-                    self.position(&SortKey::Column(term.field()))?,
+                    self.position(&SortKey::from_order(*term))?,
                     term.direction(),
                 );
             }
@@ -209,9 +210,10 @@ impl Outputs {
     fn order<M: Model>(&mut self, query: Option<&Query<M>>, options: &Options<M>) -> Result<()> {
         self.sql.push(" ORDER BY ");
         let inherited = query.filter(|_| options.inherit_order);
+        let aliases = self.joins.as_ref().map(|joins| joins as &dyn Aliases);
         if !options.distinct && options.order.is_empty() {
             if let Some(source) = inherited {
-                return source.order_terms(&mut self.sql, self.dialect, 0);
+                return source.order_with(&mut self.sql, self.dialect, 0, aliases);
             }
             Query::<M>::implicit_order(&mut self.sql, 0);
             return Ok(());
@@ -219,7 +221,7 @@ impl Outputs {
         let terms = self.selected_order(inherited, options)?;
         if !options.distinct
             && let Some(source) = inherited
-            && source.explicit_order(&mut self.sql, self.dialect, 0)?
+            && source.write_order_with(&mut self.sql, self.dialect, 0, true, aliases)?
         {
             // A source key already resolved all ties. Otherwise the new
             // terms go between the source order and its implicit key.
@@ -258,6 +260,7 @@ impl<M: Model, T: Store + Send + 'static> Projected<M> for Column<M, T> {
             None,
             Slot {
                 column: Some(field),
+                related: None,
                 nullable: field.nullable,
                 kind: field.kind,
             },
@@ -292,6 +295,7 @@ impl<M: Model, T: Store + Send + 'static> Projected<M> for ValueExpr<M, T> {
             self.alias,
             Slot {
                 column: None,
+                related: None,
                 nullable: T::NULLABLE,
                 kind: T::KIND,
             },
@@ -306,13 +310,27 @@ impl<M: Model, T: Store + Send + 'static> Projected<M> for ValueExpr<M, T> {
 
 enum SortKey {
     Column(&'static Field),
+    Related(TypeId, &'static Field),
     Name(Option<&'static str>),
 }
 
 impl SortKey {
-    fn matches(&self, column: Option<&Field>, alias: &str) -> bool {
+    fn from_order<M>(term: Order<M>) -> Self {
+        match term.path_id() {
+            Some(id) => Self::Related(id, term.field()),
+            None => Self::Column(term.field()),
+        }
+    }
+
+    fn matches(
+        &self,
+        column: Option<&Field>,
+        related: Option<(TypeId, &Field)>,
+        alias: &str,
+    ) -> bool {
         match self {
             Self::Column(f) => column == Some(*f),
+            Self::Related(path, field) => related == Some((*path, *field)),
             Self::Name(name) => *name == Some(alias),
         }
     }
@@ -387,15 +405,25 @@ impl<M> ProjectionOrder<M> {
 
     pub(in crate::data::query) fn group_position(&self, keys: &[GroupKey]) -> Result<usize> {
         keys.iter()
-            .position(|key| self.key.matches(key.field, &key.alias))
+            .position(|key| self.key.matches(key.field, None, &key.alias))
             .ok_or(Error::Invalid("order by a selected group key"))
+    }
+
+    /// A bound group's sort input must be a visible local field. An alias
+    /// is resolved against the already checked selection during compilation.
+    pub(in crate::data::query) fn group_input(&self) -> Result<Option<&'static Field>> {
+        match &self.key {
+            SortKey::Column(field) => Ok(Some(*field)),
+            SortKey::Related(..) => Err(Error::Forbidden),
+            SortKey::Name(_) => Ok(None),
+        }
     }
 }
 
 impl<M> From<Order<M>> for ProjectionOrder<M> {
     fn from(value: Order<M>) -> Self {
         Self {
-            key: SortKey::Column(value.field()),
+            key: SortKey::from_order(value),
             direction: value.direction(),
             marker: PhantomData,
         }

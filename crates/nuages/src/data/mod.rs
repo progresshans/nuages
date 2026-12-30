@@ -4,6 +4,8 @@ mod calendar;
 pub(crate) mod current;
 pub use current::atomic;
 pub use nuages_derive::atomic;
+mod deferred;
+pub use deferred::{Deferred, DeferredField, FetchMode};
 mod execute;
 pub use execute::Selected;
 mod decimal;
@@ -571,6 +573,27 @@ pub trait Model: Entity + Sized {
         Query::new(Filter::all())
     }
 
+    /// Read just one field through a to-one path. A plain model is a
+    /// detached value, so this rechecks its key in the current scope.
+    /// Use [Self::fetch_mode] for peer reads within a single result.
+    fn load<F: DeferredField<Self>>(
+        &self,
+        field: impl FnOnce(&<Self as HasColumns>::Filters) -> F,
+    ) -> impl Future<Output = Result<F::Output>> + Send
+    where
+        Self: HasColumns,
+    {
+        deferred::single::<Self, F>(self.id(), field(Self::filter_columns()))
+    }
+
+    /// Configure explicit deferred reads for the returned rows.
+    fn fetch_mode(mode: FetchMode) -> Selected<Self, Deferred<Self>>
+    where
+        Self: HasColumns,
+    {
+        Self::query().fetch_mode(mode)
+    }
+
     /// Join to-one references and batch collections on the parent result.
     fn with<P>(
         paths: impl FnOnce(&<Self as HasColumns>::Filters) -> P,
@@ -726,6 +749,19 @@ pub trait Model: Entity + Sized {
         Self: HasColumns,
     {
         Self::query().values(select)
+    }
+
+    /// Start a grouped report from one local column, expression or tuple.
+    fn group_by<K: Projected<Self>>(select: impl FnOnce(&Self::Columns) -> K) -> Grouped<Self, K>
+    where
+        Self: HasColumns,
+    {
+        Self::query().group_by(select)
+    }
+
+    /// Start a grouped report with previously constructed keys.
+    fn group_by_expr<K: Projected<Self>>(keys: K) -> Grouped<Self, K> {
+        Self::query().group_by_expr(keys)
     }
 
     /// Insert using the same assignment checks as [Transaction::insert].

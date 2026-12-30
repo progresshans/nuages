@@ -1,5 +1,6 @@
 //! Named rows reuse the scopes, joins, batches and target order of the
 //! explicit eager plans on the same fixture.
+mod cardinality;
 use super::*;
 use nuages::data::{ManyToMany, assert_queries, measure_queries};
 
@@ -113,6 +114,11 @@ pub(super) async fn selected(
     .select::<Program>()
     .open_shows()
     .order_by(|s| (s.priority.asc(), s.id));
+    cardinality::exercise().await?;
+    let (count, stats) = measure_queries(programs.count()).await;
+    assert_eq!(count?, 2);
+    assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+    assert!(assert_queries(1, programs.exists()).await?);
     let (ambiguous, stats) = measure_queries(programs.one()).await;
     assert!(matches!(ambiguous, Err(Error::MultipleObjects)));
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
@@ -151,6 +157,8 @@ pub(super) async fn selected(
     // No preliminary count: the parent and the two child sets suffice.
     assert_eq!((stats.statements, stats.rows_returned), (3, 5));
     let missing = programs.clone().filter_expr(Show::ID.eq(other_team));
+    assert_eq!(assert_queries(1, missing.count()).await?, 0);
+    assert!(!assert_queries(1, missing.exists()).await?);
     assert!(matches!(
         assert_queries(1, missing.one()).await,
         Err(Error::NotFound)
@@ -174,6 +182,12 @@ pub(super) async fn program(
     ids: [Key<Show>; 4],
 ) -> Result<()> {
     nested(tx, ids).await?;
+    // Meeting filters out the unlisted lead. Its filtered join cannot
+    // supply the order for the original unfiltered relationship.
+    let order = Show::order_by(|s| s.lead.name.asc());
+    let by_name = assert_queries(1, order.page_as::<Meeting>(tx, 1, 4)).await?;
+    assert_eq!(by_name.items[0].id, ids[1]);
+    assert!(by_name.items[0].lead.is_none());
     // A joined child keeps its payload even if the optional target was
     // filtered out. A real target with a NULL name remains distinguishable.
     let (lineups, stats) = measure_queries(shows.page_as::<Lineup>(tx, 1, 3)).await;

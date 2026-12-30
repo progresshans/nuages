@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     let [first, second, third, _] = schedule.ids;
+    repeated(first).await?;
     let valid = Ticket::filter(|t| t.valid).order_by(|t| t.seat);
     let previews =
         Show::prefetch(|s| s.tickets.query(valid.clone().limit(1))).with(|s| s.tickets.team);
@@ -36,10 +37,53 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
         .clone()
         .prefetch(|s| s.tickets.query(valid.limit(2)));
     assert!(matches!(
+        assert_queries(0, incompatible.count()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
         assert_queries(0, incompatible.get(third)).await,
         Err(Error::Invalid(_))
     ));
     assert_eq!(previews.get(first).await?.tickets.len(), 1);
+
+    // Order the scoped child slice by the actual speaker's name. The two
+    // unnamed shows sort last. A parent without any shows remains visible.
+    let by_speaker = Show::order_by(|s| s.lead.name.asc());
+    let schedule_page = Team::prefetch(|t| t.shows.query(by_speaker.clone().limit(2)));
+    let groups = assert_queries(2, schedule_page.all()).await?;
+    let mine = groups.iter().find(|team| team.id == schedule.team).unwrap();
+    assert_eq!(
+        mine.shows.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [second, first]
+    );
+    assert!(
+        groups
+            .iter()
+            .find(|t| t.id == schedule.other_team)
+            .unwrap()
+            .shows
+            .is_empty()
+    );
+    let unbounded = Team::with(|t| t.shows.query(by_speaker));
+    let mine = assert_queries(2, unbounded.get(schedule.team)).await?;
+    assert_eq!(mine.shows[0].id, second);
+    assert_eq!(mine.shows.len(), 4);
+    let private = Show::order_by(|s| s.lead.notes);
+    let denied = Team::prefetch(|t| t.shows.query(private.limit(0)));
+    assert!(matches!(
+        assert_queries(0, denied.get(schedule.team)).await,
+        Err(Error::Forbidden)
+    ));
+
+    // Identical leaf metadata does not make two different paths interchangeable.
+    let tickets = Ticket::query();
+    let by_team = tickets.clone().order_by(|t| t.team.name);
+    let by_show = tickets.order_by(|t| t.show.team.name);
+    let conflict = Show::with(|s| s.tickets.query(by_team)).prefetch(|s| s.tickets.query(by_show));
+    assert!(matches!(
+        assert_queries(0, conflict.get(first)).await,
+        Err(Error::Invalid(_))
+    ));
 
     let none = Show::with(|s| s.tickets.query(Ticket::query().limit(0)));
     let row = assert_queries(1, none.get(first)).await?;
@@ -70,7 +114,60 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     let denied = Ticket::filter(|t| t.show.lead.reviews.exists());
     let probe = Show::with(|s| s.tickets.query(denied.limit(0)));
     assert!(matches!(
+        assert_queries(0, probe.exists()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
         assert_queries(0, probe.get(third)).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+async fn repeated(first: Key<Show>) -> Result<()> {
+    // Independent default scopes and unconditional true filters describe
+    // the same child selection. Only one child statement is needed.
+    let all = Show::with(|s| s.tickets.query(Ticket::query()))
+        .prefetch(|s| s.tickets.query(Ticket::query()))
+        .with(|s| {
+            s.tickets
+                .query(Ticket::filter_expr(Filter::all()).offset(0))
+        });
+    assert_eq!(assert_queries(2, all.get(first)).await?.tickets.len(), 3);
+
+    let empty = || Ticket::filter_expr(Filter::none());
+    let none = Show::with(|s| (s.tickets.query(empty()), s.tickets.query(empty())));
+    assert!(assert_queries(2, none.get(first)).await?.tickets.is_empty());
+    let shifted = all
+        .clone()
+        .with(|s| s.tickets.query(Ticket::query().offset(1)));
+    assert!(matches!(
+        assert_queries(0, shifted.get(first)).await,
+        Err(Error::Invalid("conflicting relation queries"))
+    ));
+    let conflict = all.with(|s| s.tickets.query(empty()));
+    assert!(matches!(
+        assert_queries(0, conflict.get(first)).await,
+        Err(Error::Invalid("conflicting relation queries"))
+    ));
+
+    // Different bound values conflict even when both ranges happen to
+    // select the same ticket in this fixture.
+    let valid = |minimum: i64| Ticket::filter(|t| t.valid & t.seat.gte(minimum));
+    let two = Show::with(|s| s.tickets.query(valid(2))).prefetch(|s| s.tickets.query(valid(2)));
+    assert_eq!(assert_queries(2, two.get(first)).await?.tickets[0].seat, 3);
+    let conflict = two.with(|s| s.tickets.query(valid(3)));
+    assert!(matches!(
+        assert_queries(0, conflict.get(first)).await,
+        Err(Error::Invalid("conflicting relation queries"))
+    ));
+
+    // A true branch does not cancel a protected dependency under OR.
+    let probe = Ticket::filter(|t| Filter::<Ticket>::all() | t.show.lead.reviews.exists());
+    let denied =
+        Show::with(|s| s.tickets.query(probe.clone())).prefetch(|s| s.tickets.query(probe));
+    assert!(matches!(
+        assert_queries(0, denied.get(first)).await,
         Err(Error::Forbidden)
     ));
     Ok(())

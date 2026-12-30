@@ -5,11 +5,109 @@ use crate::{
     Application, Command, Context, Error, Result, app::Runtime, db::TxMode, service::CommandSource,
     web::Credential,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc, OnceLock, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 use tokio::sync::Mutex;
 
 tokio::task_local! {
-    static CURRENT: Frame;
+    static CURRENT: Binding;
+    static SELECTION: Option<Weak<crate::db::TransactionState>>;
+}
+
+// A binding identifies one poll scope, even if an application or an active
+// transaction is borrowed again later. Ordinary queries allocate no token.
+struct Binding {
+    frame: Frame,
+    epoch: OnceLock<Arc<AtomicU64>>,
+}
+
+pub(super) struct Origin(Weak<AtomicU64>);
+
+impl Origin {
+    pub(super) fn capture(tx: &mut Transaction) -> Result<Self> {
+        let token = tx.connection_mut().transaction_token()?;
+        if !SELECTION
+            .try_with(|lease| {
+                lease
+                    .as_ref()
+                    .is_some_and(|selected| selected.ptr_eq(&token))
+            })
+            .unwrap_or(false)
+        {
+            return Err(Error::Invalid(
+                "deferred rows need the active query transaction",
+            ));
+        }
+        CURRENT
+            .try_with(|scope| Self(Arc::downgrade(scope.epoch.get_or_init(Default::default))))
+            .map_err(|_| {
+                Error::Invalid("load deferred fields inside the current application scope")
+            })
+    }
+
+    pub(super) fn version(&self) -> Result<u64> {
+        CURRENT
+            .try_with(|scope| {
+                let epoch = scope.epoch.get()?;
+                (self.0.as_ptr() == Arc::as_ptr(epoch)).then(|| epoch.load(Ordering::Acquire))
+            })
+            .ok()
+            .flatten()
+            .ok_or(Error::Invalid(
+                "deferred row belongs to another query scope",
+            ))
+    }
+}
+
+// A cache hit must never revive a cancelled or expired transaction. Check
+// after awaiting the shared initializer so concurrent readers of the same
+// field can still coalesce while that initializer holds the only lease.
+pub(super) fn ready() -> Result<()> {
+    if let Frame::Active(unit) = current()? {
+        let mut slot = unit.try_lock().map_err(|_| busy())?;
+        transaction(&mut slot)?.check_ready()?;
+    }
+    Ok(())
+}
+
+// An explicit page_as() can be called on an unrelated connection even
+// when an ambient application exists. Only the model terminals may bind
+// a deferred result, and only for the exact transaction used by that call.
+pub(super) async fn selection<M: super::Model, V: super::FromQuery<M>>(
+    query: &super::QuerySet<M>,
+    tx: &mut Transaction,
+    window: super::ProjectionWindow,
+    require_one: bool,
+) -> Result<super::Page<V>> {
+    let token = tx.connection_mut().transaction_token()?;
+    SELECTION
+        .scope(Some(token), V::__page(query, tx, window, require_one))
+        .await
+}
+
+// Invalidate on both sides of the operation. A concurrent read may start
+// after the writer is admitted but before the commit becomes visible.
+struct Mutation;
+impl Mutation {
+    fn start() -> Self {
+        invalidate();
+        Self
+    }
+}
+impl Drop for Mutation {
+    fn drop(&mut self) {
+        invalidate();
+    }
+}
+
+fn invalidate() {
+    let _ = CURRENT.try_with(|scope| {
+        if let Some(epoch) = scope.epoch.get() {
+            epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    });
 }
 
 #[derive(Clone)]
@@ -68,7 +166,7 @@ impl Unit {
 }
 
 fn current() -> Result<Frame> {
-    CURRENT.try_with(Clone::clone).map_err(|_| {
+    CURRENT.try_with(|scope| scope.frame.clone()).map_err(|_| {
         Error::Schema("no current application: run this future in Application::scope".into())
     })
 }
@@ -77,7 +175,7 @@ fn current() -> Result<Frame> {
 /// the current unit, or wait for a pool slot held by the same future.
 pub(crate) fn active() -> bool {
     CURRENT
-        .try_with(|frame| matches!(frame, Frame::Active(_) | Frame::BorrowedRead))
+        .try_with(|frame| matches!(&frame.frame, Frame::Active(_) | Frame::BorrowedRead))
         .unwrap_or(false)
 }
 
@@ -109,7 +207,16 @@ impl Frame {
     }
 
     pub(crate) fn bind<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
-        CURRENT.scope(self, future)
+        SELECTION.scope(
+            None,
+            CURRENT.scope(
+                Binding {
+                    frame: self,
+                    epoch: OnceLock::new(),
+                },
+                future,
+            ),
+        )
     }
 
     async fn begin(self, mode: TxMode) -> Result<Box<Unit>> {
@@ -254,6 +361,7 @@ pub(super) async fn access<T>(
     work: impl AsyncFnOnce(&mut Transaction) -> Result<T>,
 ) -> Result<T> {
     let frame = current()?;
+    let _mutation = (mode == TxMode::Write).then(Mutation::start);
     if let Frame::Active(unit) = frame {
         let mut guard = unit.try_lock().map_err(|_| busy())?;
         let tx = guard.as_mut().ok_or(Error::Storage)?.tx();
@@ -302,6 +410,8 @@ pub fn atomic<T>(work: impl IntoFuture<Output = Result<T>>) -> impl Future<Outpu
     let work = Box::pin(async move { work.await });
     Box::pin(async move {
         let frame = current()?;
+        // A savepoint or nested write may change the outer reader's rows.
+        let _mutation = Mutation::start();
         if let Frame::Active(unit) = frame {
             let mut slot = unit.try_lock().map_err(|_| busy())?;
             return Transaction::savepoint_for(&mut *slot, transaction, async |slot| {

@@ -152,7 +152,8 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
         .await?;
     assert_eq!(projected, [(day, slot, Some(stamp), now.price)]);
     assert_eq!(
-        tx.grouped(updated.group_by(c.day), c.price.sum()).await?,
+        tx.grouped(updated.clone().group_by_expr(c.day), c.price.sum())
+            .await?,
         [(day, Some(now.price))]
     );
     let receipts = Receipt::query();

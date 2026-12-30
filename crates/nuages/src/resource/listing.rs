@@ -394,7 +394,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )));
         }
         for term in &self.order {
-            if !self.list_scalar(term.field()) {
+            if term.is_related() || !self.list_scalar(term.field()) {
                 return Err(Error::Schema(format!(
                     "{}.{}: list ordering requires a readable scalar",
                     self.name,
@@ -420,7 +420,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "duplicate order column or term after primary key",
                 ));
             }
-            if !order.iter().all(|term| self.list_scalar(term.field())) {
+            if !order
+                .iter()
+                .all(|term| !term.is_related() && self.list_scalar(term.field()))
+            {
                 return Err(Error::Forbidden);
             }
             order
@@ -435,7 +438,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let access = M::fields(actor);
         let query = Query::new(self.visibility(actor)?);
         for &term in order {
-            if !access.permits(term.field()) {
+            if term.is_related() || !access.permits(term.field()) {
                 return Err(Error::Forbidden);
             }
         }

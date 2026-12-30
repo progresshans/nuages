@@ -68,7 +68,8 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
         .await?;
     assert_eq!(projection.items, [None, Some(1), Some(3)]);
     let groups = entries
-        .group_by(score.clone())
+        .clone()
+        .group_by_expr(score.clone())
         .order_by_expr(score.desc().nulls_first());
     assert_eq!(
         tx.grouped(groups, Entry::ID.count()).await?,
@@ -79,16 +80,17 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     // each time it appears in the order.
     let maximum = Entry::WEIGHT.max().filter(Entry::WEIGHT.gte(1));
     let groups = entries
-        .group_by(Entry::WEIGHT)
+        .clone()
+        .group_by(|e| e.weight)
         .order_by_expr(maximum.desc().nulls_first());
     assert_eq!(
         tx.grouped(groups, maximum).await?,
         [(None, None), (Some(3), Some(3)), (Some(1), Some(1))]
     );
     let groups = entries
-        .group_by((Entry::WEIGHT, Entry::LABEL))
+        .group_by(|e| (e.weight, e.label))
         .order_by_expr(weight)
-        .top_per(Entry::WEIGHT, 1);
+        .top_per(|e| e.weight, 1);
     let winners = tx.grouped(groups, Entry::ID.count()).await?;
     assert_eq!(
         winners.into_iter().map(|((w, _), _)| w).collect::<Vec<_>>(),

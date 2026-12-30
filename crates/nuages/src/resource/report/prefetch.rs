@@ -188,7 +188,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         if allowed.is_empty() {
             return Ok(totals);
         }
-        let group = self.query.group_by(via);
+        let group = crate::data::Groups::<M, _, _>::from_keys(&self.query, via);
         let width = group.parent_batch_width(db.dialect(), &bound)?;
         for batch in allowed.chunks(width) {
             let query = self.query.for_parent_keys(field, batch);
