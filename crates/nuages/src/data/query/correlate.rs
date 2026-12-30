@@ -138,6 +138,9 @@ impl<P: Model, C: Model, T: Send, I: Clone + Into<AggregateInput<C>> + Send + Sy
     type Output = T;
     fn append(&self, list: &mut AnnotationList<'_>) -> Result<()> {
         let child = list.transaction.prepare(self.query)?;
+        // Check the caller's filters and order on the original source.
+        // The scope key added by the transaction may itself be private.
+        self.query.validate_child()?;
         (self.validate)(self.via)?;
         let i = list.aliases.len();
         let sql = &mut *list.sql;

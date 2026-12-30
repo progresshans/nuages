@@ -84,22 +84,35 @@ impl<M: Model, A: Annotations<M>> Annotated<M, A> {
         ))
     }
 
-    async fn rows(&self, bounds: Bounds) -> Result<Vec<(M, A::Output)>> {
+    async fn read(
+        &self,
+        parent: &QuerySet<M>,
+        span: ProjectionSpan,
+    ) -> Result<Page<(M, A::Output)>> {
         access(Snapshot, async |tx| {
-            let plan = AnnotationPlan::compile(
-                tx,
-                &self.source.query,
-                &self.source.annotations,
-                None,
-                ProjectionSpan::Rows(bounds),
-            )?;
-            plan.sql
-                .collect_rows(tx.connection_mut(), |row| {
-                    self.decode(&Row(row), &plan.aliases)
-                })
-                .await
+            let plan = AnnotationPlan::compile(tx, parent, &self.source.annotations, None, span)?;
+            match span {
+                ProjectionSpan::Rows(_) => plan
+                    .sql
+                    .collect_rows(tx.connection_mut(), |row| {
+                        self.decode(&Row(row), &plan.aliases)
+                    })
+                    .await
+                    .map(Page::exact_range),
+                ProjectionSpan::Page(number, size) => {
+                    let rows = plan.sql.fetch_all(tx.connection_mut()).await?;
+                    decode_page(rows, number, size, |row| self.decode(row, &plan.aliases))
+                }
+            }
         })
         .await
+    }
+
+    async fn rows(&self, bounds: Bounds) -> Result<Vec<(M, A::Output)>> {
+        Ok(self
+            .read(&self.source.query, ProjectionSpan::Rows(bounds))
+            .await?
+            .items)
     }
 
     /// Read all matching parents in their original order.
@@ -109,16 +122,55 @@ impl<M: Model, A: Annotations<M>> Annotated<M, A> {
 
     /// Page the parents, including a single lookahead row.
     pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<(M, A::Output)>> {
+        self.read(&self.source.query, ProjectionSpan::Page(number, size))
+            .await
+    }
+
+    /// Read only the first matching parent and its annotations.
+    pub async fn first(&self) -> Result<Option<(M, A::Output)>> {
+        Ok(self.rows(Bounds::FIRST).await?.pop())
+    }
+
+    /// Narrow this branch by primary key before computing the annotations.
+    pub async fn get(&self, id: M::Id) -> Result<(M, A::Output)> {
+        let parent = self.source.query.refine(Filter::<M>::by_id(id)?);
+        self.read(&parent, ProjectionSpan::Rows(Bounds::FIRST))
+            .await?
+            .exactly_one()
+    }
+
+    /// Require exactly one parent, fetching at most one additional match.
+    pub async fn one(&self) -> Result<(M, A::Output)> {
+        self.page((1, 1)).await?.exactly_one()
+    }
+
+    // Compile the same columns, aliases, scopes and expressions as all().
+    // Only the parent query is dispatched for a cardinality check.
+    fn validate(&self, tx: &mut Transaction) -> Result<()> {
+        AnnotationPlan::compile(
+            tx,
+            &self.source.query,
+            &self.source.annotations,
+            None,
+            ProjectionSpan::Rows(Bounds::default()),
+        )
+        .map(drop)
+    }
+
+    /// Count matching parents without executing any annotation.
+    pub async fn count(&self) -> Result<i64> {
         access(Snapshot, async |tx| {
-            let plan = AnnotationPlan::compile(
-                tx,
-                &self.source.query,
-                &self.source.annotations,
-                None,
-                ProjectionSpan::Page(number, size),
-            )?;
-            let rows = plan.sql.fetch_all(tx.connection_mut()).await?;
-            decode_page(rows, number, size, |row| self.decode(row, &plan.aliases))
+            self.validate(tx)?;
+            tx.count(&self.source.query).await
+        })
+        .await
+    }
+
+    /// Probe for a parent after checking access to every annotation.
+    pub async fn exists(&self) -> Result<bool> {
+        access(Snapshot, async |tx| {
+            self.validate(tx)?;
+            tx.exists(&self.source.query).await
         })
         .await
     }

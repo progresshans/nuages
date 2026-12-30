@@ -5,11 +5,13 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
     app.snapshot()
         .await?
         .run(async {
-            let plan = Team::query().annotate(|t| t.shows.count()).limit(0);
-            assert!(matches!(
-                assert_queries(0, plan.all()).await,
-                Err(Error::Forbidden)
-            ));
+            let plan = Team::query().annotate(|t| t.shows.count());
+            assert_queries(0, async {
+                assert!(matches!(plan.count().await, Err(Error::Forbidden)));
+                assert!(matches!(plan.exists().await, Err(Error::Forbidden)));
+                assert!(matches!(plan.limit(0).all().await, Err(Error::Forbidden)));
+            })
+            .await;
             Ok(())
         })
         .await?;
@@ -64,12 +66,46 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
             ]
         );
 
+        // Only the parent filter and organization are bound. Executing the
+        // six child expressions would bind additional scope keys.
+        let (count, count_stats) = measure_queries(annotated.count()).await;
+        let (exists, exists_stats) = measure_queries(annotated.exists()).await;
+        assert_eq!(count?, 4);
+        assert!(exists?);
+        for stats in [count_stats, exists_stats] {
+            assert_eq!(
+                (stats.statements, stats.rows_returned, stats.bind_count),
+                (1, 1, 2)
+            );
+        }
+
+        let latest = annotated.clone().clear_ordering().order_by(|s| s.id.desc());
+        let (first, stats) = measure_queries(latest.first()).await;
+        let (show, (tickets, ..)) = first?.unwrap();
+        assert_eq!((show.id, tickets), (closing, 1));
+        assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+        let (duplicate, stats) = measure_queries(annotated.one()).await;
+        assert!(matches!(duplicate, Err(Error::MultipleObjects)));
+        assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+        let (result, stats) = measure_queries(annotated.get(workshop)).await;
+        let (show, (tickets, ..)) = result?;
+        assert_eq!((show.id, tickets), (workshop, 0));
+        assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+
         let first = assert_queries(1, annotated.page((1, 2))).await?;
         assert!(first.has_next);
         assert_eq!(first.items[1].0.id, preview);
-        let branched = annotated.clone().filter(|s| s.id.eq(opening)).all().await?;
-        assert_eq!(branched.len(), 1);
-        assert_eq!(branched[0].1.0, 3);
+        let branched = annotated.clone().filter(|s| s.id.eq(opening));
+        let (show, (tickets, ..)) = assert_queries(1, branched.one()).await?;
+        assert_eq!((show.id, tickets), (opening, 3));
+        let (missing, stats) = measure_queries(branched.get(preview)).await;
+        assert!(matches!(missing, Err(Error::NotFound)));
+        assert_eq!((stats.statements, stats.rows_returned), (1, 0));
+        let empty = branched.filter(|s| s.id.eq(preview));
+        assert!(empty.first().await?.is_none());
+        assert!(matches!(empty.one().await, Err(Error::NotFound)));
+        assert_eq!(empty.count().await?, 0);
+        assert!(!empty.exists().await?);
         let subset = annotated.offset(2).limit(1).await?;
         assert_eq!(subset.len(), 1);
         assert_eq!(subset[0].0.id, workshop);
@@ -106,24 +142,52 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
 
         let tickets = Ticket::filter(|t| t.valid);
         let prepared = tickets.related_measure(Ticket::SHOW, Ticket::SEAT.sum());
-        let one = Show::filter(|s| s.id.eq(opening))
-            .annotate_expr(prepared)
-            .all()
-            .await?;
-        assert_eq!(one[0].1, Some(4));
+        let one = Show::query().annotate_expr(prepared);
+        assert_eq!(one.get(opening).await?.1, Some(4));
+
+        let listed = Speaker::filter(|s| s.listed);
+        let team = Team::query().annotate_expr((
+            listed.related_measure(Speaker::OWNER, Speaker::ID.count()),
+            listed.related_first(Speaker::OWNER, Speaker::LISTED),
+        ));
+        assert_eq!(
+            assert_queries(1, team.get(schedule.team)).await?.1,
+            (2, Some(true))
+        );
 
         assert_queries(0, async {
             let hidden = Show::query().annotate(|s| s.speakers.notes.count());
+            assert!(matches!(hidden.first().await, Err(Error::Forbidden)));
+            assert!(matches!(hidden.get(opening).await, Err(Error::Forbidden)));
+            assert!(matches!(hidden.one().await, Err(Error::Forbidden)));
+            assert!(matches!(hidden.count().await, Err(Error::Forbidden)));
+            assert!(matches!(hidden.exists().await, Err(Error::Forbidden)));
             assert!(matches!(hidden.limit(0).all().await, Err(Error::Forbidden)));
             let denied = Show::query().annotate(|s| s.lead.reviews.count());
             assert!(matches!(denied.all().await, Err(Error::Forbidden)));
             let indirect = Show::query().annotate(|s| s.lead.reviews.speaker.name.count());
             assert!(matches!(indirect.all().await, Err(Error::Forbidden)));
+            assert!(matches!(indirect.count().await, Err(Error::Forbidden)));
+            assert!(matches!(indirect.exists().await, Err(Error::Forbidden)));
             let guarded =
                 Show::query().annotate(|s| s.speakers.name.count().filter(|p| p.notes.is_null()));
             assert!(matches!(guarded.all().await, Err(Error::Forbidden)));
+            assert!(matches!(guarded.exists().await, Err(Error::Forbidden)));
+
+            let filtered = Speaker::filter(|s| s.notes.is_null());
+            let metric = Team::query()
+                .annotate_expr(filtered.related_measure(Speaker::OWNER, Speaker::ID.count()));
+            assert!(matches!(metric.all().await, Err(Error::Forbidden)));
+            assert!(matches!(metric.count().await, Err(Error::Forbidden)));
+            let ordered = Speaker::order_by(|s| s.notes);
+            let by_private =
+                Team::query().annotate_expr(ordered.related_first(Speaker::OWNER, Speaker::LISTED));
+            assert!(matches!(by_private.first().await, Err(Error::Forbidden)));
+            assert!(matches!(by_private.exists().await, Err(Error::Forbidden)));
+
             let shadow = Show::query().annotate(|s| s.tickets.seat.sum().named("NaMe"));
             assert!(matches!(shadow.all().await, Err(Error::Invalid(_))));
+            assert!(matches!(shadow.count().await, Err(Error::Invalid(_))));
             let duplicate = Show::query().annotate(|s| {
                 (
                     s.tickets.seat.sum().named("total"),
@@ -131,6 +195,7 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
                 )
             });
             assert!(matches!(duplicate.all().await, Err(Error::Invalid(_))));
+            assert!(matches!(duplicate.exists().await, Err(Error::Invalid(_))));
         })
         .await;
         Ok(())
