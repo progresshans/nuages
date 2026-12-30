@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod batch;
+mod validation;
 pub use batch::BatchProjection;
 mod eager;
 mod filters;

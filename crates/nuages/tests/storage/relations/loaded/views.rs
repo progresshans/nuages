@@ -30,6 +30,7 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     let program = Show::with(|s| s.lead.query(Speaker::select::<Byline>()))
         .prefetch(|s| s.speakers.query(guests()))
         .with(|s| s.speakers.query(guests()));
+    assert_eq!(assert_queries(1, program.count()).await?, 4);
     let (rows, stats) = measure_queries(program.all()).await;
     let rows = rows?;
     assert_eq!((stats.statements, stats.rows_returned), (2, 7));
@@ -69,6 +70,10 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     ));
 
     let nested = Ticket::prefetch(|t| t.show.query(Probe::query()));
+    assert!(matches!(
+        assert_queries(0, nested.exists()).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         assert_queries(0, nested.limit(0).all()).await,
         Err(Error::Forbidden)

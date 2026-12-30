@@ -197,9 +197,7 @@ pub trait FromQuery<M: Model>: Send + Sized + 'static {
     /// Check additional storage dependencies even when a parent-only
     /// operation does not materialize the result.
     #[doc(hidden)]
-    fn __validate(_query: &super::QuerySet<M>, _tx: &mut Transaction) -> Result<()> {
-        Ok(())
-    }
+    fn __validate(query: &super::QuerySet<M>, tx: &mut Transaction) -> Result<()>;
 
     #[doc(hidden)]
     fn __page(
@@ -304,6 +302,14 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         Self: FlatProjection<M>,
     {
         async move { Self::query().get_many(ids).await }
+    }
+
+    fn count() -> impl Future<Output = Result<i64>> + Send {
+        async { Self::query().count().await }
+    }
+
+    fn exists() -> impl Future<Output = Result<bool>> + Send {
+        async { Self::query().exists().await }
     }
 
     fn first() -> impl Future<Output = Result<Option<Self>>> + Send {
