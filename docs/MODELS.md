@@ -15,9 +15,9 @@ projection!(ProductView for Product { id, stock, price });
 
 let product = Product::get(id).await?;
 let active = Product::filter(|p| p.is_active & p.stock.gt(0));
-let products = active.clone().desc(|p| p.price).limit(20).all().await?;
+let products = active.clone().desc(|p| p.price).limit(20).await?;
 let cards = active.select::<ProductView>().desc(|p| p.price);
-let offers = cards.clone().limit(20).all().await?;
+let offers = cards.clone().limit(20).await?;
 let card = cards.get(id).await?;
 ```
 
@@ -39,7 +39,7 @@ let card = cards.get(id).await?;
 | 직원 보고서의 고정 열 | `STOCK.read(db)?.select::<StockLine>()` | `.page(1).await?` 또는 등록된 크기 안에서 `.limit(10).all().await?`로 읽는다. [고정 열의 조건](#권한을-적용한-열-선택과-집계) |
 | 그룹과 지표 | 조건을 정한 조회의 `.group_by(keys).annotate(metrics)` | [결과 정렬과 조건](#조건부-집계와-상위-그룹)을 더한 뒤 `.all().await?` 또는 `.page(…)`로 읽는다. |
 
-`QuerySet<M>`은 `Query<M>`의 다른 이름이다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
+`QuerySet<M>`은 모델 조회, 권한 조회와 선택 결과가 공유하는 실제 구조체다. 기존 타입 이름 `Query<M>`은 일반 저장 조회를 가리킨다. 실행할 때는 `limit(20).await?`처럼 범위를 소유한 채 기다리거나 `.all().await?`로 범위를 빌린다. 전자는 계획을 소비한다. 두 경우 모두 다음 페이지용 행을 요청하지 않는다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
 
 ### 현재 앱과 트랜잭션 고르기
 
