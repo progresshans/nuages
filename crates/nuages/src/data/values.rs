@@ -28,6 +28,29 @@ use std::{future::IntoFuture, pin::Pin};
 /// # }
 /// ```
 ///
+/// A nullable relationship lifts a custom scalar once, including when
+/// the column itself is optional.
+///
+/// ```no_run
+/// use nuages::prelude::*;
+/// #[derive(ModelField)]
+/// struct Code(String);
+/// #[derive(Model)]
+/// #[model(name = "shop.Category", table = "category")]
+/// struct Category { id: Key<Self>, code: Code, previous: Option<Code> }
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product {
+///     id: Key<Self>,
+///     #[column(on_delete = Restrict)] category: Option<Ref<Category>>,
+/// }
+/// # async fn example() -> Result<()> {
+/// let codes: Vec<(Option<Code>, Option<Code>)> =
+///     Product::values(|p| (p.category.code, p.category.previous)).all().await?;
+/// # Ok(())
+/// # }
+/// ```
+///
 /// A collection has no implicit scalar value.
 ///
 /// ```compile_fail
