@@ -86,7 +86,11 @@ pub(super) fn resource() -> Resource<Performance> {
                 }),
         )
         .admin_page("schedule", "일정 내려받기", |view| async move {
-            let page = view.objects().page_as::<Schedule>(view.page()?).await?;
+            let page = view
+                .objects()
+                .select::<Schedule>()
+                .page(view.page()?)
+                .await?;
             Response::json_attachment("schedule.json", page)
         });
     shows

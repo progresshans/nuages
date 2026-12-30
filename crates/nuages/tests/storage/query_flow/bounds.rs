@@ -125,15 +125,16 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     let mut tx = app.snapshot().await?;
     let mut source = STANDINGS.read(&mut tx)?;
     let zero = Score::POINTS.eq(Some(0));
-    let mut nonzero = ordered(source.refine(!zero.clone()), Score::POINTS.asc());
-    assert_eq!(nonzero.project_page(Score::BIB, 1).await?.items, [12, 13]);
-    assert_eq!(nonzero.project_page(Score::BIB, 2).await?.items, [16]);
+    let mut nonzero =
+        ordered(source.refine(!zero.clone()), Score::POINTS.asc()).values_expr(Score::BIB);
+    assert_eq!(nonzero.page(1).await?.items, [12, 13]);
+    assert_eq!(nonzero.page(2).await?.items, [16]);
     drop(nonzero);
 
     let mut eligible = source.select::<Runner>().exclude_expr(zero);
     let key = CursorKey::generate()?;
     for (order, expected) in orders() {
-        let mut rows = ordered(eligible.refine(Filter::all()), order);
+        let mut rows = ordered(eligible.branch(), order);
         let mut after = None;
         for (i, pair) in expected.chunks(2).enumerate() {
             let page = rows
@@ -155,13 +156,13 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         assert_queries(0, reset.page(0)).await,
         Err(Error::Invalid("page"))
     ));
-    assert!(reset.refine(Filter::all()).limit(0).all().await?.is_empty());
+    assert!(reset.branch().limit(0).all().await?.is_empty());
     assert!(matches!(
-        assert_queries(0, reset.refine(Filter::all()).limit(3).all()).await,
+        assert_queries(0, reset.branch().limit(3).all()).await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        assert_queries(0, reset.refine(Filter::all()).offset(1).all()).await,
+        assert_queries(0, reset.branch().offset(1).all()).await,
         Err(Error::Invalid(_))
     ));
     let mut range = reset.offset(4).limit(3).offset(1).limit(2);

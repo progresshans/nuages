@@ -61,11 +61,8 @@ async fn masked_page(
     number: u32,
 ) -> Result<Page<serde_json::Value>> {
     // A fixed Rust result cannot represent row-by-row missing values.
-    assert!(matches!(
-        selection.page_as::<StockValue>(number).await,
-        Err(Error::Invalid(_))
-    ));
-    let mut fixed = selection.refine(Filter::all()).select::<StockValue>();
+    let mut fixed = selection.branch().select::<StockValue>();
+    assert!(matches!(fixed.page(number).await, Err(Error::Invalid(_))));
     assert!(matches!(fixed.first().await, Err(Error::Invalid(_))));
     assert!(matches!(fixed.count().await, Err(Error::Invalid(_))));
     assert!(matches!(fixed.exists().await, Err(Error::Invalid(_))));
@@ -86,7 +83,7 @@ async fn masked_page(
     // A hidden sort input may remove the first physical match. Offsets
     // count visible rows in both the request and transaction entry points.
     let rows = selection
-        .refine(Filter::all())
+        .branch()
         .offset(7)
         .limit(2)
         .limit(1)
@@ -95,7 +92,7 @@ async fn masked_page(
     assert_eq!(rows, page.items);
     assert!(
         selection
-            .refine(Filter::all())
+            .branch()
             .offset(1)
             .limit(1)
             .all()
@@ -128,12 +125,12 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         .order_by(|i| (i.stock.asc(), i.title));
     // A SQL aggregate or typed projection must not skip the dynamic mask.
     assert!(matches!(
-        stock_total(selection.refine(Filter::all())).await,
+        stock_total(selection.branch()).await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
         selection
-            .refine(Filter::all())
+            .branch()
             .group_by(|i| i.stock)
             .annotate(|i| i.id.count())
             .all()
@@ -141,7 +138,7 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        selection.project_page(Item::STOCK, 1).await,
+        selection.branch().values_expr(Item::STOCK).page(1).await,
         Err(Error::Invalid(_))
     ));
     let page = masked_page(selection, view.page()?).await?;
@@ -427,12 +424,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         .resource::<Item>(items)?
         .filter(|i| i.stock.gt(0))
         .order_by(|i| (i.stock.asc(), i.title));
-    assert_eq!(
-        masked_page(ordered.refine(Filter::all()), 1)
-            .await?
-            .into_json(),
-        viewed
-    );
+    assert_eq!(masked_page(ordered.branch(), 1).await?.into_json(), viewed);
     assert_eq!(ordered.count().await?, 1);
     ROW_CHECKS.store(0, Ordering::Relaxed);
     assert!(ordered.exists().await?);

@@ -171,20 +171,28 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
             labels.cursor_page(&key, None).await,
             Err(Error::Invalid(_))
         ));
-        let mut labels_only = read
+        // Sort by an allowed column so a hidden default ID order cannot
+        // mask an accidental key read. The table is deliberately empty.
+        let mut tags = read
             .resource::<Tag>("index.labels")?
-            .values(|tag| tag.label);
-        let (blocked, stats) = measure_queries(labels_only.get(Key::new(1)?)).await;
+            .order_by(|t| t.label.asc());
+        let (empty, stats) = measure_queries(tags.branch().select::<TagLabel>().page(1)).await;
+        assert!(empty?.items.is_empty());
+        assert_eq!((stats.fetches, stats.rows_returned), (1, 0));
+        let (blocked, stats) = measure_queries(tags.branch().values_expr(Tag::ID).limit(0)).await;
         assert!(matches!(blocked, Err(Error::Forbidden)));
         assert_eq!(stats.statements, 0);
-        let mut no_keys = read.resource::<Tag>("index.labels")?.select::<TagLabel>();
+        let (blocked, stats) =
+            measure_queries(tags.branch().values(|tag| tag.label).get(Key::new(1)?)).await;
+        assert!(matches!(blocked, Err(Error::Forbidden)));
+        assert_eq!(stats.statements, 0);
+        let mut no_keys = tags.select::<TagLabel>();
         let (blocked, stats) = measure_queries(no_keys.get_many(&[])).await;
         assert!(matches!(blocked, Err(Error::Forbidden)));
         assert_eq!(stats.statements, 0);
-        assert!(matches!(
-            no_keys.cursor_page(&key, None).await,
-            Err(Error::Forbidden)
-        ));
+        let (blocked, stats) = measure_queries(no_keys.cursor_page(&key, None)).await;
+        assert!(matches!(blocked, Err(Error::Forbidden)));
+        assert_eq!(stats.statements, 0);
     }
     let mut titles = read.resource::<Entry>("index.cards")?.select::<Title>();
     let (first, stats) = measure_queries(titles.first()).await;
@@ -210,11 +218,11 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     assert!(matches!(trimmed.get(book.id).await, Err(Error::NotFound)));
     assert_eq!(trimmed.one().await?.title, "Draft");
     drop(trimmed);
-    let (too_many, stats) = measure_queries(source.refine(Filter::all()).limit(2).all()).await;
+    let (too_many, stats) = measure_queries(source.branch().limit(2).all()).await;
     assert!(matches!(too_many, Err(Error::Invalid(_))));
     assert_eq!(stats.statements, 0);
     assert!(matches!(
-        source.refine(Filter::all()).offset(1).all().await,
+        source.branch().offset(1).all().await,
         Err(Error::Invalid(_))
     ));
     let range = source.limit(1).offset(1).all().await?;

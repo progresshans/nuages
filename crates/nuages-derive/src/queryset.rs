@@ -131,13 +131,12 @@ fn name_error(ident: &Ident) -> Option<Error> {
         "filter" | "filter_expr" | "exclude" | "exclude_expr" | "order_by" | "order_by_expr"
         | "clear_ordering" => "QueryScope",
         "refine" | "get" | "one" | "first" | "all" | "count" | "exists" | "keys" | "page"
-        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "values" | "distinct"
-        | "project" | "project_with" | "annotate" | "annotate_expr" | "aggregate"
+        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "values" | "values_expr"
+        | "distinct" | "project" | "project_with" | "annotate" | "annotate_expr" | "aggregate"
         | "aggregate_expr" | "group_by" | "group_by_expr" | "subquery" | "related"
         | "referenced_by" | "related_count" | "related_first" | "related_measure" | "update"
         | "delete" => "Query",
-        "get_many" | "load_page" | "prefetch" | "project_page" | "project_page_with"
-        | "aggregate_for" => "ReadScope",
+        "branch" | "get_many" | "load_page" | "prefetch" | "aggregate_for" => "ReadScope",
         "narrow" | "for_parent" => "Objects",
         "in_organization" | "stream" => "ResourceQuery",
         "clone" => "Clone",
@@ -213,6 +212,8 @@ mod tests {
             "aggregate_expr",
             "group_by",
             "group_by_expr",
+            "values_expr",
+            "branch",
             "select",
             "order_by",
             "refine",

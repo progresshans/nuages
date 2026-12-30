@@ -55,16 +55,18 @@ async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Res
     assert_eq!(page.items[0]["title"], "c");
     assert_eq!(scope.load_page(chosen).await?.keys(), &[third]);
     assert_eq!(
-        scope.project_page_with(chosen, |e| e.title).await?.items,
+        scope.branch().values(|e| e.title).page(chosen).await?.items,
         ["c"]
     );
-    assert_eq!(scope.page_as::<Headline>(chosen).await?.items[0].title, "c");
-    let mut fixed = scope.refine(Filter::all()).select::<Headline>();
+    let mut fixed = scope.branch().select::<Headline>();
     assert_eq!(fixed.page(chosen).await?.items[0].title, "c");
+    let (empty, stats) = measure_queries(fixed.branch().limit(0)).await;
+    assert!(empty?.is_empty());
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 0));
     assert!(matches!(fixed.page((1, 3)).await, Err(Error::Invalid(_))));
     drop(fixed);
     let groups = scope
-        .refine(Filter::all())
+        .branch()
         .group_by(|e| e.title)
         .annotate(|e| e.id.count())
         .page(chosen)
@@ -76,12 +78,16 @@ async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Res
             assert!(matches!(scope.page(bad).await, Err(Error::Invalid(_))));
             assert!(matches!(scope.load_page(bad).await, Err(Error::Invalid(_))));
             assert!(matches!(
-                scope.project_page(Entry::TITLE, bad).await,
+                scope.branch().values_expr(Entry::TITLE).page(bad).await,
+                Err(Error::Invalid(_))
+            ));
+            assert!(matches!(
+                scope.branch().select::<Headline>().page(bad).await,
                 Err(Error::Invalid(_))
             ));
             assert!(matches!(
                 scope
-                    .refine(Filter::all())
+                    .branch()
                     .group_by_expr(Entry::TITLE)
                     .annotate_expr(Entry::ID.count())
                     .page(bad)
@@ -94,7 +100,7 @@ async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Res
             size: Some(3),
         };
         scope
-            .refine(Filter::all())
+            .branch()
             .group_by(|e| e.title)
             .annotate(|e| e.id.count())
             .page(request)
@@ -184,7 +190,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
         .await?;
     let mut tx = app.snapshot().await?;
     let mut entries = tx.resource::<Entry>("leaf.entries")?;
-    same_window(entries.refine(Filter::all()), ids[3]).await?;
+    same_window(entries.branch(), ids[3]).await?;
     let visible = json!({"text":"reuse", "note":null});
     for (number, expected) in [
         (1, vec![("a", &visible), ("b", &Value::Null)]),
@@ -205,8 +211,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
             assert_eq!(row.get("label"), Some(label));
         }
     }
-    let (exact, stats) =
-        measure_queries(entries.refine(Filter::all()).offset(3).limit(2).all()).await;
+    let (exact, stats) = measure_queries(entries.branch().offset(3).limit(2).all()).await;
     let exact = exact?;
     assert_eq!((stats.fetches, stats.rows_returned), (1, 2));
     assert_eq!(exact[0]["title"], "d");
@@ -248,12 +253,7 @@ async fn deferred_grant(tx: &mut Transaction, ids: &[Key<Entry>]) -> Result<()> 
     assert_eq!(page.items, [expected.clone()]);
     assert_eq!(guarded.get(ids[3]).await?, expected);
     assert_eq!(
-        guarded
-            .refine(Filter::all())
-            .offset(2)
-            .limit(1)
-            .all()
-            .await?,
+        guarded.branch().offset(2).limit(1).all().await?,
         [expected.clone()]
     );
     assert_eq!(

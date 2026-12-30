@@ -211,7 +211,7 @@ async fn schedule(ctx: &ListView<Event>) -> Result<Page<Program>> {
     if let Some(term) = ctx.query::<&str>("q")?.filter(|s| !s.is_empty()) {
         rows = rows.filter_expr(Event::TITLE.contains(term));
     }
-    rows.page_as::<Program>(ctx.page()?).await
+    rows.select::<Program>().page(ctx.page()?).await
 }
 
 async fn program_json(ctx: ListView<Event>) -> Result<Response> {
