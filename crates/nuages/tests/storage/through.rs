@@ -7,7 +7,7 @@ use nuages::{
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Model)]
-#[model(name = "graph.Person", table = "graph_person")]
+#[model(name = "graph.Person", table = "graph_person", many_to_many(friends = Self, through = FRIENDS))]
 struct Person {
     id: UuidKey<Self>,
     active: bool,
@@ -122,6 +122,10 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         FRIENDS.edit(&mut snapshot, author),
         Err(Error::Forbidden)
     ));
+    let directed = Follow::filter(|f| f.source.active & !f.target.active);
+    assert_eq!(snapshot.one(&directed).await?.target.id(), later);
+    let nested = Person::filter(|p| p.friends.friends.id.eq(later));
+    assert_eq!(snapshot.keys(&nested).await?, [first]);
     let visible = people.refine(FRIENDS.matching_in(&own, &active_members())?);
     assert_eq!(snapshot.keys(&visible).await?, [author]);
     assert_eq!(

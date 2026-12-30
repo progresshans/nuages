@@ -126,13 +126,13 @@ macro_rules! column_selectors {
         #[must_use]
         $vis fn filter_with<P>(
             self,
-            predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Columns) -> P,
+            predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Filters) -> P,
         ) -> Self
         where
             $model: $crate::data::HasColumns,
             P: Into<$crate::data::Filter<$model>>,
         {
-            self.filter(predicate($model::cols()))
+            self.filter(predicate(<$model as $crate::data::HasColumns>::filter_columns()))
         }
 
         /// Remove matching rows. Unknown (SQL NULL) is a non-match.
@@ -147,13 +147,13 @@ macro_rules! column_selectors {
         #[must_use]
         $vis fn exclude_with<P>(
             self,
-            predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Columns) -> P,
+            predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Filters) -> P,
         ) -> Self
         where
             $model: $crate::data::HasColumns,
             P: Into<$crate::data::Filter<$model>>,
         {
-            self.exclude(predicate($model::cols()))
+            self.exclude(predicate(<$model as $crate::data::HasColumns>::filter_columns()))
         }
 
         $crate::data::sort_selectors!($vis for $model => Self);

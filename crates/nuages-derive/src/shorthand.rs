@@ -13,7 +13,7 @@ use syn::{
 
 // A type parameter can shadow an application type even when it was
 // introduced by a macro. Account for aliases and nested type arguments.
-fn value_parameter(types: TokenStream) -> Ident {
+pub(super) fn value_parameter(types: TokenStream) -> Ident {
     fn contains(types: TokenStream, name: &Ident) -> bool {
         types.into_iter().any(|token| match token {
             TokenTree::Ident(ident) => ident.unraw() == *name,
@@ -75,9 +75,14 @@ struct Member {
     relation: Option<Type>,
 }
 
+mod kw {
+    syn::custom_keyword!(via);
+    syn::custom_keyword!(through);
+}
+
 impl Parse for Member {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        let attrs = Attribute::parse_outer(input)?;
+        let mut attrs = Attribute::parse_outer(input)?;
         let source = input.parse()?;
         let alias = if input.peek(Token![as]) {
             input.parse::<Token![as]>()?;
@@ -87,7 +92,17 @@ impl Parse for Member {
         };
         let relation = if input.peek(Token![:]) {
             input.parse::<Token![:]>()?;
-            Some(input.parse()?)
+            let ty = input.parse()?;
+            if input.peek(kw::via) {
+                input.parse::<kw::via>()?;
+                let key: Ident = input.parse()?;
+                attrs.push(syn::parse_quote!(#[from_query(via = #key)]));
+            } else if input.peek(kw::through) {
+                input.parse::<kw::through>()?;
+                let path = input.call(Path::parse_mod_style)?;
+                attrs.push(syn::parse_quote!(#[from_query(through = #path)]));
+            }
+            Some(ty)
         } else {
             None
         };
@@ -177,40 +192,43 @@ impl Projection {
             let mut field = Field::parse_named.parse2(quote! {
                 #(#attrs)* #rename #vis #output: ()
             })?;
-            let options = super::named::Options::parse(&field)?;
+            let options = super::named::Options::shorthand(&mut field, relation.as_ref())?;
+            let related = options.one.is_some() || options.many.is_some();
             if sharing.read || sharing.dto {
-                if options.column.is_some()
-                    || options.display
-                    || options.one.is_some()
-                    || options.many.is_some()
-                {
+                if related {
                     return Err(Error::new_spanned(
                         output,
-                        "shared projections use direct model field names without aliases, display conversions or joins",
+                        "shared projections require local scalar fields",
                     ));
                 }
-                if !source.to_string().is_ascii() || source.to_string().starts_with("r#") {
+                if sharing.read && (options.column.is_some() || options.display) {
                     return Err(Error::new_spanned(
-                        &source,
-                        "use a plain ASCII field identifier",
+                        output,
+                        "a resource read schema needs direct model field names without aliases or display conversions",
                     ));
                 }
-                shared.push(source.clone());
+                let column = options.column.as_ref().unwrap_or(&source);
+                for ident in [column, output] {
+                    if !ident.to_string().is_ascii() || ident.to_string().starts_with("r#") {
+                        return Err(Error::new_spanned(
+                            ident,
+                            "use a plain ASCII field identifier",
+                        ));
+                    }
+                }
+                shared.push(ResponseField {
+                    column: column.clone(),
+                    output: output.clone(),
+                    display: options.display,
+                });
             }
-            let related = options.one.is_some() || options.many.is_some();
             let mut slot = None;
             field.ty = match relation {
-                Some(ty) if related => ty,
-                Some(ty) => {
-                    return Err(Error::new_spanned(
-                        ty,
-                        "omit the type for a model column, or use #[from_query(one = ...)] or #[from_query(many = ...)] for a relationship",
-                    ));
-                }
+                Some(ty) => ty,
                 None if related => {
                     return Err(Error::new_spanned(
                         output,
-                        "specify Option<View> for one or Vec<View> for many",
+                        "specify View or Option<View> for one, or Vec<View> for many",
                     ));
                 }
                 None if options.display => syn::parse_quote!(::std::string::String),
@@ -287,6 +305,12 @@ fn condition(meta: &Meta) -> Result<Option<TokenStream>> {
     })
 }
 
+struct ResponseField {
+    column: Ident,
+    output: Ident,
+    display: bool,
+}
+
 #[derive(Default)]
 struct Sharing {
     read: bool,
@@ -316,7 +340,7 @@ impl Sharing {
         rt: &TokenStream,
         name: &Ident,
         model: &Path,
-        fields: &[Ident],
+        fields: &[ResponseField],
         attrs: &[Attribute],
     ) -> TokenStream {
         if fields.is_empty() {
@@ -324,7 +348,7 @@ impl Sharing {
         }
         let selected = fields
             .iter()
-            .map(|f| descriptor(rt, model, f, true))
+            .map(|f| descriptor(rt, model, &f.column, true))
             .collect::<Vec<_>>();
         // Both opt-ins use the same checked descriptors, even when the
         // projection is shared between a resource and a custom response.
@@ -338,6 +362,12 @@ impl Sharing {
         let dto = self.dto.then(|| {
             let dto = quote!(#rt::projection_dto);
             let len = fields.len();
+            let outputs: Vec<_> = fields.iter().map(|field| &field.output).collect();
+            let schema = fields.iter().enumerate().map(|(i, field)| {
+                let name = &field.output;
+                let display = field.display;
+                quote!((__NUAGES_FIELDS[#i], stringify!(#name), #display))
+            });
             quote! {
                 impl #dto::Serialize for #name {
                     fn serialize<__S: #dto::Serializer>(&self, serializer: __S)
@@ -345,7 +375,7 @@ impl Sharing {
                         let mut record = serializer.serialize_struct(stringify!(#name), #len)?;
                         #(
                             #dto::SerializeStruct::serialize_field(
-                                &mut record, stringify!(#fields), &#rt::Store::json(&self.#fields),
+                                &mut record, stringify!(#outputs), &#rt::Store::json(&self.#outputs),
                             )?;
                         )*
                         #dto::SerializeStruct::end(record)
@@ -359,7 +389,7 @@ impl Sharing {
                         concat!(module_path!(), "::", stringify!(#name)).into()
                     }
                     fn json_schema(_: &mut #dto::SchemaGenerator) -> #dto::Schema {
-                        #dto::schema(__NUAGES_FIELDS)
+                        #dto::schema(&[#(#schema),*])
                     }
                 }
             }

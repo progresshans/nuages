@@ -5,6 +5,7 @@ mod cursor;
 pub use cursor::{CursorKey, CursorPage};
 mod correlate;
 pub use correlate::{Annotations, Correlated};
+pub mod paths;
 mod subqueries;
 pub use subqueries::{ScalarSubquery, Subquery};
 mod window;
@@ -13,7 +14,9 @@ pub use window::{
 };
 mod aggregate;
 pub(crate) use aggregate::BoundMeasures;
-pub use aggregate::{Average, Grouped, Groups, Having, Measure, MeasureOrder, Measures, Summable};
+pub use aggregate::{
+    Average, ComputedMeasure, Grouped, Groups, Having, Measure, MeasureOrder, Measures, Summable,
+};
 mod relations;
 pub use relations::{BatchProjection, Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use relations::{JoinedQuery, KeyedPage, ManyToMany, Projection, RelatedPage, Selection};
@@ -39,7 +42,7 @@ use crate::{
 mod change;
 pub use change::JsonLookup;
 use change::Node;
-pub use change::ValueExpr;
+pub use change::{SqlFunction, ValueExpr};
 mod comparison;
 use comparison::Operand;
 pub use comparison::{Compare, Ordered, QueryLiteral};
@@ -866,7 +869,7 @@ fn predicate(
                 sql.push(" AND ");
             }
             predicate(sql, dialect, organization, child, next)?;
-            sql.push(")");
+            link.close(sql);
         }
     }
     sql.push(")");

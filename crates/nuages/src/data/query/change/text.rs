@@ -22,9 +22,15 @@ enum Operation {
     Substr(u32, u32),
 }
 
-impl<M> From<&str> for ValueExpr<M, String> {
-    fn from(value: &str) -> Self {
-        Self::literal(value.to_owned())
+impl<M, S: AsRef<str> + ?Sized> From<&S> for ValueExpr<M, String> {
+    fn from(value: &S) -> Self {
+        Self::literal(value.into_literal())
+    }
+}
+
+impl<M, S: AsRef<str> + ?Sized> From<&S> for ValueExpr<M, Option<String>> {
+    fn from(value: &S) -> Self {
+        Self::literal(value.into_literal())
     }
 }
 

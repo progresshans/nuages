@@ -1,6 +1,6 @@
 //! Typed result columns. A distinct page cannot include an implicit row ID:
 //! it would turn every distinct tuple back into a set of individual rows.
-use super::super::{Marker, Order, ValueExpr};
+use super::super::{Marker, Order, ValueExpr, change::read_result};
 use super::*;
 use crate::data::{QueryPlan, SqlPreview};
 use std::marker::PhantomData;
@@ -294,7 +294,7 @@ impl<M: Model, T: Store + Send + 'static> Projected<M> for ValueExpr<M, T> {
     }
 
     fn decode(row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
-        T::read(row, aliases.next().ok_or(Error::Internal)?)
+        read_result(row, aliases.next().ok_or(Error::Internal)?)
     }
 }
 

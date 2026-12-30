@@ -81,7 +81,6 @@ pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
 pub mod prelude {
-    pub use crate::atomic;
     pub use crate::auth::{Accounts, Actor, PasswordProfile, SessionKey};
     pub use crate::data::{AppMigration, MigrationGraph, MigrationId, MigrationNode, OnConflict};
     pub use crate::data::{
@@ -119,6 +118,7 @@ pub mod prelude {
     #[cfg(feature = "i18n")]
     pub use crate::{Locale, Localizer};
     pub use crate::{Webhook, WebhookRequest};
+    pub use crate::{atomic, db_aggregate, db_function};
 }
 
 /// The default account relation. Credential fields are never projectable.
