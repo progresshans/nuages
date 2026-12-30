@@ -1,7 +1,7 @@
 //! Shared query composition. Executing a read is deliberately not part of
 //! this interface: a resource keeps its own projection and authorization.
 
-use super::{Filter, Model, Order, OrderTerms, Query};
+use super::{Filter, Model, Order, OrderTerms};
 
 /// A reusable, typed query plan. Building the
 /// plan never acquires a connection or caches result rows.
@@ -112,7 +112,7 @@ pub trait QueryScope<M: Model>: Source<M> + Sized {
     crate::data::column_selectors!(for M);
 }
 
-// Call each concrete receiver's own methods, never construct a Query from
+// Call each concrete receiver's own methods, never construct a QuerySet from
 // another source. The receiver retains its resource, actor and connection.
 macro_rules! scope_methods {
     ($model:ident) => {
@@ -132,7 +132,7 @@ macro_rules! scope_methods {
 }
 pub(crate) use scope_methods;
 
-impl<M: Model> Source<M> for Query<M> {}
-impl<M: Model> QueryScope<M> for Query<M> {
+impl<M: Model> Source<M> for QuerySet<M> {}
+impl<M: Model> QueryScope<M> for QuerySet<M> {
     scope_methods!(M);
 }

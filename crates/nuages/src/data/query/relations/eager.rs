@@ -2,7 +2,7 @@
 //! parent slice has been chosen and before the caller releases the transaction.
 use super::super::{Expr, paths::JoinAliases};
 use super::{
-    BatchProjection, Column, Field, Model, Page, Projection, Query, Relation, Row, Selection,
+    BatchProjection, Column, Field, Model, Page, Projection, QuerySet, Relation, Row, Selection,
     SortDirection, Sql, Store, Transaction, db, ident, page, reference, registered, select,
     selected,
 };
@@ -23,12 +23,49 @@ pub(super) enum JoinVia {
 /// A typed projection with to-one joins. The plan borrows its root query
 /// and retains each target's conditions, never a database connection.
 pub struct JoinedQuery<'q, M, V> {
-    pub(super) source: &'q Query<M>,
+    pub(super) source: &'q QuerySet<M>,
     columns: Vec<super::SelectedFields>,
     joins: Vec<Box<AddJoin>>,
     pub(super) aliases: JoinAliases,
     pub(super) order: Vec<(usize, &'static Field, SortDirection)>,
     pub(super) decode: Box<Read<V>>,
+}
+
+// A prepared batch owns its child query. Keep the joined projection
+// separately so it can borrow that query only during execution.
+pub(super) struct JoinedParts<M, V> {
+    model: std::marker::PhantomData<fn() -> M>,
+    columns: Vec<super::SelectedFields>,
+    joins: Vec<Box<AddJoin>>,
+    aliases: JoinAliases,
+    order: Vec<(usize, &'static Field, SortDirection)>,
+    decode: Box<Read<V>>,
+}
+
+impl<M, V> JoinedQuery<'_, M, V> {
+    pub(super) fn into_parts(self) -> JoinedParts<M, V> {
+        JoinedParts {
+            model: std::marker::PhantomData,
+            columns: self.columns,
+            joins: self.joins,
+            aliases: self.aliases,
+            order: self.order,
+            decode: self.decode,
+        }
+    }
+}
+
+impl<M, V> JoinedParts<M, V> {
+    pub(super) fn bind(self, source: &crate::data::QuerySet<M>) -> JoinedQuery<'_, M, V> {
+        JoinedQuery {
+            source,
+            columns: self.columns,
+            joins: self.joins,
+            aliases: self.aliases,
+            order: self.order,
+            decode: self.decode,
+        }
+    }
 }
 
 impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
@@ -101,7 +138,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         Ok(Self::from_fields(source.query, fields))
     }
 
-    pub(super) fn from_fields(source: &'q Query<M>, fields: super::Selected<V>) -> Self {
+    pub(super) fn from_fields(source: &'q QuerySet<M>, fields: super::Selected<V>) -> Self {
         Self {
             source,
             columns: vec![fields.fields.clone()],
@@ -139,7 +176,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     pub fn __optional<T: Model, W: BatchResult<T>>(
         self,
         via: Column<M, impl Relation<T> + Store + 'static>,
-        query: &Query<T>,
+        query: &QuerySet<T>,
     ) -> Result<JoinedQuery<'q, M, (V, Option<W>)>> {
         let field = reference::<M, T>(via)?;
         let plan = W::__plan(ProjectionRoot {
@@ -155,7 +192,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     pub fn __required<T: Model, W: BatchResult<T>>(
         self,
         via: Column<M, <T::Id as RecordKey<T>>::Reference>,
-        query: &Query<T>,
+        query: &QuerySet<T>,
     ) -> Result<JoinedQuery<'q, M, (V, W)>> {
         let field = reference::<M, T>(via)?;
         let plan = W::__plan(ProjectionRoot {
@@ -214,7 +251,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
             }
             JoinVia::Reverse(field) => format!("q{level}.{} = q{parent}.id", ident(field.column)),
         };
-        let query = Query::clone(targets.source);
+        let query = QuerySet::clone(targets.source);
         if ordered {
             for term in &query.source.order {
                 let field = registered::<T>(term.local_field()?)?;
@@ -369,7 +406,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
 #[must_use]
 pub struct RelatedPage<'t, 'q, M: Model, V> {
     tx: &'t mut Transaction,
-    query: &'q Query<M>,
+    query: &'q QuerySet<M>,
     parents: KeyedPage<M, V>,
 }
 
@@ -386,7 +423,7 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
 
     pub(in crate::data::query) fn new(
         tx: &'t mut Transaction,
-        query: &'q Query<M>,
+        query: &'q QuerySet<M>,
         rows: Page<(M::Id, V)>,
     ) -> Self {
         Self {
@@ -427,7 +464,7 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
     /// order, organization and parameter limits follow Transaction::prefetch_through.
     pub async fn prefetch_through<L: Model, C: Model, S: BatchProjection<C>>(
         self,
-        links: &Query<L>,
+        links: &QuerySet<L>,
         from: Column<L, impl Relation<M> + Store + 'static>,
         to: Column<L, impl Relation<C> + Store + 'static>,
         targets: S,

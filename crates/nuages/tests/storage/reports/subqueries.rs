@@ -3,9 +3,9 @@ use super::*;
 
 pub(super) async fn reads(
     tx: &mut Transaction,
-    events: &Query<Event>,
-    visible: &Query<Talk>,
-    checked: &Query<Attendance>,
+    events: &QuerySet<Event>,
+    visible: &QuerySet<Talk>,
+    checked: &QuerySet<Attendance>,
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {
@@ -121,7 +121,7 @@ pub(super) async fn reads(
 pub(super) async fn writes(
     app: &Application,
     team: Key<Team>,
-    visible: &Query<Talk>,
+    visible: &QuerySet<Talk>,
 ) -> Result<()> {
     let mut tx = app.transaction().await?;
     tx.scope(team)?;

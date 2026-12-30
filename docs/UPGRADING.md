@@ -8,11 +8,17 @@
 | --- | --- |
 | `Query<Product>` | `QuerySet<Product>` |
 | `.filter_with(…)`, `.exclude_with(…)` | `.filter(…)`, `.exclude(…)` |
-| 조립된 `.filter(predicate)` | `.filter_expr(predicate)` |
+| 조립된 `.filter(predicate)` 또는 `.exclude(predicate)` | `.filter_expr(predicate)` 또는 `.exclude_expr(predicate)` |
 | `.desc(\|p\| p.price).then_asc(\|p\| p.name)` | `.order_by(\|p\| (p.price, p.name.asc()))` |
 | `.limit(20).all().await?` | `.limit(20).await?` |
 | `.page(1, 20)` | `.page((1, 20))` |
+| `.cursor_page(&key, after, 20)` | `.cursor_page(&key, (after, 20))` |
+| `.project_page_with(…, selector)` | `.values(selector).page((page, size))` |
+| 권한 범위의 `.page_as::<Card>(n)` | `.select::<Card>().page(n)` |
+| 같은 권한 범위를 계속 쓸 때 `.refine(Filter::all())` | `.branch()`로 빌리고 사용이 끝난 뒤 원래 범위를 사용 |
 | `Product::select::<Card>().get(id)` | 원본이 하나면 `Card::get(id)`. 기존 입력 조건을 유지할 때는 select 유지 |
+
+모델과 결과 타입을 반환하는 기존 함수의 `Query` 가져오기, `Query::new`, `Query<M>`을 `QuerySet`으로 옮긴다. 새 조회에서 기본 조건이 없으면 `Product::query()`로 시작한다. `QuerySet::new(Filter::all())`만으로 타입을 정하기 어려울 때도 이 방법을 쓴다. 여러 모델에 쓰는 공용 함수는 `impl QueryScope<M>`을 받아 원래 소스를 그대로 돌려준다.
 
 새 메서드와 동명인 사용자 조건은 선언에서 확인한다. 범위를 줄여야 하는 기존 리소스를 직접 모델 조회로 대체하지 않는다. 선택한 열·NULL·응답 JSON·커서와 실제 사용자별 행 수를 확인한다. 새 필드 핸들이나 조회 결과 선언은 마이그레이션을 요구하지 않는다.
 
@@ -68,7 +74,7 @@
 | 확인 순서 | 이전할 내용 |
 | --- | --- |
 | 1. 코드와 화면 | [중복된 리소스 API와 템플릿 키](#p59-리소스와-화면-이전)를 바꾼다. 예제 명령은 앱에 등록한다. HTTP의 기존 경로·작업 이름·응답 필드·헤더를 점검한다. |
-| 2. 정렬과 조회 | [연쇄 정렬](#p60-정렬-호출-옮기기)을 확인한다. 정렬이 바뀌면 기존 이어 읽기 키를 폐기한다. [기존 Query](#p60-공통-조회와-앱-메서드)를 유지하며 필요한 곳에만 이름을 붙인다. 직접 `FromQuery::__page`를 구현한 경우에는 파생 매크로나 `projection!`으로 이전한다. |
+| 2. 정렬과 조회 | [연쇄 정렬](#p60-정렬-호출-옮기기)을 확인한다. 정렬이 바뀌면 기존 이어 읽기 키를 폐기한다. [QuerySet](#p60-공통-조회와-앱-메서드)으로 옮긴 뒤 필요한 곳에만 이름을 붙인다. 직접 `FromQuery::__page`를 구현한 경우에는 파생 매크로나 `projection!`으로 이전한다. |
 | 3. 실행 문맥 | [모델 직접 실행](MODELS.md#현재-앱과-트랜잭션-고르기)은 일반 저장 전용 모델에서 시작한다. 조직을 선택하거나 필수 감사·승인·재시도가 있는 업무의 명시적 명령을 통째로 제거하지 않는다. 이미 연 명령은 `run`으로 사용한다. |
 | 4. 공개 범위 | `hide_if`나 행별 콜백을 그대로 둘 수 있다. 같은 조건을 로컬 불리언 열로 정확하게 나타낼 수 있을 때만 [SQL 가림](WEB.md#검색과-무관한-열만-행마다-숨기기)을 쓴다. [커서](API.md#권한이-적용된-목록을-커서로-이어-읽기)와 관계 집계에서도 사용자별 열과 부모 노출을 대조한다. |
 | 5. 기존 DB | [번호 이력](DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)은 그대로 둔다. 앱별 파일이 필요한 경우에만 현재 기준점 위에 새 노드를 기록한다. 파일이 변했거나 실제 DB 상태와 다르면 먼저 원본을 확인한다. |
@@ -123,7 +129,7 @@ P58까지 같은 동작을 제공하던 다음 호출을 한 가지 표기로 �
 | `admin.filter(column)`, `admin.filter_as(column, key)` | 리소스와 마찬가지로 `admin.filter_by(column)`, `admin.filter_by_as(column, key)`를 쓴다. 쿼리의 조건과 집계에는 계속 `.filter(...)`를 쓴다. |
 | `admin.action_label(label)` | `admin.action_label_for(action, label)`로 작업을 직접 지정한다. 단건과 선택 작업에 같은 이름이 적용된다. |
 | `resource.list_view(name, path, f)` | `resource.view(Route::list(name, path, f))`로 등록한다. 기존 경로 이름, 인증 기본값과 응답 범위를 유지한다. |
-| `tx.project_page(query.project(cols), n, size)` | `query.project(cols).page(&mut tx, n, size)`를 쓴다. 리소스의 `scope.project_page(cols, n)`은 등록한 페이지 크기와 권한을 함께 적용하므로 유지한다. |
+| `tx.project_page(query.project(cols), n, size)` | `query.project(cols).page(&mut tx, n, size)`를 쓴다. 리소스는 `scope.values_expr(cols).page(n)`으로 등록한 크기와 권한을 유지한다. |
 | `resource.article_layout()` | [게시 화면](WEB.md#게시물의-표시-역할-선택하기)에서 `resource.editorial(nuages::Editorial::new(M::TITLE, M::CONTENT))`로 열을 고른다. 작성자, 메모와 게시 작업은 해당 역할이 있을 때만 명시한다. |
 
 자동 HTML의 상세와 목록에는 [공개 데이터와 서버 조작을 분리한 값](MODELS.md#데이터와-화면-조작을-구분하는-템플릿)만 제공한다. 이전 상세의 `article.title`은 `record.title`, `article.edit_url`은 `links.edit`, 대표 이미지와 버전은 `media.cover`와 `revision`으로 교체한다. 목록은 `{% for row in records %}`에서 `row.record`, `row.links`, `row.fields`와 `row.actions`를 읽는다. JSON의 `items`와 앱이 직접 제공한 `page.items`는 바뀌지 않는다. [Agenda 상세](../examples/agenda/src/workshops/workshop.html)와 [Board 토론](../examples/board/examples/discussion/detail.html)이 이 경로를 사용한다.
@@ -146,7 +152,7 @@ P58까지 같은 동작을 제공하던 다음 호출을 한 가지 표기로 �
 
 ## P60 공통 조회와 앱 메서드
 
-기존 `Query<M>` 코드와 직접 작성한 조회 함수는 유지할 수 있다. 새 코드에서는 같은 타입의 `QuerySet<M>`과 [이름을 붙인 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)를 선택한다. 스키마와 데이터는 바뀌지 않는다.
+기존 `Query<M>` 반환 타입을 `QuerySet<M>`으로 바꾼다. 중복되는 조회 함수에는 [이름을 붙인 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)를 선택한다. 스키마와 데이터는 바뀌지 않는다.
 
 `ReadScope<M>`를 받는 함수의 `scope.filter(...)`와 정렬 호출은 그대로 사용한다. 트레이트 이름을 명시해 `ReadScope::filter(scope, condition)`처럼 호출했다면 공통 조합을 담당하는 `QueryScope::filter_expr(scope, condition)`로 옮긴다. `QueryScope`는 `nuages::prelude`에 포함된다. 기존 조회에서 필터와 정렬을 이어갈 때는 앱의 확장 트레이트도 가져온다.
 
@@ -519,7 +525,7 @@ P36에서 Rust 타입만 감싸도 기존 값이 새 검증을 통과하지 못�
 - `use nuages::prelude::*` 또는 `use nuages::data::Model`로 시작한다. `#[derive(Model)]`이 열 묶음을 만든다. 손으로 구현한 기존 모델에는 새 필수 항목이 없다. 앱이 이미 같은 이름의 함수를 정의했다면 `<Product as Model>::cols()` 또는 `<Product as Model>::filter(...)`로 선택한다.
 - 기존 조건을 유지할 때는 `query.filter_with(|p| ...)`를 쓴다. `Product::filter`는 새 조회를 시작한다. 기존 목록이나 보고서를 다시 시작하면 호출자가 앞에서 설정한 조건을 잃을 수 있다.
 - 필터와 `&`·`|`는 이제 필수 불리언 열도 받는다. 예전에 직접 변환하던 `query.filter(value.into())`에서 변환 대상이 모호하면 `query.filter_expr(value)`로 전달하거나 먼저 `let condition: Filter<Product> = value.into();`로 타입을 지정한다.
-- 정렬을 여러 번 지정했다면 [P60 정렬 전환](#p60-정렬-호출-옮기기)을 확인한다. [행 범위](MODELS.md#정해진-행-수와-페이지-구분하기)를 쓸 때는 `Query<M>`에 먼저 조건과 정렬을 추가하고 마지막에 `limit`이나 `offset`을 호출한다. 결과를 반환하는 함수의 타입은 `nuages::data::BoundedRows<M>`이다.
+- 정렬을 여러 번 지정했다면 [P60 정렬 전환](#p60-정렬-호출-옮기기)을 확인한다. [행 범위](MODELS.md#정해진-행-수와-페이지-구분하기)를 쓸 때는 `QuerySet<M>`에 먼저 조건과 정렬을 추가하고 마지막에 `limit`이나 `offset`을 호출한다. 결과를 반환하는 함수의 타입은 `nuages::data::BoundedRows<M>`이다.
 
 ## P21 표현식과 데이터 이전
 

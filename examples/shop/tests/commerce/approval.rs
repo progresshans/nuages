@@ -27,7 +27,7 @@ async fn annex_order(
         Membership::APPROVAL_ROLE.set(Some("viewer".into())),
     ])
     .await?;
-    let member = Query::new(Membership::USER.belongs_to(f.peer));
+    let member = QuerySet::new(Membership::USER.belongs_to(f.peer));
     let peer = tx.one(&member).await?;
     tx.update(
         &member,
@@ -69,7 +69,7 @@ async fn signed(
 ) -> Result<UtcDateTime> {
     let mut read = app.snapshot().await?;
     read.scope(org)?;
-    let order = read.get(&Query::new(Filter::all()), id).await?;
+    let order = read.get(&QuerySet::new(Filter::all()), id).await?;
     assert_eq!(order.approved_by, Some(Ref::new(user)));
     read.commit().await?;
     let history = app.audit_key(Purchase::NAME, id).await?;
@@ -102,7 +102,7 @@ async fn revoke(
     version: &str,
 ) -> Result<()> {
     let mut tx = f.tx(app).await?;
-    let members = Query::new(Membership::USER.belongs_to(user));
+    let members = QuerySet::new(Membership::USER.belongs_to(user));
     let member = tx.one(&members).await?;
     tx.update(
         &members,

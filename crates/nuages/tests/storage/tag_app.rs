@@ -40,7 +40,7 @@ async fn one_application_connection_for_typed_crud_and_rollback() -> Result<()> 
     project.migration_command("apply").await?;
     let app = project.start().await?;
     assert!(matches!(duplicate(&app).await, Err(Error::Duplicate)));
-    let all = Query::<Tag>::new(Filter::all()).order_by_expr(Tag::ID.desc());
+    let all = QuerySet::<Tag>::new(Filter::all()).order_by_expr(Tag::ID.desc());
     let mut tx = app.transaction().await?;
     assert!(!tx.exists(&all).await?);
     let tag = tx
@@ -69,7 +69,7 @@ async fn one_application_connection_for_typed_crud_and_rollback() -> Result<()> 
 
     let mut tx = app.transaction().await?;
     assert_eq!(tx.one(&linked).await?.name, "events");
-    let links = Query::<Link>::new(Filter::all());
+    let links = QuerySet::<Link>::new(Filter::all());
     tx.delete(&links, link.id, None).await?;
     tx.delete(&all, tag.id, None).await?;
     assert_eq!(tx.count(&all).await?, 0);
@@ -130,11 +130,11 @@ async fn direct_storage_rejects_unregistered_mounted_and_audited_types_even_in_s
     let app = project.start().await?;
     let mut tx = app.transaction().await?;
     assert!(matches!(
-        tx.count(&Query::<Mounted>::new(Filter::all())).await,
+        tx.count(&QuerySet::<Mounted>::new(Filter::all())).await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
-        tx.exists(&Query::<Shadow>::new(Filter::all())).await,
+        tx.exists(&QuerySet::<Shadow>::new(Filter::all())).await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
@@ -147,7 +147,7 @@ async fn direct_storage_rejects_unregistered_mounted_and_audited_types_even_in_s
         tx.exists(&Tag::query().exclude_expr(probe.clone())).await,
         Err(Error::Forbidden)
     ));
-    let nested = Query::<Tag>::new(Filter::all()).filter_expr(Filter::none().or(!probe));
+    let nested = QuerySet::<Tag>::new(Filter::all()).filter_expr(Filter::none().or(!probe));
     assert!(matches!(tx.exists(&nested).await, Err(Error::Forbidden)));
     tx.rollback().await?;
     app.close().await;
@@ -170,7 +170,7 @@ async fn authenticated_safe_methods_never_grant_a_service_write() -> Result<()> 
             |ctx| async move {
                 let mut cmd = ctx.command().await?;
                 let id = ctx.path_key::<Tag>("id")?;
-                let value = cmd.get(&Query::new(Filter::all()), id).await?;
+                let value = cmd.get(&QuerySet::new(Filter::all()), id).await?;
                 assert!(cmd.is_read_only());
                 assert!(matches!(
                     cmd.record(id, "test.note", &[], 1, true).await,
@@ -221,7 +221,7 @@ async fn authenticated_safe_methods_never_grant_a_service_write() -> Result<()> 
     );
     assert!(app.audit("catalog.Tag", tg.id.get()).await?.is_empty());
     let mut tx = app.transaction().await?;
-    assert_eq!(tx.count(&Query::<Tag>::new(Filter::all())).await?, 1);
+    assert_eq!(tx.count(&QuerySet::<Tag>::new(Filter::all())).await?, 1);
     tx.rollback().await?;
     app.close().await;
     Ok(())

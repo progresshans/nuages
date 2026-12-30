@@ -9,7 +9,7 @@ mod mutation;
 
 pub(in crate::data) const GROUP_BINDS: usize = 900;
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     // Read only the requested fields plus the key used to restore positions.
     // Each repeated position gets a fresh decode of the same borrowed row.
     // Neither models nor the fields of a projection need to implement Clone.

@@ -5,8 +5,8 @@ use crate::{
     Result,
     data::{
         BoundedRows, Bounds, ChildPreview, Column, CursorKey, CursorPage, Filter, FlatProjection,
-        FromQuery, Groups, HasColumns, KeyedPage, Measures, Model, Page, ProjectionWindow,
-        QueryScope, QuerySource, Relation, Selected, Selection, Store,
+        FromQuery, Groups, HasColumns, KeyedPage, Measures, Model, Page, QueryScope, QuerySource,
+        Relation, Selected, Selection, Store,
     },
 };
 use serde_json::Value;
@@ -144,10 +144,31 @@ impl<M: Model, Q: ReadScope<M>> ReadRange<M, Q> {
 /// inputs or results. Use [Self::page] for row-specific JSON output.
 /// A shared function does not turn separate reads into a snapshot.
 pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send {
+    /// Borrow a branch without adding predicates or opening a new connection.
+    /// Both the branch and its source retain the original authorization.
+    ///
+    /// ```no_run
+    /// use nuages::prelude::*;
+    /// #[derive(Model)]
+    /// #[model(name = "catalog.Item", table = "catalog_item")]
+    /// #[schema(fields(id, name))]
+    /// struct Item { id: Key<Self>, name: String }
+    /// projection!(Card for Item { name });
+    /// async fn report(mut items: impl ReadScope<Item>) -> Result<(Page<String>, Page<Card>)> {
+    ///     let names = items.branch().values(|i| i.name).page(1).await?;
+    ///     let cards = items.select::<Card>().page(1).await?;
+    ///     Ok((names, cards))
+    /// }
+    /// ```
+    #[must_use]
+    fn branch(&mut self) -> impl ReadScope<M> + '_;
+
     /// Read a filtered branch, leaving this scope reusable. The branch
     /// keeps the same connection or request and all prior restrictions.
     #[must_use]
-    fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_;
+    fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_ {
+        self.branch().filter_expr(condition)
+    }
 
     /// A projected row by its model key. Missing and individually hidden
     /// keys return NotFound. A projection that excludes the key is forbidden.
@@ -228,13 +249,6 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         measures: A,
     ) -> impl Future<Output = Result<HashMap<T::Id, Option<A::Output>>>> + Send;
 
-    /// Read only the selected scalar columns.
-    fn project_page<S: Selection<M>>(
-        &mut self,
-        columns: S,
-        number: impl Into<PageRequest> + Send,
-    ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
-
     /// Select visible scalar columns without leaving the request or
     /// transaction. Fetch a page or a range within the resource's limit.
     fn values<S: Selection<M>>(
@@ -244,7 +258,13 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     where
         M: HasColumns,
     {
-        crate::data::ValueRows::from_columns(self, select(M::cols()))
+        self.values_expr(select(M::cols()))
+    }
+
+    /// Read previously selected local columns under this resource's
+    /// field visibility and page limits, including on empty results.
+    fn values_expr<S: Selection<M>>(self, columns: S) -> crate::data::ValueRows<M, S, Self> {
+        crate::data::ValueRows::from_columns(self, columns)
     }
 
     /// Select a fixed, visible result while preserving this source's authorization,
@@ -263,7 +283,7 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     /// }
     /// ```
     fn select<V: FromQuery<M> + FlatProjection<M>>(self) -> Selected<M, V, Self> {
-        Selected::new(self)
+        Selected::from_source(self)
     }
 
     #[doc(hidden)]
@@ -273,51 +293,12 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     ) -> impl Future<Output = Result<Vec<Option<V>>>> + Send;
 
     #[doc(hidden)]
-    fn __project_window<S: Selection<M>>(
-        &mut self,
-        columns: S,
-        window: ProjectionWindow,
-    ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
-
-    #[doc(hidden)]
     fn __project_cursor<S: Selection<M>>(
         &mut self,
         columns: S,
         key: &CursorKey,
         after: Option<&str>,
     ) -> impl Future<Output = Result<CursorPage<S::Output>>> + Send;
-
-    /// Select named, visible scalar columns within the registered page size.
-    /// Use a [`FromQuery`](trait@FromQuery) struct without joined or prefetched relations.
-    /// The ordinary typed projection checks every column before any value
-    /// reaches the result constructor. Use [Self::page] for dynamic masks
-    /// or nested resources.
-    ///
-    /// ```no_run
-    /// use nuages::prelude::*;
-    /// #[derive(Model)]
-    /// #[model(name = "catalog.Item", table = "catalog_item")]
-    /// #[schema(fields(id, name))]
-    /// struct Item { id: Key<Self>, name: String }
-    /// #[derive(FromQuery)]
-    /// #[from_query(Item)]
-    /// struct Card { name: String }
-    /// async fn cards(mut items: impl ReadScope<Item>) -> Result<Page<Card>> {
-    ///     items.page_as::<Card>(1).await
-    /// }
-    /// ```
-    fn page_as<V: FromQuery<M> + FlatProjection<M>>(
-        &mut self,
-        number: impl Into<PageRequest> + Send,
-    ) -> impl Future<Output = Result<Page<V>>> + Send {
-        // Never call FromQuery::__page here. Its raw query path has no
-        // resource projection, namespace or actor-specific field mask.
-        async move {
-            let fields = V::__fields();
-            let page = self.project_page(fields.columns, number).await?;
-            Ok(page.map(fields.build))
-        }
-    }
 
     crate::data::aggregate_selector!(for M, mut);
 
@@ -348,23 +329,16 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         group: Groups<M, K, (), A>,
         number: Option<PageRequest>,
     ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
-
-    /// Choose a page's typed columns once from the model's column handles.
-    fn project_page_with<S: Selection<M>>(
-        &mut self,
-        number: impl Into<PageRequest> + Send,
-        select: impl FnOnce(&M::Columns) -> S,
-    ) -> impl Future<Output = Result<Page<S::Output>>> + Send
-    where
-        M: HasColumns,
-    {
-        self.project_page(select(M::cols()), number)
-    }
 }
 
 // These terminals only accept scalar fields and never call FromQuery::__page,
 // which would need a raw transaction and would bypass the caller's projection.
 impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M, V, Q> {
+    /// Reborrow this fixed selection for a different range or sort order.
+    pub fn branch(&mut self) -> Selected<M, V, impl ReadScope<M> + '_> {
+        self.source.branch().select::<V>()
+    }
+
     /// Narrow a borrowed branch, preserving the source for subsequent reads.
     pub fn refine(
         &mut self,
@@ -374,11 +348,8 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
     }
 
     /// Read a numbered page at the default or a smaller size, with lookahead.
-    pub fn page(
-        &mut self,
-        number: impl Into<PageRequest> + Send,
-    ) -> impl Future<Output = Result<Page<V>>> + Send {
-        self.source.page_as::<V>(number)
+    pub async fn page(&mut self, number: impl Into<PageRequest> + Send) -> Result<Page<V>> {
+        self.window(ValueWindow::Page(number.into())).await
     }
 
     /// As with a typed values query, all selected fields must permit
@@ -399,11 +370,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
 
     /// Return the first visible match without fetching a whole page.
     pub async fn first(&mut self) -> Result<Option<V>> {
-        Ok(self
-            .window(ProjectionWindow::rows(Bounds::FIRST))
-            .await?
-            .items
-            .pop())
+        Ok(self.window(Bounds::FIRST.into()).await?.items.pop())
     }
 
     /// A typed single read still requires visibility of the key.
@@ -421,14 +388,15 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
 
     /// Require one matching record and detect duplicates at the SQL boundary.
     pub async fn one(&mut self) -> Result<V> {
-        self.window(ProjectionWindow::page(1, 1))
-            .await?
-            .exactly_one()
+        self.page((1, 1)).await?.exactly_one()
     }
 
-    async fn window(&mut self, window: ProjectionWindow) -> Result<Page<V>> {
+    async fn window(&mut self, window: ValueWindow) -> Result<Page<V>> {
         let fields = V::__fields();
-        let page = self.source.__project_window(fields.columns, window).await?;
+        let page = self
+            .source
+            .value_page(fields.columns, false, window)
+            .await?;
         Ok(page.map(fields.build))
     }
 
@@ -454,11 +422,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>>
     /// An explicit limit up to the resource page size is required. A larger
     /// range is rejected rather than silently truncating a report.
     pub async fn all(&mut self) -> Result<Vec<V>> {
-        Ok(self
-            .query
-            .window(ProjectionWindow::rows(self.bounds))
-            .await?
-            .items)
+        Ok(self.query.window(self.bounds.into()).await?.items)
     }
 }
 
@@ -500,11 +464,8 @@ macro_rules! source {
                 offset: Option<u32>,
             ) -> Self::RangeFuture<V> {
                 Box::pin(async move {
-                    let mut rows = Selected::<M, V, _>::new(self);
-                    Ok(rows
-                        .window(ProjectionWindow::rows(Bounds { limit, offset }))
-                        .await?
-                        .items)
+                    let mut rows = Selected::<M, V, _>::from_source(self);
+                    Ok(rows.window(Bounds { limit, offset }.into()).await?.items)
                 })
             }
             fn collect_values<S: Selection<M> + 'static>(
@@ -546,8 +507,8 @@ macro_rules! source {
             crate::data::scope_methods!(M);
         }
         impl<M: Policy<Site>, Site: 'static> ReadScope<M> for $source<'_, M, Site> {
-            fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_ {
-                $source::refine(self, condition)
+            fn branch(&mut self) -> impl ReadScope<M> + '_ {
+                $source::branch(self)
             }
             async fn get(&mut self, id: M::Id) -> Result<Value> {
                 $source::get(self, id).await
@@ -604,20 +565,6 @@ macro_rules! source {
                 measures: A,
             ) -> Result<HashMap<T::Id, Option<A::Output>>> {
                 $source::aggregate_for::<T, A>(self, via, parents, measures).await
-            }
-            async fn project_page<S: Selection<M>>(
-                &mut self,
-                columns: S,
-                number: impl Into<PageRequest> + Send,
-            ) -> Result<Page<S::Output>> {
-                $source::project_page(self, columns, number).await
-            }
-            async fn __project_window<S: Selection<M>>(
-                &mut self,
-                columns: S,
-                window: ProjectionWindow,
-            ) -> Result<Page<S::Output>> {
-                $source::project_window(self, columns, window).await
             }
             async fn __project_cursor<S: Selection<M>>(
                 &mut self,

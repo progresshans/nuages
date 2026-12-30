@@ -22,7 +22,7 @@ async fn active_members(
     assert_eq!(member.organization.id(), org);
     let count = cmd
         .aggregate(
-            &Query::new(Membership::ACTIVE.eq(true)),
+            &QuerySet::new(Membership::ACTIVE.eq(true)),
             Membership::ID.count(),
         )
         .await?;
@@ -73,7 +73,7 @@ pub(super) async fn other_organization(
     ));
     assert!(cmd.organization().is_none());
     assert!(matches!(
-        cmd.count(&Query::<Product>::new(Filter::all())).await,
+        cmd.count(&QuerySet::<Product>::new(Filter::all())).await,
         Err(Error::Storage)
     ));
     assert!(matches!(cmd.commit().await, Err(Error::Storage)));
@@ -99,7 +99,7 @@ pub(super) async fn revoke_while_order_waits(
     f: &Fixture,
     id: Key<Membership>,
 ) -> Result<()> {
-    let members = Query::new(Membership::USER.belongs_to(f.buyer));
+    let members = QuerySet::new(Membership::USER.belongs_to(f.buyer));
     let mut tx = f.tx(app).await?;
     tx.update(&members, id, None, vec![Membership::CAN_ORDER.set(true)])
         .await?;
@@ -157,7 +157,7 @@ pub(super) async fn after_revocation(
         .await;
     assert!(matches!(result, Err(Error::NotFound)));
     assert!(cmd.organization().is_none());
-    let all = Query::<Product>::new(Filter::all());
+    let all = QuerySet::<Product>::new(Filter::all());
     assert!(matches!(
         cmd.aggregate(&all, Product::STOCK.sum()).await,
         Err(Error::Storage)

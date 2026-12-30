@@ -96,7 +96,7 @@ async fn claim(mut view: WriteView<Booking>) -> Result<Saved<Booking>> {
     let user = view.actor().key_for::<User>().ok_or(Error::Forbidden)?;
     let workshop = view.input().text("workshop")?.parse::<Key<Workshop>>()?;
     let code = digest(view.input().text("invite")?);
-    let unused = Query::new(
+    let unused = QuerySet::new(
         Invite::DIGEST
             .eq(code)
             .and(Invite::RECIPIENT.belongs_to(user))

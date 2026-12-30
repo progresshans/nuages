@@ -32,7 +32,7 @@ pub(super) fn register(app: App) -> App {
 
 async fn reserve(app: &Application, id: UuidKey<Event>) -> Result<u64> {
     let mut tx = app.transaction().await?;
-    let bookable = Query::new(Event::ID.eq(id)).filter_expr(Event::REMAINING.gt(0));
+    let bookable = QuerySet::new(Event::ID.eq(id)).filter_expr(Event::REMAINING.gt(0));
     let count = tx
         .update_where(
             &bookable,
@@ -58,7 +58,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         ])
         .await?;
     let price = tx.insert(vec![Price::USD.set("19.20".parse()?)]).await?;
-    let prices = Query::<Price>::new(Filter::all());
+    let prices = QuerySet::<Price>::new(Filter::all());
     assert!(matches!(
         tx.update_where(&prices, vec![Price::USD.set("5".parse()?)])
             .await,
@@ -86,7 +86,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     results.sort();
     assert_eq!(results, [0, 1]);
     let mut tx = app.transaction().await?;
-    let query = Query::new(Event::ID.eq(event.id));
+    let query = QuerySet::new(Event::ID.eq(event.id));
     let final_row = tx.one(&query).await?;
     assert_eq!((final_row.remaining, final_row.used), (0, 5));
     assert!(
@@ -148,7 +148,7 @@ struct Folder {
 
 async fn related_writes(app: &Application) -> Result<()> {
     let mut tx = app.transaction().await?;
-    let all = Query::<Folder>::new(Filter::all());
+    let all = QuerySet::<Folder>::new(Filter::all());
     let folder = || vec![Folder::ACTIVE.set(true), Folder::PRIORITY.set(0)];
     // Insert the middle node before its parent. Changing the middle
     // node's active flag must not hide its parent in the same UPDATE.
@@ -166,14 +166,14 @@ async fn related_writes(app: &Application) -> Result<()> {
         .await?;
     }
     let child = Filter::related(Folder::PARENT, Folder::ACTIVE.eq(true));
-    let grandparent = Query::new(Filter::related(Folder::PARENT, child.clone()));
+    let grandparent = QuerySet::new(Filter::related(Folder::PARENT, child.clone()));
     assert_eq!(
         tx.update(&grandparent, root, None, vec![Folder::PRIORITY.set(1)])
             .await?
             .priority,
         1
     );
-    let parents = Query::new(child.or(Folder::PRIORITY.eq(-1)));
+    let parents = QuerySet::new(child.or(Folder::PRIORITY.eq(-1)));
     assert_eq!(
         tx.set_many(&parents, Folder::PRIORITY, vec![(root, 2), (mid, 3)])
             .await?,
@@ -190,7 +190,7 @@ async fn related_writes(app: &Application) -> Result<()> {
     assert!(tx.get(&all, leaf).await?.active);
     assert!(tx.get(&all, other).await?.active);
     // The unrelated root's NULL parent must not poison a negated lookup.
-    let leaves = Query::new(!Filter::related(Folder::PARENT, Filter::all()));
+    let leaves = QuerySet::new(!Filter::related(Folder::PARENT, Filter::all()));
     assert!(matches!(
         tx.delete(&leaves, mid, None).await,
         Err(Error::NotFound)

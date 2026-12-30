@@ -136,8 +136,8 @@ struct Schedule {
 
 async fn seed_schedule(
     tx: &mut Transaction,
-    shows: &Query<Show>,
-    speakers: &Query<Speaker>,
+    shows: &QuerySet<Show>,
+    speakers: &QuerySet<Speaker>,
 ) -> Result<Schedule> {
     let projected = shows.project((Show::ID, Show::NAME));
     let names = speakers.project(Speaker::NAME);
@@ -153,7 +153,7 @@ async fn seed_schedule(
         Err(Error::Forbidden)
     ));
     // A required nested scope is checked even when no parent keys are supplied.
-    let teams = Query::<Team>::new(Filter::all());
+    let teams = QuerySet::<Team>::new(Filter::all());
     assert!(matches!(
         tx.prefetch(&teams, &[], Show::TEAM, projected).await,
         Err(Error::Forbidden)
@@ -207,10 +207,10 @@ async fn seed_schedule(
 async fn explicit_reads(
     tx: &mut Transaction,
     schedule: &Schedule,
-    shows: &Query<Show>,
-    speakers: &Query<Speaker>,
-    lineup: &Query<Appearance>,
-    tickets: &Query<Ticket>,
+    shows: &QuerySet<Show>,
+    speakers: &QuerySet<Speaker>,
+    lineup: &QuerySet<Appearance>,
+    tickets: &QuerySet<Ticket>,
 ) -> Result<()> {
     let [first, second, third, last] = schedule.ids;
     let (host, hidden) = (schedule.host, schedule.hidden);
@@ -325,7 +325,7 @@ async fn explicit_reads(
         speakers.project(forged).page(tx, 1, 2).await,
         Err(Error::Invalid(_))
     ));
-    let reviews = Query::<Review>::new(Filter::all());
+    let reviews = QuerySet::<Review>::new(Filter::all());
     assert!(matches!(
         tx.prefetch(
             speakers,
@@ -336,8 +336,9 @@ async fn explicit_reads(
         .await,
         Err(Error::Forbidden)
     ));
-    let probe =
-        Query::<Speaker>::new(Filter::all().or(!Filter::related(Review::SPEAKER, Filter::all())));
+    let probe = QuerySet::<Speaker>::new(
+        Filter::all().or(!Filter::related(Review::SPEAKER, Filter::all())),
+    );
     assert!(matches!(
         tx.join_page(projected, Show::LEAD, probe.project(Speaker::ID), 1, 1)
             .await,
@@ -366,10 +367,10 @@ async fn explicit_reads(
 }
 
 pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
-    let shows = Query::new(Show::OPEN.eq(true)).order_by_expr(Show::PRIORITY.asc());
-    let speakers = Query::new(Speaker::LISTED.eq(true)).order_by_expr(Speaker::NAME.asc());
-    let lineup = Query::new(Appearance::ACTIVE.eq(true));
-    let tickets = Query::new(Ticket::VALID.eq(true)).order_by_expr(Ticket::SEAT.desc());
+    let shows = QuerySet::new(Show::OPEN.eq(true)).order_by_expr(Show::PRIORITY.asc());
+    let speakers = QuerySet::new(Speaker::LISTED.eq(true)).order_by_expr(Speaker::NAME.asc());
+    let lineup = QuerySet::new(Appearance::ACTIVE.eq(true));
+    let tickets = QuerySet::new(Ticket::VALID.eq(true)).order_by_expr(Ticket::SEAT.desc());
     let projected = shows.project((Show::ID, Show::NAME));
     let names = speakers.project(Speaker::NAME);
     let mut tx = app.transaction().await?;
@@ -480,7 +481,7 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
     const N: usize = 905;
     tx.insert_many((0..N).map(|_| show("Series", Some(host), None)).collect())
         .await?;
-    let shows = Query::new(Show::NAME.eq("Series"));
+    let shows = QuerySet::new(Show::NAME.eq("Series"));
     let ids = tx.keys(&shows).await?;
     assert_eq!(ids.len(), N);
     tx.insert_many(
@@ -493,9 +494,9 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
     tx.insert_many(ids.iter().map(|id| appearance(*id, host, true)).collect())
         .await?;
     // A large user filter is independent of the parent key batch size.
-    let tickets = Query::new(Ticket::SEAT.is_in(0..N as i64));
-    let speakers = Query::new(Speaker::LISTED.eq(true));
-    let links = Query::new(Appearance::ACTIVE.eq(true));
+    let tickets = QuerySet::new(Ticket::SEAT.is_in(0..N as i64));
+    let speakers = QuerySet::new(Speaker::LISTED.eq(true));
+    let links = QuerySet::new(Appearance::ACTIVE.eq(true));
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Queries))
         .map_err(|_| Error::Internal)?;
     let mut counts = Vec::new();

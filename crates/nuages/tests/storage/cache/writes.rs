@@ -93,7 +93,7 @@ pub(super) fn register(app: App, loads: Arc<AtomicUsize>) -> App {
                             async move |snapshot| {
                                 loads.fetch_add(1, Ordering::SeqCst);
                                 let stock = snapshot
-                                    .count(&Query::new(Stock::AVAILABLE.eq(true)))
+                                    .count(&QuerySet::new(Stock::AVAILABLE.eq(true)))
                                     .await?;
                                 let notices = snapshot
                                     .resource::<Notice>("reports.notices")?
@@ -161,7 +161,7 @@ pub(super) async fn exercise(
         })
         .await;
     assert!(matches!(discarded, Err(Error::Duplicate)));
-    let empty = Query::<Stock>::new(Filter::none());
+    let empty = QuerySet::<Stock>::new(Filter::none());
     assert_eq!(
         tx.update_where(&empty, vec![Stock::AVAILABLE.set(true)])
             .await?,
@@ -171,7 +171,7 @@ pub(super) async fn exercise(
     total(client, &east, 0).await?;
     assert_eq!(loads.load(Ordering::SeqCst), 2);
 
-    let all = Query::<Stock>::new(Filter::all());
+    let all = QuerySet::<Stock>::new(Filter::all());
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
     let row = tx.insert(vec![Stock::AVAILABLE.set(true)]).await?;
@@ -351,7 +351,7 @@ async fn generation_failure_aborts_the_business_write() -> Result<()> {
     let mut tx = app.transaction().await?;
     let result = tx
         .update_where(
-            &Query::new(Filter::all()),
+            &QuerySet::new(Filter::all()),
             vec![Branch::NAME.set("later".into())],
         )
         .await;

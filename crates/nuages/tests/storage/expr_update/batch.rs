@@ -245,7 +245,7 @@ async fn self_reference(app: &Application) -> Result<()> {
         Folder::PRIORITY.set(1),
     ])
     .await?;
-    let selected = Query::new(
+    let selected = QuerySet::new(
         Filter::related(Folder::PARENT, Folder::ACTIVE.eq(true)).or(Folder::ID.lt(parent)),
     );
     let ids = tx.keys(&selected).await?;

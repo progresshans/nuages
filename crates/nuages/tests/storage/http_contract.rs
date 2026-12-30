@@ -48,9 +48,9 @@ fn patch() -> Value {
     schema
 }
 
-fn owned(cmd: &Command) -> Result<Query<Reservation>> {
+fn owned(cmd: &Command) -> Result<QuerySet<Reservation>> {
     let user = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
-    Ok(Query::new(Reservation::OWNER.belongs_to(user)))
+    Ok(QuerySet::new(Reservation::OWNER.belongs_to(user)))
 }
 
 fn view(ctx: &Context, row: Reservation) -> Result<Response> {

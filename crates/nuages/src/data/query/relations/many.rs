@@ -1,7 +1,7 @@
 //! Declare a directional link once. Reading still uses the registered query
 //! planner and editing still uses the transactional through-table checks.
 use super::{
-    BatchProjection, Column, Model, Query, RecordKey, RelatedPage, Transaction, reference,
+    BatchProjection, Column, Model, QuerySet, RecordKey, RelatedPage, Transaction, reference,
 };
 use crate::{
     Result,
@@ -55,26 +55,26 @@ impl<P: Model, L: Model, T: Model> ManyToMany<P, L, T> {
     }
 
     /// Query the link model itself, including any payload fields.
-    pub fn links(self) -> Query<L> {
+    pub fn links(self) -> QuerySet<L> {
         L::query()
     }
 
     /// Query this parent's link records, preserving their own keys and data.
     /// As with any direct link query, the caller must authorize the parent
     /// separately when the parent is a mounted resource.
-    pub fn links_for(self, id: P::Id) -> Result<Query<L>> {
+    pub fn links_for(self, id: P::Id) -> Result<QuerySet<L>> {
         reference::<L, P>(self.from)?;
         Ok(self.links().filter_expr(self.from.eq(id.reference())))
     }
 
     /// Match each parent once when at least one link leads to a target.
-    pub fn matching(self, targets: &Query<T>) -> Result<Filter<P>> {
+    pub fn matching(self, targets: &QuerySet<T>) -> Result<Filter<P>> {
         self.matching_in(&self.links(), targets)
     }
 
     /// Restrict the links as well as the targets. Both queries retain
     /// their filters and the active organization.
-    pub fn matching_in(self, links: &Query<L>, targets: &Query<T>) -> Result<Filter<P>> {
+    pub fn matching_in(self, links: &QuerySet<L>, targets: &QuerySet<T>) -> Result<Filter<P>> {
         links
             .refine(targets.referenced_by(self.to)?)
             .related(self.from)
@@ -92,9 +92,9 @@ impl<P: Model, L: Model, T: Model> ManyToMany<P, L, T> {
     pub fn edit_filtered<'a>(
         self,
         tx: &'a mut Transaction,
-        parents: &Query<P>,
+        parents: &QuerySet<P>,
         id: P::Id,
-        targets: &Query<T>,
+        targets: &QuerySet<T>,
     ) -> Result<Through<'a, P, L, T>> {
         tx.through(parents, id, self.from, self.to, targets)
     }
@@ -105,7 +105,7 @@ impl<'t, 'q, P: Model, V> RelatedPage<'t, 'q, P, V> {
     pub async fn prefetch_many<L: Model, T: Model, S: BatchProjection<T>>(
         self,
         relation: ManyToMany<P, L, T>,
-        links: &Query<L>,
+        links: &QuerySet<L>,
         targets: S,
     ) -> Result<RelatedPage<'t, 'q, P, (V, Vec<S::Output>)>> {
         self.prefetch_through(links, relation.from, relation.to, targets)

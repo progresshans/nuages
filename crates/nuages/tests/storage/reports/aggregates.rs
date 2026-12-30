@@ -78,11 +78,14 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
         assert_eq!(last.items, groups[2..]);
         assert!(first.has_next && !last.has_next);
         // Storage projections support expressions as well as simple columns.
-        let page = talks.project_page_with((1, 2), |t| {
-            (t.title, t.rating, t.title.length().named("letters"))
-        });
-        assert_eq!(assert_queries(1, page).await?, expected);
-        assert_eq!(talks.project_page(columns(), (1, 2)).await?, expected);
+        let values = talks
+            .clone()
+            .values(|t| (t.title, t.rating, t.title.length().named("letters")));
+        assert_eq!(assert_queries(1, values.page((1, 2))).await?, expected);
+        assert_eq!(
+            talks.clone().values_expr(columns()).page((1, 2)).await?,
+            expected
+        );
         let computed = talks
             .clone()
             .group_by(|t| t.rating.expr().coalesce(0))
@@ -110,11 +113,11 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
                 Err(Error::Forbidden)
             ));
             assert!(matches!(
-                talks.project_page_with((1, 2), |t| t.cost).await,
+                talks.clone().values(|t| t.cost).page((1, 2)).await,
                 Err(Error::Forbidden)
             ));
             assert!(matches!(
-                talks.project_page_with((0, 1), |t| t.title).await,
+                talks.clone().values(|t| t.title).page((0, 1)).await,
                 Err(Error::Invalid("page"))
             ));
             assert!(matches!(
@@ -172,8 +175,8 @@ async fn independent_metrics() -> Result<()> {
 
 pub(super) async fn exercise(
     tx: &mut Transaction,
-    visible: &Query<Talk>,
-    events: &Query<Event>,
+    visible: &QuerySet<Talk>,
+    events: &QuerySet<Event>,
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {
@@ -386,8 +389,8 @@ pub(super) async fn exercise(
 
 async fn computed(
     tx: &mut Transaction,
-    visible: &Query<Talk>,
-    events: &Query<Event>,
+    visible: &QuerySet<Talk>,
+    events: &QuerySet<Event>,
     jazz: UuidKey<Event>,
 ) -> Result<()> {
     let score = Talk::RATING.expr().coalesce(0) + 1;
@@ -448,7 +451,7 @@ async fn computed(
 
 async fn computed_keys(
     tx: &mut Transaction,
-    visible: &Query<Talk>,
+    visible: &QuerySet<Talk>,
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {

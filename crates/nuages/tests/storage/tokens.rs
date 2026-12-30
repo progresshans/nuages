@@ -71,7 +71,7 @@ fn routes(app: App, gate: Arc<Gate>, issuer: &str, version: &str) -> App {
                         let mut cmd = ctx.snapshot().await?;
                         let owner = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
                         let count = cmd
-                            .count(&Query::new(Scan::OPERATOR.belongs_to(owner)))
+                            .count(&QuerySet::new(Scan::OPERATOR.belongs_to(owner)))
                             .await?;
                         cmd.commit().await?;
                         ctx.json(count)

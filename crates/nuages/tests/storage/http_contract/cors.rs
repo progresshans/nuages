@@ -356,7 +356,8 @@ async fn preflight_and_rejections_do_not_spend_the_callers_business_quota() -> R
     no_grant(&saved);
     let mut tx = app.snapshot().await?;
     assert_eq!(
-        tx.count(&Query::<Reservation>::new(Filter::all())).await?,
+        tx.count(&QuerySet::<Reservation>::new(Filter::all()))
+            .await?,
         2
     );
     tx.rollback().await?;

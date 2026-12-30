@@ -1,6 +1,6 @@
 //! Exact, all-or-nothing edits for storage models. Keep the same rollback
 //! guard as insert_many, including when a caller drops a pending operation.
-use super::{Assignment, Model, Query, Result, Revision, Transaction};
+use super::{Assignment, Model, QuerySet, Result, Revision, Transaction};
 
 impl Transaction {
     /// Apply different assignments to each selected key. Each tuple has the
@@ -14,7 +14,7 @@ impl Transaction {
     /// an error or use [Self::savepoint] to recover the entire batch.
     pub async fn update_many<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         changes: Vec<(M::Id, Option<Revision>, Vec<Assignment<M>>)>,
     ) -> Result<usize> {
         self.require_write()?;
@@ -37,7 +37,7 @@ impl Transaction {
     /// stale revisions and failed constraints prevent a partial commit.
     pub async fn delete_many<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         keys: &[(M::Id, Option<Revision>)],
     ) -> Result<usize> {
         self.require_write()?;
@@ -63,7 +63,7 @@ impl Transaction {
     /// Delete matching unversioned rows in a single statement. To supply
     /// expected revisions or retire images, use [Self::delete_many].
     /// The count excludes changes performed by foreign key actions.
-    pub async fn delete_where<M: Model>(&mut self, query: &Query<M>) -> Result<u64> {
+    pub async fn delete_where<M: Model>(&mut self, query: &QuerySet<M>) -> Result<u64> {
         self.require_write()?;
         let query = self.prepare(query)?;
         #[cfg(feature = "images")]

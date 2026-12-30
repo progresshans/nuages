@@ -2,7 +2,8 @@
 //! selection without changing the public list or its OpenAPI contract.
 mod criteria;
 use super::{
-    Admin, Column, Context, Field, FieldAccess, Filter, Kind, Model, Order, Policy, Query, Resource,
+    Admin, Column, Context, Field, FieldAccess, Filter, Kind, Model, Order, Policy, QuerySet,
+    Resource,
 };
 use crate::{Error, Result, auth::Actor, data::Ordered, input};
 use criteria::{Condition, Search};
@@ -112,7 +113,11 @@ struct Criteria<'a, M> {
 impl Inputs<'_> {
     // Reports, narrowed views and per-parent previews can add required
     // inputs after preparing the query. Bind their guards at the same time.
-    pub(super) fn require<M: Policy<Site>, Site>(&mut self, query: &mut Query<M>, fields: Fields) {
+    pub(super) fn require<M: Policy<Site>, Site>(
+        &mut self,
+        query: &mut QuerySet<M>,
+        fields: Fields,
+    ) {
         if let Some(guard) = super::mask::visibility::<M, Site>(&fields) {
             *query = query.refine(guard);
         }
@@ -411,7 +416,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         actor: Option<&Actor>,
         order: &[Order<M>],
-    ) -> Result<Query<M>> {
+    ) -> Result<QuerySet<M>> {
         let order = if order.is_empty() {
             &self.order[..]
         } else {
@@ -436,7 +441,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             order
         };
         let access = M::fields(actor);
-        let query = Query::new(self.visibility(actor)?);
+        let query = QuerySet::new(self.visibility(actor)?);
         for &term in order {
             if term.is_related() || !access.permits(term.field()) {
                 return Err(Error::Forbidden);
@@ -451,7 +456,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         ctx: &'a Context,
         admin: bool,
-    ) -> Result<(Query<M>, Inputs<'a>)> {
+    ) -> Result<(QuerySet<M>, Inputs<'a>)> {
         let criteria = self.criteria(&ctx.query, admin, Some(ctx))?;
         let mut query = self.query_with_order(ctx.actor(), criteria.order.as_slice())?;
         for filter in criteria.filters {

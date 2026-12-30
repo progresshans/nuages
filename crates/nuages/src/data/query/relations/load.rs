@@ -41,18 +41,20 @@ pub type Expansion<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 #[doc(hidden)]
 pub trait Layout<M: Model>: 'static {
     type Input: Input<M>;
+    type Prepared: Send + 'static;
     type Draft: Send + 'static;
     type Row: Send + Sync + 'static;
     const BATCH: bool;
     const NEEDS_KEY_ALIAS: bool;
     fn key(draft: &Self::Draft, row: &Row) -> Result<M::Id>;
-    fn check(source: &QuerySet<M>, tx: &mut Transaction) -> Result<()>;
+    fn prepare(source: &QuerySet<M>, tx: &mut Transaction) -> Result<Self::Prepared>;
     fn join(
         plan: JoinedQuery<'_, M, <Self::Input as Input<M>>::Value>,
     ) -> Result<JoinedQuery<'_, M, Self::Draft>>;
     fn expand<'a>(
         tx: &'a mut Transaction,
         source: &'a QuerySet<M>,
+        prepared: Self::Prepared,
         rows: Vec<&'a mut Self::Draft>,
     ) -> Expansion<'a>;
     fn finish(row: Self::Draft) -> Result<Self::Row>;
@@ -97,23 +99,25 @@ fn record<M: LoadModel, S: Layout<M>>(
     S::join(S::Input::project(query, level)?)
 }
 
-fn check_target<M: LoadModel, S: Layout<M>>(
+fn prepare_target<M: LoadModel, S: Layout<M>>(
     query: &QuerySet<M>,
     tx: &mut Transaction,
-) -> Result<()> {
-    let checked = tx.prepare(query)?;
-    // Validate caller terms, scopes and nested readers before a missing FK,
-    // an empty page or a parent-only count can skip the child statement.
+) -> Result<S::Prepared> {
+    // Bind and check the declared source even on an empty parent slice.
+    // The inline or batch plan compiles its exact predicates before I/O.
+    tx.prepare(query)?;
     query.validate_child()?;
-    let mut sql = crate::db::query("");
-    checked.predicates(&mut sql, tx.connection_mut().dialect())?;
     S::Input::check(query, tx)?;
-    S::check(query, tx)
+    S::prepare(query, tx)
 }
 
 impl<M: LoadModel, S: Layout<M>> FromQuery<M> for Loaded<M, S> {
     fn __validate(query: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
-        S::check(query, tx)
+        // Count and existence skip execution, but must still check all
+        // batched and inline joins, including hidden nested predicates.
+        S::prepare(query, tx)?;
+        record::<M, S>(query, 0)?.__check_batches(tx)?;
+        Ok(())
     }
 
     async fn __page(
@@ -122,13 +126,15 @@ impl<M: LoadModel, S: Layout<M>> FromQuery<M> for Loaded<M, S> {
         window: ProjectionWindow,
         require_one: bool,
     ) -> Result<Page<Self>> {
-        Self::__validate(query, tx)?;
+        // Every batch is validated before the parent SELECT. Inline joins
+        // are validated when this very statement is compiled.
+        let prepared = S::prepare(query, tx)?;
         let mut page = record::<M, S>(query, 0)?.__window(tx, window).await?;
         if require_one && (page.has_next || page.items.len() > 1) {
             return Err(Error::MultipleObjects);
         }
         if S::BATCH && !page.items.is_empty() {
-            S::expand(tx, query, page.items.iter_mut().collect()).await?;
+            S::expand(tx, query, prepared, page.items.iter_mut().collect()).await?;
         }
         page.try_map(|row| Ok(Self(S::finish(row)?, PhantomData)))
     }
@@ -143,7 +149,7 @@ macro_rules! load_methods {
         ) -> Selected<M, Loaded<M, P::Output>> {
             let mut query: QuerySet<M> = $query(self);
             paths(M::filter_columns()).register(&mut query.source.loads);
-            Selected::new(query)
+            Selected::from_source(query)
         }
 
         /// Load the requested relationships in separate batches, even for a
@@ -154,7 +160,7 @@ macro_rules! load_methods {
         ) -> Selected<M, Loaded<M, P::Output>> {
             let mut query: QuerySet<M> = $query(self);
             paths(M::filter_columns()).register(&mut query.source.loads);
-            Selected::new(query)
+            Selected::from_source(query)
         }
     };
 }

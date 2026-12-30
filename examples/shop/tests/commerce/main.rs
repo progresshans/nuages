@@ -56,15 +56,15 @@ impl Fixture {
 
     async fn stock(&self, app: &Application, id: Key<Product>) -> Result<i64> {
         let mut tx = self.tx(app).await?;
-        let value = tx.get(&Query::new(Filter::all()), id).await?.stock;
+        let value = tx.get(&QuerySet::new(Filter::all()), id).await?.stock;
         tx.rollback().await?;
         Ok(value)
     }
 
     async fn counts(&self, app: &Application) -> Result<(i64, i64)> {
         let mut tx = self.tx(app).await?;
-        let purchases = tx.count(&Query::<Purchase>::new(Filter::all())).await?;
-        let lines = tx.count(&Query::<Line>::new(Filter::all())).await?;
+        let purchases = tx.count(&QuerySet::<Purchase>::new(Filter::all())).await?;
+        let lines = tx.count(&QuerySet::<Line>::new(Filter::all())).await?;
         tx.rollback().await?;
         Ok((purchases, lines))
     }

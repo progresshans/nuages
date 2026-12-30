@@ -23,7 +23,7 @@ struct Card {
 const IMAGE: &str = "/cards/{card}/photos/{photo}/";
 
 async fn owned_card(cmd: &mut Command, id: Key<Card>) -> Result<Card> {
-    let card = cmd.get(&Query::<Card>::new(Filter::all()), id).await?;
+    let card = cmd.get(&QuerySet::<Card>::new(Filter::all()), id).await?;
     if cmd.actor().key_for::<User>() != Some(card.owner.id()) {
         return Err(Error::Forbidden);
     }
@@ -72,7 +72,7 @@ fn gallery() -> App {
         |ctx| async move {
             let (mut cmd, photo) = photo_command(&ctx).await?;
             cmd.record(photo, "remove", &[], 3, true).await?;
-            cmd.delete(&Query::<Photo>::new(Filter::all()), photo, None)
+            cmd.delete(&QuerySet::<Photo>::new(Filter::all()), photo, None)
                 .await?;
             cmd.commit().await?;
             ctx.json(photo)
@@ -228,7 +228,7 @@ async fn uuid_attachments_and_events_follow_the_service_transaction() -> Result<
     // image retirement. The same deletion can then succeed over HTTP.
     let mut cmd = app.command(owner).await?;
     cmd.record(photo, "remove", &[], 3, true).await?;
-    cmd.delete(&Query::<Photo>::new(Filter::all()), photo, None)
+    cmd.delete(&QuerySet::<Photo>::new(Filter::all()), photo, None)
         .await?;
     assert!(matches!(
         cmd.record(photo, "late", &[], 4, true).await,

@@ -40,7 +40,7 @@ pub(super) async fn storage(ids: &[Key<Item>]) -> Result<()> {
     assert!(mixed.limit(0).await?.is_empty());
     assert_eq!(base.clone().values(|i| i.units).offset(2).await?, [3, 2]);
 
-    let categories = Item::values(|i| i.category).distinct();
+    let categories = Item::values_expr(Item::CATEGORY).distinct();
     assert_eq!(categories.all().await?, ["A", "B"]);
     assert!(matches!(
         assert_queries(0, categories.cursor_page(&key, (None, 1))).await,
@@ -86,17 +86,20 @@ pub(super) async fn storage(ids: &[Key<Item>]) -> Result<()> {
 }
 
 pub(super) async fn visible(mut source: impl ReadScope<Item>) -> Result<()> {
-    let all = Filter::all;
     let key = CursorKey::generate()?;
     {
-        let mut named = source.refine(all()).stocked().select::<Entry>();
+        let mut named = source.branch().stocked().select::<Entry>();
         assert_eq!(assert_queries(1, named.count()).await?, 4);
         assert!(assert_queries(1, named.exists()).await?);
     }
-    let mut categories = source.refine(all()).values(|i| i.category).distinct();
+    let mut categories = source.branch().values(|i| i.category).distinct();
     let page = assert_queries(1, categories.page(1)).await?;
     assert_eq!(page.items, ["A"]);
     assert!(page.has_next);
+    // A branch keeps DISTINCT while its additional condition remains local.
+    let mut only_b = categories.branch().filter(|i| i.category.eq("B"));
+    assert_eq!(assert_queries(1, only_b.count()).await?, 1);
+    drop(only_b);
     assert_eq!(categories.count().await?, 2);
     assert!(matches!(
         assert_queries(0, categories.cursor_page(&key, None)).await,
@@ -105,16 +108,19 @@ pub(super) async fn visible(mut source: impl ReadScope<Item>) -> Result<()> {
     assert!(categories.exists().await?);
     assert_eq!(categories.offset(1).limit(1).await?, ["B"]);
     let id = source
-        .refine(all())
+        .branch()
         .filter(|i| i.units.eq(7))
         .values(|i| i.id)
         .one()
         .await?;
-    let mut nulls = source.refine(all()).values(|i| i.reserve).distinct();
+    let mut nulls = source.branch().values_expr(Item::RESERVE).distinct();
+    let page = assert_queries(1, nulls.branch().page(1)).await?;
+    assert_eq!(page.items, [None]);
+    assert!(!page.has_next);
     assert_eq!(nulls.first().await?, Some(None));
     assert_eq!(nulls.one().await?, None);
     drop(nulls);
-    let visible = source.refine(all()).stocked().order_by(|i| i.units);
+    let visible = source.branch().stocked().order_by(|i| i.units);
     let mut values = visible.values(|i| (i.category, i.units));
     assert_eq!(values.first().await?, Some(("B".into(), 7)));
     assert_eq!(values.get(id).await?, ("B".into(), 7));
@@ -134,14 +140,14 @@ pub(super) async fn visible(mut source: impl ReadScope<Item>) -> Result<()> {
     assert_eq!(part.await?, [("B".into(), 4)]);
     assert!(
         source
-            .refine(all())
+            .branch()
             .values(|i| i.units)
             .limit(0)
             .await?
             .is_empty()
     );
     assert!(matches!(
-        source.refine(all()).values(|i| i.units).limit(2).await,
+        source.branch().values(|i| i.units).limit(2).await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(

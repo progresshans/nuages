@@ -1,7 +1,7 @@
 use std::{any::TypeId, borrow::Cow, sync::Arc};
 
 use super::{
-    AccountRef, Assignment, Column, Entity, Kind, Model, ModelRows, Page, Query, RecordKey,
+    AccountRef, Assignment, Column, Entity, Kind, Model, ModelRows, Page, QuerySet, RecordKey,
     Revision, Store,
     query::{self, Scope},
 };
@@ -221,7 +221,7 @@ impl Transaction {
         let candidate = candidate?;
         let account = A::for_actor(actor).ok_or(Error::Forbidden)?;
         Self::validate_membership::<Root, Member, Account>(user, active)?;
-        let query = Query::new(user.eq(account))
+        let query = QuerySet::new(user.eq(account))
             .filter_expr(active.eq(true))
             .in_scope(Some(candidate))?;
         let member = query.single(&mut self.inner, !self.read_only).await?;
@@ -238,8 +238,8 @@ impl Transaction {
 
     pub(super) fn prepare<'q, M: Model>(
         &mut self,
-        query: &'q Query<M>,
-    ) -> Result<Cow<'q, Query<M>>> {
+        query: &'q QuerySet<M>,
+    ) -> Result<Cow<'q, QuerySet<M>>> {
         self.authorize::<M>()?;
         query.check_dependencies(&self.storage.direct)?;
         if self.scope.is_none() && M::SCOPE.is_none() {
@@ -276,7 +276,7 @@ impl Transaction {
         query::insert_scoped(&mut self.inner, values, self.scope).await
     }
 
-    pub async fn get<M: Model>(&mut self, query: &Query<M>, id: impl RecordKey<M>) -> Result<M> {
+    pub async fn get<M: Model>(&mut self, query: &QuerySet<M>, id: impl RecordKey<M>) -> Result<M> {
         self.prepare(query)?
             .get_on(&mut self.inner, id.into())
             .await
@@ -286,7 +286,7 @@ impl Transaction {
     /// filtered rows yield `None`. Use a snapshot for a stable view across batches.
     pub async fn get_many<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         ids: &[M::Id],
     ) -> Result<Vec<Option<M>>> {
         self.prepare(query)?
@@ -296,7 +296,11 @@ impl Transaction {
 
     /// Read a matching row while retaining the write lock until this
     /// transaction ends. SQLite already reserved the writer at begin.
-    pub async fn lock<M: Model>(&mut self, query: &Query<M>, id: impl RecordKey<M>) -> Result<M> {
+    pub async fn lock<M: Model>(
+        &mut self,
+        query: &QuerySet<M>,
+        id: impl RecordKey<M>,
+    ) -> Result<M> {
         self.require_write()?;
         self.prepare(query)?
             .get_for_update(&mut self.inner, id.into())
@@ -305,7 +309,11 @@ impl Transaction {
 
     /// Lock each selected row by ascending key on this connection. Missing
     /// and out-of-scope keys produce the same error.
-    pub async fn lock_many<M: Model>(&mut self, query: &Query<M>, ids: &[M::Id]) -> Result<Vec<M>> {
+    pub async fn lock_many<M: Model>(
+        &mut self,
+        query: &QuerySet<M>,
+        ids: &[M::Id],
+    ) -> Result<Vec<M>> {
         self.require_write()?;
         self.prepare(query)?.lock_many(&mut self.inner, ids).await
     }
@@ -316,7 +324,7 @@ impl Transaction {
     /// Use [Self::savepoint] to recover from a lock error within the same unit.
     pub async fn lock_rows<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         limit: u32,
         mode: crate::LockMode,
     ) -> Result<Vec<M>> {
@@ -337,7 +345,7 @@ impl Transaction {
     /// failed chunk poisons the transaction, including when the future is dropped.
     pub async fn set_many<M: Model, T: Store>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         column: Column<M, T>,
         changes: Vec<(M::Id, T)>,
     ) -> Result<usize> {
@@ -369,16 +377,16 @@ impl Transaction {
     }
 
     /// Lock the single matching row, rejecting an empty or ambiguous result.
-    pub async fn lock_one<M: Model>(&mut self, query: &Query<M>) -> Result<M> {
+    pub async fn lock_one<M: Model>(&mut self, query: &QuerySet<M>) -> Result<M> {
         self.require_write()?;
         self.prepare(query)?.single(&mut self.inner, true).await
     }
 
-    pub async fn one<M: Model>(&mut self, query: &Query<M>) -> Result<M> {
+    pub async fn one<M: Model>(&mut self, query: &QuerySet<M>) -> Result<M> {
         self.prepare(query)?.one_on(&mut self.inner).await
     }
 
-    pub async fn first<M: Model>(&mut self, query: &Query<M>) -> Result<Option<M>> {
+    pub async fn first<M: Model>(&mut self, query: &QuerySet<M>) -> Result<Option<M>> {
         self.prepare(query)?.first_on(&mut self.inner).await
     }
 
@@ -390,7 +398,7 @@ impl Transaction {
 
     fn page_statement<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         number: u32,
         size: u32,
     ) -> Result<Statement> {
@@ -398,7 +406,7 @@ impl Transaction {
             .page_sql(self.inner.dialect(), number, size, &[])
     }
 
-    fn count_statement<M: Model>(&mut self, query: &Query<M>) -> Result<Statement> {
+    fn count_statement<M: Model>(&mut self, query: &QuerySet<M>) -> Result<Statement> {
         self.prepare(query)?.count_sql(self.inner.dialect())
     }
 
@@ -419,7 +427,7 @@ impl Transaction {
     /// Compile [Self::page] including the lookahead limit and offset bindings.
     pub fn preview_page<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         number: u32,
         size: u32,
     ) -> Result<SqlPreview> {
@@ -428,7 +436,7 @@ impl Transaction {
     }
 
     /// Compile [Self::count] without the list's ordering or pagination.
-    pub fn preview_count<M: Model>(&mut self, query: &Query<M>) -> Result<SqlPreview> {
+    pub fn preview_count<M: Model>(&mut self, query: &QuerySet<M>) -> Result<SqlPreview> {
         let statement = self.count_statement(query)?;
         self.preview(statement)
     }
@@ -443,7 +451,7 @@ impl Transaction {
     /// Explain the scoped [Self::page] query, including the lookahead row.
     pub async fn explain_page<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         number: u32,
         size: u32,
     ) -> Result<QueryPlan> {
@@ -453,12 +461,12 @@ impl Transaction {
     }
 
     /// Explain [Self::count] with its own projection and no list ordering.
-    pub async fn explain_count<M: Model>(&mut self, query: &Query<M>) -> Result<QueryPlan> {
+    pub async fn explain_count<M: Model>(&mut self, query: &QuerySet<M>) -> Result<QueryPlan> {
         self.count_statement(query)?.explain(&mut self.inner).await
     }
 
-    /// Load all matching rows or the exact range chosen by [Query::limit]
-    /// and [Query::offset]. Only [Self::page] asks for a lookahead row.
+    /// Load all matching rows or the exact range chosen by [QuerySet::limit]
+    /// and [QuerySet::offset]. Only [Self::page] asks for a lookahead row.
     pub async fn all<M: Model>(&mut self, query: &impl ModelRows<M>) -> Result<Vec<M>> {
         let plan = query.row_plan();
         self.prepare(plan.query)?
@@ -484,7 +492,7 @@ impl Transaction {
 
     pub async fn page<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         number: u32,
         size: u32,
     ) -> Result<Page<M>> {
@@ -493,15 +501,15 @@ impl Transaction {
             .await
     }
 
-    pub async fn keys<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<M::Id>> {
+    pub async fn keys<M: Model>(&mut self, query: &QuerySet<M>) -> Result<Vec<M::Id>> {
         self.prepare(query)?.keys_on(&mut self.inner).await
     }
 
-    pub async fn count<M: Model>(&mut self, query: &Query<M>) -> Result<i64> {
+    pub async fn count<M: Model>(&mut self, query: &QuerySet<M>) -> Result<i64> {
         self.prepare(query)?.count_on(&mut self.inner).await
     }
 
-    pub async fn exists<M: Model>(&mut self, query: &Query<M>) -> Result<bool> {
+    pub async fn exists<M: Model>(&mut self, query: &QuerySet<M>) -> Result<bool> {
         self.prepare(query)?.exists_on(&mut self.inner).await
     }
 
@@ -510,7 +518,7 @@ impl Transaction {
     /// Registered resources and required-audit models use service commands.
     pub async fn update_where<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         values: Vec<Assignment<M>>,
     ) -> Result<u64> {
         self.require_write()?;
@@ -529,7 +537,7 @@ impl Transaction {
 
     pub async fn update<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: impl RecordKey<M>,
         expected: Option<Revision>,
         values: Vec<Assignment<M>>,
@@ -546,7 +554,7 @@ impl Transaction {
 
     pub async fn delete<M: Model>(
         &mut self,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: impl RecordKey<M>,
         expected: Option<Revision>,
     ) -> Result<()> {
@@ -629,7 +637,7 @@ async fn read_only_transactions_reject_writes_and_locks_while_a_writer_is_active
         None,
     )
     .await?;
-    let all = Query::<Item>::new(Filter::all());
+    let all = QuerySet::<Item>::new(Filter::all());
     let id = item.id;
     let values = || vec![Item::QUANTITY.set(9)];
     fn forbidden<T>(result: Result<T>) {

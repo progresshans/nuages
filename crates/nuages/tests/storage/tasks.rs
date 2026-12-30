@@ -105,7 +105,7 @@ async fn process(ctx: TaskContext) -> Outcome {
     if model == Company::NAME
         && Some(command.request_id()) == ctx.request_id()
         && command
-            .get(&Query::<Company>::new(Filter::all()), id)
+            .get(&QuerySet::<Company>::new(Filter::all()), id)
             .await
             .is_ok()
         && command.commit().await.is_ok()
@@ -338,7 +338,7 @@ async fn resource(
         tx.scope(company)?;
         let changed = tx
             .update_where(
-                &Query::<Member>::new(Filter::all()),
+                &QuerySet::<Member>::new(Filter::all()),
                 vec![Member::ACTIVE.set(active), Member::EDITOR.set(editor)],
             )
             .await?;

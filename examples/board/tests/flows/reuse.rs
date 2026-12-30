@@ -114,7 +114,7 @@ async fn named_reports(
     let reporter = report.actor().key_for::<User>().unwrap();
     let mut stories = report.resource_for::<Article, MySite>("press.stories")?;
     assert_eq!(stories.count().await?, 2);
-    let mut hidden = stories.refine(Filter::all()).select::<Byline>();
+    let mut hidden = stories.branch().select::<Byline>();
     assert!(matches!(
         assert_queries(0, hidden.get_many(&ids)).await,
         Err(Error::Forbidden)
@@ -124,9 +124,7 @@ async fn named_reports(
         Err(Error::Forbidden)
     ));
     let by_reporter = Article::AUTHOR.belongs_to(reporter).expr().coalesce(false);
-    let mut filtered = stories
-        .refine(Filter::all())
-        .exclude_expr(by_reporter.eq(true));
+    let mut filtered = stories.branch().exclude_expr(by_reporter.eq(true));
     assert!(matches!(
         assert_queries(0, filtered.count()).await,
         Err(Error::Forbidden)

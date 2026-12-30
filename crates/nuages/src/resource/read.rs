@@ -14,8 +14,8 @@ use crate::{
     auth::Actor,
     data::{
         ChildPreview, Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery,
-        Groups, KeyedPage, ListWindow, Measures, Model, ObjectId, Page, ProjectionWindow, Query,
-        ReadColumns, RecordKey, Relation, SelectedRow, Selection as Columns, Store,
+        Groups, KeyedPage, ListWindow, Measures, Model, ObjectId, Page, QuerySet, ReadColumns,
+        RecordKey, Relation, SelectedRow, Selection as Columns, Store,
     },
     web::Context,
 };
@@ -157,7 +157,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         id: M::Id,
         columns: Option<&[&Field]>,
@@ -176,7 +176,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         columns: Option<&[&Field]>,
         require_one: bool,
@@ -240,7 +240,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         window: ListWindow,
         columns: Option<&[&Field]>,
@@ -298,7 +298,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: M::Id,
         lookup: Option<&Inputs<'_>>,
     ) -> Result<Visible<M>> {
@@ -333,7 +333,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         id: Option<M::Id>,
         window: ListWindow,
     ) -> Result<Option<Rows<M>>> {
@@ -359,7 +359,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         window: ListWindow,
     ) -> Result<Rows<M>> {
         if let Some(rows) = self.joined_rows(conn, actor, query, None, window).await? {
@@ -374,7 +374,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         window: ListWindow,
     ) -> Result<Rows<M>> {
         let result = query
@@ -402,7 +402,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         db: &mut Conn,
         actor: Option<&Actor>,
-        query: &Query<M>,
+        query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         window: ListWindow,
     ) -> Result<Rows<M>> {
@@ -462,7 +462,7 @@ async fn read_on<T>(
 
 /// Read operations remain bound to both the registered resource and the current
 /// request. A view can add filters, never replace the original scope.
-pub type Objects<'a, M, Site = ()> = crate::data::QuerySet<M, RequestSource<'a, M, Site>, Value>;
+pub type Objects<'a, M, Site = ()> = QuerySet<M, RequestSource<'a, M, Site>, Value>;
 
 #[doc(hidden)]
 pub struct RequestSource<'a, M: Policy<Site>, Site> {
@@ -549,14 +549,19 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
 
     crate::data::column_selectors!(M);
 
-    pub fn refine(&self, extra: Filter<M>) -> Self {
+    /// Reuse the same request, parent checks, restrictions and order.
+    pub fn branch(&self) -> Self {
         Self::from_source(RequestSource {
             view: self.source.view,
-            extra: self.source.extra.clone().and(extra),
+            extra: self.source.extra.clone(),
             narrow: self.source.narrow.clone(),
             parents: self.source.parents.clone(),
             order: self.source.order.clone(),
         })
+    }
+
+    pub fn refine(&self, extra: Filter<M>) -> Self {
+        self.branch().filter_expr(extra)
     }
 
     /// Add an app-defined constraint such as the parent key of this route.
@@ -627,27 +632,6 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     ) -> Result<KeyedPage<M, Value>> {
         let number = number.into();
         self.read(async |selected, db| selected.load_page(db, number).await)
-            .await
-    }
-
-    /// Read visible scalar columns using the view's order and page size.
-    /// Typed projections and metrics require row-independent field access.
-    pub async fn project_page<S: Columns<M>>(
-        &self,
-        columns: S,
-        page: impl Into<PageRequest> + Send,
-    ) -> Result<Page<S::Output>> {
-        let page = page.into();
-        self.read(async |selected, db| selected.project_page(db, columns, page).await)
-            .await
-    }
-
-    pub(super) async fn project_window<S: Columns<M>>(
-        &self,
-        columns: S,
-        window: ProjectionWindow,
-    ) -> Result<Page<S::Output>> {
-        self.read(async |selected, db| selected.project_window(db, columns, window).await)
             .await
     }
 

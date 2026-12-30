@@ -1,14 +1,14 @@
-//! Model terminals compose the same Query used by explicit transactions.
+//! Model terminals compose the same QuerySet used by explicit transactions.
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
     Assignment, BoundedRows, Bounds, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
-    HasColumns, Measures, Model, Order, OrderTerms, Page, Projected, ProjectionWindow, Query,
-    QueryScope, QuerySource, Result, Revision, current::access,
+    Measures, Model, Order, OrderTerms, Page, ProjectionWindow, QueryScope, QuerySet, QuerySource,
+    Result, Revision, current::access,
 };
 use crate::db::TxMode::{Snapshot, Write};
 use std::marker::PhantomData;
 
-impl<M: Model> Query<M> {
+impl<M: Model> QuerySet<M> {
     /// Read by primary key without discarding any filters.
     pub async fn get(&self, id: M::Id) -> Result<M> {
         access(Snapshot, async |tx| tx.get(self, id).await).await
@@ -71,34 +71,9 @@ impl<M: Model> Query<M> {
         access(Snapshot, async move |tx| tx.aggregate(self, values).await).await
     }
 
-    /// Read a page of typed columns or expressions on the current connection.
-    /// For an explicit transaction use [Self::project] and its page method.
-    pub async fn project_page<S: Projected<M>>(
-        &self,
-        columns: S,
-        (number, size): (u32, u32),
-    ) -> Result<Page<S::Output>> {
-        access(Snapshot, async move |tx| {
-            self.project(columns).page(tx, number, size).await
-        })
-        .await
-    }
-
-    /// Choose this page's columns once, keeping the query's current order.
-    pub fn project_page_with<S: Projected<M>>(
-        &self,
-        page: (u32, u32),
-        select: impl FnOnce(&M::Columns) -> S,
-    ) -> impl Future<Output = Result<Page<S::Output>>> + Send
-    where
-        M: HasColumns,
-    {
-        self.project_page(select(M::cols()), page)
-    }
-
     /// Keep this query's predicates and ordering when choosing a named result.
     pub fn select<V: FromQuery<M>>(self) -> Selected<M, V> {
-        Selected::new(self)
+        Selected::from_source(self)
     }
 
     /// Change one matching row. Pass its revision on versioned models.
@@ -131,22 +106,18 @@ impl<M: Model> BoundedRows<M> {
 /// A named result over a storage query or an already authorized [crate::ReadScope].
 /// Both share query composition, including custom methods. The original source
 /// determines which reads are permitted and which connection they use.
-pub type Selected<M, V, Q = Query<M>> = super::QuerySet<M, Q, ViewOutput<V>>;
+pub type Selected<M, V, Q = QuerySet<M>> = QuerySet<M, Q, ViewOutput<V>>;
 
 #[doc(hidden)]
 pub struct ViewOutput<V>(PhantomData<fn() -> V>);
 
 impl<M, V, Q: Clone> Clone for Selected<M, V, Q> {
     fn clone(&self) -> Self {
-        Self::new(self.source.clone())
+        Self::from_source(self.source.clone())
     }
 }
 
 impl<M, V, Q> Selected<M, V, Q> {
-    pub(crate) fn new(query: Q) -> Self {
-        Self::from_source(query)
-    }
-
     /// Cap the ordered rows before decoding or prefetching. Mounted
     /// resources reject limits larger than their configured page size.
     pub fn limit(self, count: u32) -> BoundedRows<M, Self> {
@@ -164,13 +135,13 @@ impl<M: Model, V, Q: QueryScope<M>> QuerySource<M> for Selected<M, V, Q> {}
 
 impl<M: Model, V, Q: QueryScope<M>> QueryScope<M> for Selected<M, V, Q> {
     fn filter_expr(self, condition: impl Into<Filter<M>>) -> Self {
-        Self::new(self.source.filter_expr(condition))
+        Self::from_source(self.source.filter_expr(condition))
     }
     fn order_by_expr(self, order: impl OrderTerms<Order<M>>) -> Self {
-        Self::new(self.source.order_by_expr(order))
+        Self::from_source(self.source.order_by_expr(order))
     }
     fn clear_ordering(self) -> Self {
-        Self::new(self.source.clear_ordering())
+        Self::from_source(self.source.clear_ordering())
     }
 }
 
@@ -294,7 +265,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     }
 }
 
-async fn single<M: Model, V: FromQuery<M>>(query: &Query<M>) -> Result<V> {
+async fn single<M: Model, V: FromQuery<M>>(query: &QuerySet<M>) -> Result<V> {
     let page = access(Snapshot, async |tx| {
         super::current::selection::<M, V>(query, tx, ProjectionWindow::page(1, 1), true).await
     })
