@@ -531,6 +531,8 @@ pub struct ModelSource<M> {
     scope: Filter<M>,
     filters: Vec<Filter<M>>,
     order: Vec<Order<M>>,
+    // Child queries are shared until this branch registers another path.
+    loads: Option<Arc<load::Plan>>,
 }
 
 /// Storage query spelling retained for low-level transaction callers.
@@ -551,6 +553,7 @@ impl<M> Query<M> {
             scope: self.source.scope.clone(),
             filters: self.source.filters.iter().cloned().chain(extra).collect(),
             order: self.source.order.clone(),
+            loads: self.source.loads.clone(),
         })
     }
 }
@@ -562,6 +565,7 @@ impl<M: Entity> Query<M> {
             scope,
             filters: Vec::new(),
             order: Vec::new(),
+            loads: None,
         })
     }
     /// Return a narrower branch, keeping this query and its ordering reusable.

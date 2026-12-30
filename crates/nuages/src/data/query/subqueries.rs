@@ -228,6 +228,18 @@ impl<P, C> Clone for Subquery<'_, P, C> {
 }
 
 impl<C: Model> Query<C> {
+    // Validate the caller's terms before adding the transaction's mandatory
+    // scope. Scope columns are allowed to be hidden from projections.
+    pub(super) fn validate_child(&self) -> Result<()> {
+        for filter in std::iter::once(&self.source.scope).chain(&self.source.filters) {
+            filter.0.check_subquery(Some(change::readable::<C>))?;
+        }
+        for order in &self.source.order {
+            change::readable::<C>(order.field())?;
+        }
+        Ok(())
+    }
+
     /// Reuse this query as the inner source of a storage query on `P`.
     pub fn subquery<P: Model>(&self) -> Subquery<'_, P, C> {
         Subquery {
@@ -374,11 +386,7 @@ impl<P: Model, C: Model, T: Store> ScalarSubquery<'_, P, C, T> {
     ) -> Result<()> {
         let source = self.source.query;
         let child = tx.prepare(source)?;
-        // Validate the caller's expressions before considering the additional
-        // mandatory scope predicate supplied by the transaction.
-        for filter in std::iter::once(&source.source.scope).chain(&source.source.filters) {
-            filter.0.check_subquery(Some(change::readable::<C>))?;
-        }
+        source.validate_child()?;
         sql.push(", (SELECT ");
         self.node.render_read::<C>(sql, dialect, 1, T::KIND)?;
         sql.push(" FROM ")
