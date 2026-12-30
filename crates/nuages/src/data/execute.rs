@@ -2,8 +2,8 @@
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
     Assignment, BoundedRows, Bounds, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
-    HasColumns, Measures, Model, Order, OrderTerms, Page, Projected, ProjectionWindow, Query,
-    QueryScope, QuerySource, Result, Revision, current::access,
+    Measures, Model, Order, OrderTerms, Page, ProjectionWindow, Query, QueryScope, QuerySource,
+    Result, Revision, current::access,
 };
 use crate::db::TxMode::{Snapshot, Write};
 use std::marker::PhantomData;
@@ -69,31 +69,6 @@ impl<M: Model> Query<M> {
     /// Execute a previously constructed reduction with this query's scope.
     pub async fn aggregate_expr<A: Measures<M>>(&self, values: A) -> Result<A::Output> {
         access(Snapshot, async move |tx| tx.aggregate(self, values).await).await
-    }
-
-    /// Read a page of typed columns or expressions on the current connection.
-    /// For an explicit transaction use [Self::project] and its page method.
-    pub async fn project_page<S: Projected<M>>(
-        &self,
-        columns: S,
-        (number, size): (u32, u32),
-    ) -> Result<Page<S::Output>> {
-        access(Snapshot, async move |tx| {
-            self.project(columns).page(tx, number, size).await
-        })
-        .await
-    }
-
-    /// Choose this page's columns once, keeping the query's current order.
-    pub fn project_page_with<S: Projected<M>>(
-        &self,
-        page: (u32, u32),
-        select: impl FnOnce(&M::Columns) -> S,
-    ) -> impl Future<Output = Result<Page<S::Output>>> + Send
-    where
-        M: HasColumns,
-    {
-        self.project_page(select(M::cols()), page)
     }
 
     /// Keep this query's predicates and ordering when choosing a named result.

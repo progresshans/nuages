@@ -7,7 +7,7 @@ use crate::{
     Error, Result,
     data::{
         BoundMeasures, CursorKey, CursorPage, FlatProjection, FromQuery, Groups, Measures, Model,
-        Page, Projection, ProjectionSpan, ProjectionWindow, Selection as Columns,
+        Page, Projection, Selection as Columns,
     },
     db::Conn,
 };
@@ -106,17 +106,6 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         Ok(bound)
     }
 
-    pub(in crate::resource) async fn project_page<S: Columns<M>>(
-        &self,
-        db: &mut Conn,
-        columns: S,
-        request: PageRequest,
-    ) -> Result<Page<S::Output>> {
-        let projection = self.project(columns)?;
-        let window = request.window(self.resource.size)?;
-        projection.page_on(db, window.number, window.size).await
-    }
-
     pub(in crate::resource) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
         mut self,
         db: &mut Conn,
@@ -132,25 +121,6 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         self.project(fields.columns)?
             .get_many_on(db, ids, fields.build)
             .await
-    }
-
-    pub(in crate::resource) async fn project_window<S: Columns<M>>(
-        &self,
-        conn: &mut Conn,
-        columns: S,
-        window: ProjectionWindow,
-    ) -> Result<Page<S::Output>> {
-        let projection = self.project(columns)?;
-        match window.0 {
-            ProjectionSpan::Page(_, size) if size > self.resource.size => {
-                return Err(Error::Invalid("limit exceeds resource page size"));
-            }
-            ProjectionSpan::Rows(bounds) => {
-                bounds.resource_limit(self.resource.size)?;
-            }
-            _ => {}
-        }
-        projection.window_on(&self.query, conn, window, false).await
     }
 
     pub(in crate::resource) async fn project_cursor<S: Columns<M>>(
@@ -237,26 +207,6 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     ) -> Result<Vec<Option<V>>> {
         let (db, selected) = self.prepare().await?;
         selected.project_many(db, ids).await
-    }
-
-    /// A page of visible scalar columns in the current order. Typed
-    /// reads require row-independent access to all participating columns.
-    pub async fn project_page<S: Columns<M>>(
-        &mut self,
-        columns: S,
-        page: impl Into<PageRequest> + Send,
-    ) -> Result<Page<S::Output>> {
-        let (db, selected) = self.prepare().await?;
-        selected.project_page(db, columns, page.into()).await
-    }
-
-    pub(in crate::resource) async fn project_window<S: Columns<M>>(
-        &mut self,
-        columns: S,
-        window: ProjectionWindow,
-    ) -> Result<Page<S::Output>> {
-        let (db, selected) = self.prepare().await?;
-        selected.project_window(db, columns, window).await
     }
 
     pub(in crate::resource) async fn project_cursor<S: Columns<M>>(

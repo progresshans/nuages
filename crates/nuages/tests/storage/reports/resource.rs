@@ -64,22 +64,18 @@ struct NoteValue {
 }
 
 async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Page<Entry>> {
-    let page = assert_queries(1, items.page_as::<Entry>(number)).await?;
-    let (result, sql) = measure_queries(items.page_as::<Hidden>(number)).await;
+    let page = assert_queries(1, items.branch().select::<Entry>().page(number)).await?;
+    let (result, sql) = measure_queries(items.branch().select::<Hidden>().page(number)).await;
     assert!(matches!(result, Err(Error::Forbidden)));
     assert_eq!(sql.statements, 0);
     let typed = items
-        .refine(Filter::all())
+        .branch()
         .select::<Entry>()
         .stocked()
         .page(number)
         .await?;
     assert_eq!(typed, page);
-    let mut range = items
-        .refine(Filter::all())
-        .select::<Entry>()
-        .offset(number - 1)
-        .limit(1);
+    let mut range = items.branch().select::<Entry>().offset(number - 1).limit(1);
     let (values, stats) = measure_queries(range.all()).await;
     assert_eq!(values?, page.items);
     assert_eq!((stats.statements, stats.rows_returned), (1, 1));
@@ -144,7 +140,8 @@ async fn highest_categories(
 async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(String, i64)>> {
     source
         .filter(|c| c.units.gt(0))
-        .project_page_with(number, |c| (c.category, c.units))
+        .values(|c| (c.category, c.units))
+        .page(number)
         .await
 }
 
@@ -152,7 +149,7 @@ async fn report(view: ListView<Item>) -> Result<Response> {
     values::visible(view.objects()).await?;
     let items = view.objects().stocked();
     let page = view.page()?;
-    let named = visible_page(items.refine(Filter::all()), page).await?;
+    let named = visible_page(items.branch(), page).await?;
     assert_eq!(
         named.items,
         [Entry {
@@ -176,7 +173,7 @@ async fn report(view: ListView<Item>) -> Result<Response> {
     );
     assert_eq!(
         items
-            .refine(Filter::all())
+            .branch()
             .group_by(|c| c.category)
             .annotate(|c| (c.id.count(), c.units.sum()))
             .page(page)
@@ -456,12 +453,12 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
         [("B".into(), 7)]
     );
     // Clearing restores the resource's own ordering, without broadening the filter.
-    let mut reset = STOCK
+    let reset = STOCK
         .read(tx)?
         .stocked()
         .order_by(|i| i.units)
         .clear_ordering();
-    assert_eq!(reset.project_page(c.units, 1).await?.items, [2]);
+    assert_eq!(reset.values_expr(c.units).page(1).await?.items, [2]);
     let mut items = STOCK.read(tx)?.stocked();
     let branch = items.refine(c.category.eq("B")).order_by(|c| c.units);
     let last = visible_page(branch, 2).await?;
@@ -507,13 +504,13 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
             .is_empty()
     );
     let first = items
-        .refine(Filter::all())
+        .branch()
         .group_by_expr(c.category)
         .annotate_expr(metrics)
         .page(1)
         .await?;
     let second = items
-        .refine(Filter::all())
+        .branch()
         .group_by_expr(c.category)
         .annotate_expr(metrics)
         .page(2)
@@ -521,7 +518,9 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     assert!(first.has_next && !second.has_next);
     assert_eq!([first.items, second.items].concat(), totals());
     let page = items
-        .project_page((c.category, c.units, c.reserve), 1)
+        .branch()
+        .values(|i| (i.category, i.units, i.reserve))
+        .page(1)
         .await?;
     assert_eq!(page.items, [("A".into(), 2, None)]);
     let mut values = vec![];
@@ -539,7 +538,7 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     // Carry the visible tie-breaker through a narrowed SQL projection.
     // The first two values of the primary sort column are identical.
     let key = CursorKey::generate()?;
-    let mut sorted = items.refine(Filter::all()).order_by_expr(c.category.asc());
+    let mut sorted = items.branch().order_by_expr(c.category.asc());
     let first = ReadScope::cursor_page(&mut sorted, &key, None).await?;
     assert_eq!(first.items[0]["id"], ids[0].to_string());
     assert!(first.items[0].get("price").is_none());
@@ -556,8 +555,8 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     let batch = batch?;
     assert_eq!((stats.statements, stats.rows_returned), (1, 4));
     assert_eq!(batch.len(), request.len());
-    lookup(items.refine(Filter::all()), ids[0]).await?;
-    let mut fixed = items.refine(Filter::all()).select::<Entry>();
+    lookup(items.branch(), ids[0]).await?;
+    let mut fixed = items.branch().select::<Entry>();
     let (typed, stats) = measure_queries(fixed.get_many(&request)).await;
     assert_eq!((stats.statements, stats.rows_returned), (1, 4));
     let typed = typed?;
@@ -622,26 +621,22 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
     let (result, stats) = measure_queries(async {
         let mut items = STOCK.read(tx)?.stocked();
         {
-            let mut hidden = items.refine(Filter::all()).select::<Hidden>();
+            let mut hidden = items.branch().select::<Hidden>();
             assert!(matches!(hidden.count().await, Err(Error::Forbidden)));
             assert!(matches!(hidden.exists().await, Err(Error::Forbidden)));
         }
         {
-            let mut denied = items.refine(Filter::all()).select::<NoteValue>();
+            let mut denied = items.branch().select::<NoteValue>();
             assert!(matches!(denied.count().await, Err(Error::Forbidden)));
             assert!(matches!(denied.exists().await, Err(Error::Forbidden)));
         }
         assert!(matches!(
-            items
-                .refine(Filter::all())
-                .select::<Hidden>()
-                .get_many(&[])
-                .await,
+            items.branch().select::<Hidden>().get_many(&[]).await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
             items
-                .refine(Filter::all())
+                .branch()
                 .group_by_expr(c.price)
                 .annotate_expr(metrics)
                 .all()
@@ -653,7 +648,7 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.project_page((c.units, c.price), 1).await,
+            items.branch().values_expr((c.units, c.price)).page(1).await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
@@ -686,7 +681,7 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
         ));
         assert!(matches!(
             items
-                .refine(Filter::all())
+                .branch()
                 .group_by_expr(c.note)
                 .annotate_expr(metrics)
                 .all()
@@ -709,12 +704,12 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
         ));
         let mut labels = tx.resource::<Item>("stock.labels")?;
         assert!(matches!(
-            labels.page_as::<Entry>(1).await,
+            labels.branch().select::<Entry>().page(1).await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
             labels
-                .refine(Filter::all())
+                .branch()
                 .group_by_expr(c.category)
                 .annotate_expr(metrics)
                 .all()
@@ -732,7 +727,8 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
     assert_eq!(stats.statements, 0);
     let labels = tx
         .resource::<Item>("stock.labels")?
-        .page_as::<Labels>(1)
+        .select::<Labels>()
+        .page(1)
         .await?;
     assert_eq!(labels.items.len(), 3);
     assert!(
@@ -750,7 +746,7 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
         [("B".into(), 3)]
     );
     assert_eq!(
-        STOCK.read(tx)?.project_page(c.note, 1).await?.items,
+        STOCK.read(tx)?.values_expr(c.note).page(1).await?.items,
         ["public"]
     );
     Ok(())
