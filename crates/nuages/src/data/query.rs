@@ -5,6 +5,7 @@ mod cursor;
 pub use cursor::{CursorKey, CursorPage};
 mod correlate;
 pub use correlate::{Annotations, Correlated};
+pub mod paths;
 mod subqueries;
 pub use subqueries::{ScalarSubquery, Subquery};
 mod window;
@@ -866,7 +867,7 @@ fn predicate(
                 sql.push(" AND ");
             }
             predicate(sql, dialect, organization, child, next)?;
-            sql.push(")");
+            link.close(sql);
         }
     }
     sql.push(")");

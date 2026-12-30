@@ -75,7 +75,7 @@ pub use query::{
 pub use query::{BatchProjection, JsonLookup};
 pub(crate) use query::{BoundMeasures, JoinedLeaf, ListWindow, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
-pub use query::{ScalarSubquery, Subquery};
+pub use query::{ScalarSubquery, Subquery, paths};
 #[doc(hidden)]
 pub use rows::ProjectionWindow;
 pub use rows::{BoundedRows, ModelRows};
@@ -426,6 +426,17 @@ pub trait HasColumns: Model {
     #[doc(hidden)]
     fn column_set() -> &'static Self::Columns;
 
+    /// Root selectors for predicates. Direct scalar fields are ordinary
+    /// columns. Foreign keys and declared collections also expose paths.
+    type Filters: 'static;
+    #[doc(hidden)]
+    fn filter_columns() -> &'static Self::Filters;
+
+    #[doc(hidden)]
+    type PathColumns<P: paths::Path<Target = Self>>: 'static;
+    #[doc(hidden)]
+    fn path_columns<P: paths::Path<Target = Self>>() -> &'static Self::PathColumns<P>;
+
     /// Local, selectable fields only. Used to compile typed admin cells.
     #[doc(hidden)]
     fn __cell(_name: &str) -> Option<(std::any::TypeId, fn(&Self) -> &dyn std::any::Any)> {
@@ -548,7 +559,7 @@ pub trait Model: Entity + Sized {
     /// struct OrderLine { id: Key<Self>, stock: i64 }
     /// let _ = Product::filter(|_| OrderLine::STOCK.gt(0));
     /// ```
-    fn filter<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    fn filter<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
     where
         Self: HasColumns,
         P: Into<Filter<Self>>,
@@ -557,7 +568,7 @@ pub trait Model: Entity + Sized {
     }
 
     /// Build a typed filter using the same spelling as any query scope.
-    fn filter_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    fn filter_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
     where
         Self: HasColumns,
         P: Into<Filter<Self>>,
@@ -567,7 +578,7 @@ pub trait Model: Entity + Sized {
 
     /// Start with rows for which the supplied condition is false or unknown.
     /// `!predicate` still follows SQL NOT and leaves an unknown value unknown.
-    fn exclude<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    fn exclude<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
     where
         Self: HasColumns,
         P: Into<Filter<Self>>,
@@ -576,7 +587,7 @@ pub trait Model: Entity + Sized {
     }
 
     /// Use the same closure syntax on the model and in a longer chain.
-    fn exclude_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    fn exclude_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
     where
         Self: HasColumns,
         P: Into<Filter<Self>>,

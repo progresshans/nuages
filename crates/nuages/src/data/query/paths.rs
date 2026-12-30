@@ -1,0 +1,387 @@
+//! Typed paths never read or retain a model instance. Only following a field
+//! instantiates another selector set, even across cycles and self-references.
+//! A terminal comparison folds the selected edges into the ordinary predicate
+//! tree, keeping every intermediate model visible to the storage authorizer.
+use super::{
+    Column, Compare, Entity, Expr, Field, Filter, Key, ManyToMany, Marker, Model, Ordered, Ref,
+    Relation, Restriction, Scope, Store, UuidKey, UuidRef, change, relations, restriction,
+    subqueries::Link,
+};
+use crate::{Result, data::HasColumns};
+use std::{any::TypeId, marker::PhantomData, ops::Deref, sync::Arc};
+
+/// One directed foreign key, including the owner when two fields have the
+/// same target. A through collection has a reverse and then a forward edge.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Edge {
+    pub(crate) model: TypeId,
+    pub(crate) table: &'static str,
+    pub(crate) via: &'static Field,
+    pub(crate) forward: bool,
+    pub(crate) validate: fn(&'static Field) -> Result<()>,
+    pub(crate) read: fn(&'static Field) -> Result<()>,
+    pub(in crate::data) restriction: fn(Option<Scope>) -> Result<Restriction>,
+}
+
+impl Edge {
+    fn new<Owner: Model, Target: Model, R: Relation<Target> + Store + 'static>(
+        via: Column<Owner, R>,
+        forward: bool,
+    ) -> Self {
+        let validate = |field| {
+            relations::reference::<Owner, Target>(Column::<Owner, R>::__new(field)).map(drop)
+        };
+        if forward {
+            Self::to::<Target>(via.field(), forward, validate)
+        } else {
+            Self::to::<Owner>(via.field(), forward, validate)
+        }
+    }
+
+    fn to<M: Model>(
+        via: &'static Field,
+        forward: bool,
+        validate: fn(&'static Field) -> Result<()>,
+    ) -> Self {
+        Self {
+            model: TypeId::of::<M>(),
+            table: M::TABLE,
+            via,
+            forward,
+            validate,
+            read: change::readable::<M>,
+            restriction: restriction::<M>,
+        }
+    }
+
+    fn wrap(self, child: Arc<Expr>, count: Option<CountComparison>) -> Arc<Expr> {
+        Arc::new(Expr::Related {
+            model: self.model,
+            table: self.table,
+            link: Link::path(self, count),
+            restriction: self.restriction,
+            predicate: child,
+        })
+    }
+}
+
+mod sealed {
+    pub trait Path {}
+}
+
+/// A path retains its root and current model. A field index, not just its
+/// target model, identifies each step. No path implies lazy loading.
+pub trait Path: sealed::Path + 'static {
+    type Root: Model;
+    type Target: Model;
+
+    #[doc(hidden)]
+    fn edges(out: &mut Vec<Edge>);
+}
+
+fn wrap<P: Path>(child: Filter<P::Target>) -> Filter<P::Root> {
+    let mut edges = Vec::new();
+    P::edges(&mut edges);
+    let expr = edges
+        .into_iter()
+        .rev()
+        .fold(child.0, |expr, edge| edge.wrap(expr, None));
+    Filter(expr, PhantomData)
+}
+
+#[doc(hidden)]
+pub struct Root<M>(Marker<M>);
+impl<M> sealed::Path for Root<M> {}
+impl<M: Model> Path for Root<M> {
+    type Root = M;
+    type Target = M;
+    fn edges(_: &mut Vec<Edge>) {}
+}
+
+// Keeping the exact Rust type as an input to Slot avoids publishing a
+// private application type as an associated type on a public model.
+#[doc(hidden)]
+pub trait Slot<T, const I: usize>: Model {
+    const COLUMN: Column<Self, T>;
+}
+
+#[doc(hidden)]
+pub trait Reference: Store + Relation<Self::Target> + 'static {
+    type Target: Model;
+}
+macro_rules! reference {
+    ($t:ty) => {
+        impl<M: Model> Reference for $t {
+            type Target = M;
+        }
+    };
+}
+reference!(Ref<M>);
+reference!(UuidRef<M>);
+reference!(Option<Ref<M>>);
+reference!(Option<UuidRef<M>>);
+
+/// A local reference or a field reached through one or more relationships.
+pub struct FieldPath<P: Path, T, const I: usize>(Column<P::Target, T>, Marker<P>);
+impl<P: Path, T, const I: usize> Copy for FieldPath<P, T, I> {}
+impl<P: Path, T, const I: usize> Clone for FieldPath<P, T, I> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<P: Path, T, const I: usize> FieldPath<P, T, I> {
+    #[doc(hidden)]
+    pub const fn __new(column: Column<P::Target, T>) -> Self {
+        Self(column, PhantomData)
+    }
+
+    #[doc(hidden)]
+    pub fn column(self) -> Column<P::Target, T> {
+        self.0
+    }
+}
+impl<P: Path, T, const I: usize> sealed::Path for FieldPath<P, T, I> {}
+impl<P: Path, R: Reference, const I: usize> Path for FieldPath<P, R, I>
+where
+    P::Target: Slot<R, I>,
+{
+    type Root = P::Root;
+    type Target = R::Target;
+    fn edges(out: &mut Vec<Edge>) {
+        P::edges(out);
+        out.push(Edge::new::<_, R::Target, _>(P::Target::COLUMN, true));
+    }
+}
+impl<P: Path, R: Reference, const I: usize> Deref for FieldPath<P, R, I>
+where
+    P::Target: Slot<R, I>,
+    R::Target: HasColumns,
+{
+    type Target = <R::Target as HasColumns>::PathColumns<Self>;
+    fn deref(&self) -> &Self::Target {
+        R::Target::path_columns::<Self>()
+    }
+}
+
+impl<P: Path, T: Store, const I: usize> FieldPath<P, T, I> {
+    pub fn eq(self, value: impl Into<T>) -> Filter<P::Root> {
+        wrap::<P>(self.0.eq(value.into()))
+    }
+    pub fn ne(self, value: impl Into<T>) -> Filter<P::Root> {
+        wrap::<P>(self.0.ne(value.into()))
+    }
+    pub fn is_in(self, values: impl IntoIterator<Item = T>) -> Filter<P::Root> {
+        wrap::<P>(self.0.is_in(values))
+    }
+}
+impl<P: Path, T, const I: usize> FieldPath<P, Option<T>, I> {
+    pub fn is_null(self) -> Filter<P::Root> {
+        wrap::<P>(self.0.is_null())
+    }
+    pub fn is_not_null(self) -> Filter<P::Root> {
+        wrap::<P>(self.0.is_not_null())
+    }
+}
+macro_rules! belongs_to {
+    ($reference:ident, $id:ident) => {
+        impl<P: Path, M: Entity, const I: usize> FieldPath<P, $reference<M>, I> {
+            pub fn belongs_to(self, key: $id<M>) -> Filter<P::Root> {
+                wrap::<P>(self.0.belongs_to(key))
+            }
+        }
+        impl<P: Path, M: Entity, const I: usize> FieldPath<P, Option<$reference<M>>, I> {
+            pub fn belongs_to(self, key: $id<M>) -> Filter<P::Root> {
+                wrap::<P>(self.0.eq(Some($reference::new(key))))
+            }
+        }
+    };
+}
+belongs_to!(Ref, Key);
+belongs_to!(UuidRef, UuidKey);
+
+macro_rules! ordered {
+    ($($name:ident),+) => {
+        impl<P: Path, T: Ordered, const I: usize> FieldPath<P, T, I> {
+            $(pub fn $name(self, value: T::Bound) -> Filter<P::Root> {
+                wrap::<P>(self.0.$name(value))
+            })+
+            pub fn between(self, lower: T::Bound, upper: T::Bound) -> Filter<P::Root> {
+                wrap::<P>(self.0.between(lower, upper))
+            }
+        }
+    };
+}
+ordered!(lt, lte, gt, gte);
+
+macro_rules! text_search {
+    ($t:ty) => {
+        impl<P: Path, const I: usize> FieldPath<P, $t, I> {
+            pub fn contains(self, value: &str) -> Filter<P::Root> {
+                wrap::<P>(self.0.contains(value))
+            }
+            pub fn icontains(self, value: &str) -> Filter<P::Root> {
+                wrap::<P>(self.0.icontains(value))
+            }
+        }
+    };
+}
+text_search!(String);
+text_search!(Option<String>);
+
+impl<P: Path, const I: usize> From<FieldPath<P, bool, I>> for Filter<P::Root> {
+    fn from(flag: FieldPath<P, bool, I>) -> Self {
+        flag.eq(true)
+    }
+}
+impl<P: Path, const I: usize> std::ops::Not for FieldPath<P, bool, I> {
+    type Output = Filter<P::Root>;
+    fn not(self) -> Self::Output {
+        !self.eq(true)
+    }
+}
+impl<P: Path, const I: usize, F: Into<Filter<P::Root>>> std::ops::BitAnd<F>
+    for FieldPath<P, bool, I>
+{
+    type Output = Filter<P::Root>;
+    fn bitand(self, rhs: F) -> Self::Output {
+        self.eq(true) & rhs
+    }
+}
+impl<P: Path, const I: usize, F: Into<Filter<P::Root>>> std::ops::BitOr<F>
+    for FieldPath<P, bool, I>
+{
+    type Output = Filter<P::Root>;
+    fn bitor(self, rhs: F) -> Self::Output {
+        self.eq(true) | rhs
+    }
+}
+
+#[doc(hidden)]
+pub trait Declared<T: Model, const I: usize>: Model {
+    fn relation() -> CollectionLink<Self, T>;
+}
+
+#[doc(hidden)]
+pub struct CollectionLink<M: Model, T: Model> {
+    reverse: Edge,
+    through: Option<Edge>,
+    endpoints: Marker<(M, T)>,
+}
+impl<M: Model, T: Model> CollectionLink<M, T> {
+    pub fn reverse(via: Column<T, impl Relation<M> + Store + 'static>) -> Self {
+        Self {
+            reverse: Edge::new::<_, M, _>(via, false),
+            through: None,
+            endpoints: PhantomData,
+        }
+    }
+    pub fn through<L: Model>(relation: ManyToMany<M, L, T>) -> Self {
+        Self {
+            reverse: Edge::new::<_, M, _>(relation.from, false),
+            through: Some(Edge::new::<_, T, _>(relation.to, true)),
+            endpoints: PhantomData,
+        }
+    }
+
+    fn filter(self, child: Filter<T>, count: Option<(Compare, i64)>) -> Filter<M> {
+        let predicate = match self.through {
+            Some(edge) => edge.wrap(child.0, None),
+            None => child.0,
+        };
+        let count = count.map(|(op, value)| CountComparison {
+            op,
+            value,
+            distinct: self.through.map(|edge| edge.via),
+        });
+        Filter(self.reverse.wrap(predicate, count), PhantomData)
+    }
+}
+
+/// One reverse or many-to-many declaration. Separate comparisons can match
+/// different rows. Group conditions in `any` to require a single matching row.
+pub struct Collection<P, T, const I: usize>(Marker<(P, T)>);
+impl<P, T, const I: usize> Copy for Collection<P, T, I> {}
+impl<P, T, const I: usize> Clone for Collection<P, T, I> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<P, T, const I: usize> Collection<P, T, I> {
+    #[doc(hidden)]
+    pub const fn __new() -> Self {
+        Self(PhantomData)
+    }
+}
+impl<P, T, const I: usize> sealed::Path for Collection<P, T, I> {}
+impl<P: Path, T: Model, const I: usize> Path for Collection<P, T, I>
+where
+    P::Target: Declared<T, I>,
+{
+    type Root = P::Root;
+    type Target = T;
+    fn edges(out: &mut Vec<Edge>) {
+        P::edges(out);
+        let link = P::Target::relation();
+        out.push(link.reverse);
+        out.extend(link.through);
+    }
+}
+impl<P: Path, T: HasColumns, const I: usize> Deref for Collection<P, T, I>
+where
+    P::Target: Declared<T, I>,
+{
+    type Target = T::PathColumns<Self>;
+    fn deref(&self) -> &Self::Target {
+        T::path_columns::<Self>()
+    }
+}
+impl<P: Path, T: HasColumns, const I: usize> Collection<P, T, I>
+where
+    P::Target: Declared<T, I>,
+{
+    pub fn any<F: Into<Filter<T>>>(
+        self,
+        condition: impl FnOnce(&T::Filters) -> F,
+    ) -> Filter<P::Root> {
+        wrap::<P>(P::Target::relation().filter(condition(T::filter_columns()).into(), None))
+    }
+    pub fn none<F: Into<Filter<T>>>(
+        self,
+        condition: impl FnOnce(&T::Filters) -> F,
+    ) -> Filter<P::Root> {
+        wrap::<P>(!P::Target::relation().filter(condition(T::filter_columns()).into(), None))
+    }
+    pub fn exists(self) -> Filter<P::Root> {
+        self.any(|_| Filter::all())
+    }
+    pub fn is_empty(self) -> Filter<P::Root> {
+        self.none(|_| Filter::all())
+    }
+    /// Count target identities, even when several link rows lead to one target.
+    pub fn count(self) -> Count<P, T, I> {
+        Count(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CountComparison {
+    pub op: Compare,
+    pub value: i64,
+    pub distinct: Option<&'static Field>,
+}
+
+/// A correlated collection size used in a predicate.
+pub struct Count<P, T, const I: usize>(Collection<P, T, I>);
+macro_rules! compare_count {
+    ($($name:ident => $op:ident),+) => {
+        impl<P: Path, T: Model, const I: usize> Count<P, T, I>
+        where P::Target: Declared<T, I>,
+        {
+            $(pub fn $name(self, value: i64) -> Filter<P::Root> {
+                wrap::<P>(P::Target::relation().filter(Filter::all(), Some((Compare::$op, value))))
+            })+
+        }
+    };
+}
+compare_count!(eq => Eq, ne => Ne, lt => Lt, lte => Lte, gt => Gt, gte => Gte);

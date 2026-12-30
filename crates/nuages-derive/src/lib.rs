@@ -1,6 +1,7 @@
 //! Derive the storage description, typed handles and selected inputs together.
 mod check;
 mod named;
+mod paths;
 mod projection;
 mod queryset;
 mod route;
@@ -519,11 +520,15 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut indexes = Vec::new();
     let mut conditional = Vec::new();
     let mut rules = Vec::new();
+    let mut paths = paths::Paths::default();
     let has_field = |key: &Ident| fields.named.iter().any(|f| f.ident.as_ref() == Some(key));
     let mut seen = BTreeSet::new();
     for attr in &input.attrs {
         if attr.path().is_ident("model") {
             attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("has_many") || meta.path.is_ident("many_to_many") {
+                    return paths.parse(meta);
+                }
                 if meta.path.is_ident("check") {
                     let content;
                     syn::parenthesized!(content in meta.input);
@@ -606,7 +611,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                         audit = true;
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `index(...)`, `unique(...)`, `unique_if(...)` and `check(...)`"
+                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `index(...)`, `unique(...)`, `unique_if(...)`, `check(...)`, `has_many(...)` and `many_to_many(...)`"
                     ))),
                 }
                 Ok(())
@@ -791,6 +796,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         let has_relation = !related.is_empty() || from_actor || on_delete.is_some();
         let set_null = on_delete.as_ref().is_some_and(|id| id == "SetNull");
         let has_delete = on_delete.is_some();
+        paths.field(ident, ty, &handle, has_delete)?;
         checks.push(quote_spanned! {ty.span()=>
             const _: () = {
                 assert!(#is_id == #store::KIND.is_key(), "id must be the only Key<Self> or UuidKey<Self>");
@@ -885,6 +891,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
     let handle_set = format_ident!("__Nuages{}Columns", model);
+    let (path_sets, path_columns) = paths.expand(&rt, model, vis, &handle_set);
     let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
     let cells = readable_types.iter().map(|(ident, ty, _)| {
         quote!(stringify!(#ident) => Some((::core::any::TypeId::of::<#ty>(), |row| &row.#ident)))
@@ -928,7 +935,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         const _: () = {
             #vis struct #handle_set { #(#handle_fields),* }
             #slots
+            #path_sets
             impl #rt::HasColumns for #model {
+                #path_columns
                 type Columns = #handle_set;
                 fn __cell(name: &str) -> Option<(::core::any::TypeId, fn(&Self) -> &dyn ::core::any::Any)> {
                     match name { #(#cells,)* _ => None }
