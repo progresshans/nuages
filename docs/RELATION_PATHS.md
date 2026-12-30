@@ -45,7 +45,7 @@ let stored = notebook.into_model();
 ## 부모별로 자식 조회 지정하기
 
 ```rust
-let tags = Tag::filter(|t| t.name.contains("Paper")).order_by(Tag::NAME.asc()).limit(2);
+let tags = Tag::filter(|t| t.name.contains("Paper")).order_by(|t| t.name.asc()).limit(2);
 let products = Product::prefetch(|p| p.tags.query(tags));
 let page = products.page(1, 20).await?;
 ```
@@ -55,3 +55,15 @@ let page = products.page(1, 20).await?;
 `with(|p| p.organization.query(organizations))`처럼 단일 참조에 자식 조건을 지정하면 대상이 조건에 맞지 않을 수 있어 필수 외래키도 `Option`으로 반환한다. `prefetch`로 읽어도 동일하다. 자식 모델의 접근 제한과 조직 조건은 부모가 없거나 자식 한도가 0이어도 적용된다.
 
 같은 경로에는 한 곳에서 자식 조회를 지정한다. 동일한 조회를 복제해서 다시 지정하면 한 번만 읽는다. 서로 다른 조건이나 범위를 지정하면 실행 전에 `Error::Invalid`를 반환한다. 분기한 조회는 다른 분기의 자식 조건을 바꾸지 않는다.
+
+## 자식의 일부 열만 선택하기
+
+```rust
+let labels = Tag::select::<NamedRef>().order_by(|t| t.name.asc()).limit(5);
+let products = Product::with(|p| p.category.query(Category::select::<NamedRef>()))
+    .prefetch(|p| p.tags.query(labels));
+```
+
+[Shop의 `NamedRef`](../examples/shop/src/catalog.rs)는 분류와 태그에서 표시용 ID와 이름만 읽는다. 이름 있는 자식 결과에는 단일 관계도 포함할 수 있다. 해당 결과에 여러 자식이 필요한 경우에는 모델 경로로 컬렉션을 따로 지정한다. 이미 선택한 하위 경로를 다른 결과 타입으로 덮어쓸 수 없다.
+
+자식의 입력·정렬·반환 열은 각각 접근 권한을 확인한다. 비공개 열이 있는 모델도 허용된 열만 선택할 수 있다. 선택한 결과에 키가 없을 때는 일괄 조회가 연결에 필요한 키를 따로 읽으며 결과 타입에 필드를 추가하지 않는다.

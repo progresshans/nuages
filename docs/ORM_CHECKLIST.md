@@ -25,7 +25,7 @@
 | Q08 | 단건 | 없음·1건·2건 이상을 구별한다. 키 조회도 기존 필터를 보존하고 one 중복이면 자식 조회를 생략한다 | [단건과 개수](../crates/nuages/src/data/execute.rs) · SQLite |
 | Q09 | 키 묶음 | 입력 순서·중복 유지. 누락과 비공개 행 모두 None. 빈 목록과 바인드 제한 경계도 확인한다 | [복수 키](../crates/nuages/src/resource/report.rs) · Supply |
 | Q10 | 결과 변환과 NULL | 원시 DB NULL·필드 누락·부모에 없는 관계·보이지 않는 자식의 표현을 구별한다 | [필드 선택](../crates/nuages/src/resource/report/typed.rs) · Agenda |
-| Q11 | 정렬 | order_by 교체, then_by 추가, clear_ordering 후 수신 경로의 기본값으로 복귀. 동점·NULL·문자열 정렬은 DB별 확인 | [정렬](../crates/nuages/src/data/selectors.rs) · 세 DB |
+| Q11 | 정렬 | order_by 교체, 튜플 동점 기준, clear_ordering 후 수신 경로의 기본값으로 복귀. 동점·NULL·문자열 정렬은 DB별 확인 | [정렬](../crates/nuages/src/data/selectors.rs) · 세 DB |
 | Q12 | 번호와 범위 | page(0)·size 0 거절. 다음 페이지 한 행과 선택 범위 구분. limit(0), 대체 limit/offset, 권한별 상한 확인 | [범위](../crates/nuages/src/data/rows.rs) · SQLite |
 | Q13 | 커서 | 키·필터·주체·조직·등록·정렬 변경과 호환성 검사. 동적 키를 보장할 수 없으면 거절한다 | [커서](../crates/nuages/src/resource/report/cursor.rs) · 세 DB |
 | Q14 | 필드 가림 | 닉네임·필터·정렬·집계·내보내기·관계 키가 모두 같은 공개 범위를 따른다 | [열 접근](../crates/nuages/src/resource/mask.rs) · Board |
