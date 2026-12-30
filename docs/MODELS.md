@@ -33,13 +33,13 @@ let card = cards.get(id).await?;
 
 | 필요한 결과 | 시작할 조회 | 실행 예 |
 | --- | --- | --- |
-| 직접 읽을 수 있는 저장 모델 | `Product::filter(…)` | `.first().await?`, `.get(id).await?`, `.limit(20).all().await?` |
-| 고정 열과 단일·다중 관계 | `Product::select::<ProductView>()` | `.page(1, 20).await?`로 부모를 먼저 정하고 [자식을 묶어 읽는다](#한-페이지에-관계를-연결하기). |
+| 직접 읽을 수 있는 저장 모델 | `Product::filter(…)` | `.first().await?`, `.get(id).await?`, `.limit(20).await?` |
+| 고정 열과 단일·다중 관계 | `Product::select::<ProductView>()` | `.page((1, 20)).await?`로 부모를 먼저 정하고 [자식을 묶어 읽는다](#한-페이지에-관계를-연결하기). |
 | 사용자마다 보이는 열이 다른 목록 | `view.objects()` 또는 `db.resource::<Product>(name)?` | `.page(1).await?`가 공개된 JSON과 행별 필드 생략을 보존한다. |
 | 직원 보고서의 고정 열 | `STOCK.read(db)?.select::<StockLine>()` | `.page(1).await?` 또는 등록된 크기 안에서 `.limit(10).all().await?`로 읽는다. [고정 열의 조건](#권한을-적용한-열-선택과-집계) |
 | 그룹과 지표 | 조건을 정한 조회의 `.group_by(keys).annotate(metrics)` | [결과 정렬과 조건](#조건부-집계와-상위-그룹)을 더한 뒤 `.all().await?` 또는 `.page(…)`로 읽는다. |
 
-`QuerySet<M>`은 모델 조회, 권한 조회와 선택 결과가 공유하는 실제 구조체다. 기존 타입 이름 `Query<M>`은 일반 저장 조회를 가리킨다. 실행할 때는 `limit(20).await?`처럼 범위를 소유한 채 기다리거나 `.all().await?`로 범위를 빌린다. 전자는 계획을 소비한다. 두 경우 모두 다음 페이지용 행을 요청하지 않는다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
+`QuerySet<M>`은 모델 조회, 권한 조회와 선택 결과가 공유하는 실제 구조체다. 일반 저장 조회는 `QuerySet<M>`만 적는다. 리소스와 결과 타입은 원래 소스와 출력 형태를 타입 인자로 유지한다. 실행할 때는 `limit(20).await?`처럼 범위를 소유한 채 기다리거나 `.all().await?`로 범위를 빌린다. 전자는 계획을 소비한다. 두 경우 모두 다음 페이지용 행을 요청하지 않는다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
 
 ### 현재 앱과 트랜잭션 고르기
 
@@ -203,7 +203,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 ```rust
 let mut tx = app.transaction().await?;
 tx.scope(org)?;
-let rows = tx.page(&Query::new(Filter::all()).order_by_expr(Product::ID.asc()), 1, 20).await?;
+let rows = tx.page(&Product::order_by(|p| p.id.asc()), 1, 20).await?;
 tx.commit().await?;
 ```
 
@@ -626,7 +626,7 @@ report.commit().await?;
 
 #### 등록한 크기 안에서 페이지 선택하기
 
-저장 모델의 `query.page(2, 5)`는 5건씩 두 번째 페이지를 요청한다. 권한이 있는 리소스는 `items.page(2)`로 등록한 기본 크기를 쓰고, `items.page((2, 5))`로 이번 조회에서만 더 작은 단위를 지정할 수 있다. 키와 함께 읽는 `load_page`, 열이나 고정 타입을 선택한 페이지, 그룹 결과에도 같은 인자를 쓴다. 커서는 기존 정렬과 범위에 묶인 별도 호출이다.
+저장 모델의 `query.page((2, 5))`는 5건씩 두 번째 페이지를 요청한다. 권한이 있는 리소스는 `items.page(2)`로 등록한 기본 크기를 쓰고, `items.page((2, 5))`로 이번 조회에서만 더 작은 단위를 지정할 수 있다. 키와 함께 읽는 `load_page`, 열이나 고정 타입을 선택한 페이지, 그룹 결과에도 같은 인자를 쓴다. 커서는 기존 정렬과 범위에 묶인 별도 호출이다.
 
 `PageRequest { number, size }`로도 전달할 수 있다. [Board의 내 글](../examples/board/src/views.rs)은 `/api/mine/?page=2&size=5`를 이 값으로 변환한다. 이 앱이 정한 최대 크기는 10이다. 크기를 생략하면 10건이 기준이고, 0이나 10을 넘는 수를 보내면 400으로 응답한다. 요청한 페이지 크기로 건너뛸 항목 수를 계산한다. [일반 목록과 보고서 비교](../crates/nuages/tests/storage/resource_reads/leaf.rs)
 
@@ -652,15 +652,15 @@ struct Product {
     price: i64,
 }
 
-async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
-    let query = Product::filter(|p| p.is_active & p.stock.gt(0))
+async fn available() -> Result<Vec<Product>> {
+    Product::filter(|p| p.is_active & p.stock.gt(0))
         .order_by(|p| p.price)
-        .limit(20);
-    tx.all(&query).await
+        .limit(20)
+        .await
 }
 ```
 
-`p`는 모델의 열을 모은 값이다. `p.stock.gt(0)`은 DB에서 평가할 조건을 만든다. 클로저는 쿼리를 구성할 때 한 번 호출되고 행을 읽지 않는다. `tx.all`에서 권한과 조직 범위를 적용한 뒤 가격이 높은 순으로 최대 20행을 읽는다.
+`p`는 모델의 열을 모은 값이다. `p.stock.gt(0)`은 DB에서 평가할 조건을 만든다. 클로저는 쿼리를 구성할 때 한 번 호출되고 행을 읽지 않는다. `await`할 때 현재 실행 범위에서 권한과 조직을 확인한 뒤 가격이 높은 순으로 최대 20행을 읽는다.
 
 | 하려는 일 | 작성법 |
 | --- | --- |
@@ -703,7 +703,7 @@ let total = tx.count(&base).await?;
 
 `limit(0)`은 권한 검사를 거쳐 빈 결과를 돌려준다. `offset(n)`만 지정하면 처음 n행을 건너뛴 뒤 나머지를 읽는다. 두 인자는 `u32`이며 호출 순서를 바꿔도 같다. 각각 다시 지정하면 해당 값만 교체한다.
 
-첫 제한을 지정하면 [읽기 전용 범위](../crates/nuages/src/data/rows.rs)인 `BoundedRows<M>`이 된다. `all`, `stream`, `preview_all`에만 전달할 수 있다. 전체 건수·집계·수정이나 다른 페이지에는 원래의 `Query<M>`을 사용한다. 투영과 그룹 조회는 각자 결과에 맞는 제한을 제공한다.
+첫 제한을 지정하면 [읽기 전용 범위](../crates/nuages/src/data/rows.rs)인 `BoundedRows<M>`이 된다. `all`, `stream`, `preview_all`에만 전달할 수 있다. 전체 건수·집계·수정이나 다른 페이지에는 원래의 `QuerySet<M>`을 사용한다. 투영과 그룹 조회는 각자 결과에 맞는 제한을 제공한다.
 
 다음 페이지가 필요한 화면은 기존처럼 `page`로 한 행을 더 요청한다. 다음은 이름에 `rust`가 들어가는 태그의 첫 페이지다.
 
@@ -757,7 +757,7 @@ let cards = Product::select::<ProductView>().available().order_by(|p| p.price);
 let budget_card = cards.refine(Product::PRICE.lt(100)).first().await?;
 ```
 
-`QuerySet<Product>`와 기존 `Query<Product>`는 같은 타입이다. 매크로가 `ProductQueries`라는 확장 트레이트와 모델에서 바로 호출하는 함수를 만든다. 다른 모듈에서 `.available()`처럼 이어 쓰려면 그 모듈에 `use crate::catalog::ProductQueries;`처럼 정의한 트레이트를 가져온다. `Product::available()`에는 모델만 있으면 된다.
+매크로가 `ProductQueries`라는 확장 트레이트와 모델에서 바로 호출하는 함수를 만든다. 다른 모듈에서 `.available()`처럼 이어 쓰려면 그 모듈에 `use crate::catalog::ProductQueries;`처럼 정의한 트레이트를 가져온다. `Product::available()`에는 모델만 있으면 된다.
 
 - 메서드는 같은 공개 범위로 선언하고 `self`를 받아 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
 - 본문에서 `self.filter`, `self.filter_expr`, `self.order_by`, `self.order_by_expr`와 정렬 클로저를 조합한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
@@ -768,7 +768,7 @@ let budget_card = cards.refine(Product::PRICE.lt(100)).first().await?;
 
 ### 조회 분기와 SQL 미리보기
 
-`Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`는 조건을 추가하고 `order_by`는 정렬을 교체한다. `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
+`Model::query()`는 저장 모델에서 `QuerySet::new(Filter::all())`로 시작한다. `filter`는 조건을 추가하고 `order_by`는 정렬을 교체한다. `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
 
 ```rust
 let all = Tag::query().order_by_expr(Tag::ID.desc());
@@ -1218,14 +1218,14 @@ if let Some(after) = first.next.as_deref() {
 [관계 조회](../crates/nuages/src/data/query/relations.rs)는 저장 서비스에서 등록과 조직을 확인한 부모·자식 쿼리를 받는다. `project`에는 공개한 열이나 그 튜플을 넘긴다. 결과 타입도 같은 구조다. 모델 전체를 다시 만드는 과정이 없다.
 
 ```rust
-let shows = Query::new(Show::OPEN.eq(true)).order_by_expr(Show::PRIORITY.asc());
-let speakers = Query::new(Speaker::LISTED.eq(true));
+let shows = QuerySet::new(Show::OPEN.eq(true)).order_by_expr(Show::PRIORITY.asc());
+let speakers = QuerySet::new(Speaker::LISTED.eq(true));
 let page = tx.join_page(
     shows.project((Show::ID, Show::NAME)),
     Show::LEAD, speakers.project(Speaker::NAME), 1, 20,
 ).await?;
 let ids: Vec<_> = page.items.iter().map(|((id, _), _)| *id).collect();
-let tickets = Query::new(Ticket::VALID.eq(true)).order_by_expr(Ticket::SEAT.asc());
+let tickets = QuerySet::new(Ticket::VALID.eq(true)).order_by_expr(Ticket::SEAT.asc());
 let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT)).await?;
 ```
 
@@ -1297,7 +1297,7 @@ let result = threads.prefetch(tags, ArticleTag::POST, 5).await?.into_page();
 | 조회 경로 | 호출 | 선택할 수 있는 값 |
 | --- | --- | --- |
 | 리소스의 `ReadScope` | [`scope.select::<StockLine>().page(number)`](API.md#보이는-열을-구조체로-읽기) | 현재 리소스와 사용자가 읽을 수 있는 고정된 로컬 열. 행별 생략이나 중첩 응답이 필요하면 `scope.page(number)`를 쓴다. |
-| 직접 접근이 가능한 모델의 `Query` | `query.select::<Message>().page(number, size)` | 모델의 일반 열과 명시한 관계. 관계를 포함할 때는 연결 모델과 대상도 직접 읽을 수 있어야 한다. |
+| 직접 접근이 가능한 모델의 `QuerySet` | `query.select::<Message>().page((number, size))` | 모델의 일반 열과 명시한 관계. 관계를 포함할 때는 연결 모델과 대상도 직접 읽을 수 있어야 한다. |
 
 - `select::<T>().first()`는 부모를 최대 한 행 읽고 `one()`은 최대 두 행으로 중복을 확인한다. [관계가 있는 결과](../crates/nuages/tests/storage/relations/named.rs)에서 `one()`은 여러 부모가 일치하면 자식 조회를 시작하지 않는다. `get(id)`는 기존 조건을 유지한다. 리소스에서 키를 조회하려면 해당 키에도 접근할 수 있어야 한다.
 - `select::<T>().offset(10).limit(20).all()`은 요청한 부모 범위만 가져온다. `page(…)`는 다음 페이지 여부를 확인하려고 부모를 한 행 더 읽을 수 있다. 관계가 있는 저장 모델은 부모에 먼저 범위를 적용한 뒤 선택된 부모의 자식만 읽는다. 저장 모델은 `all()`로 전체를 읽을 수 있다. 리소스에서는 등록한 페이지 크기 이하의 `limit`을 명시해야 한다.
@@ -1357,14 +1357,14 @@ let page = products.page_as::<ProductCard>(&mut tx, 1, 20).await?;
 - `column`은 다른 이름의 모델 필드를 선택한다. 기본값은 Rust 타입을 그대로 유지한다. `display`를 선택한 필드만 문자열로 변환한다. [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 같은 이름의 다섯 열을 선택하고 내부 제출 키를 읽지 않는다.
 - `one`은 부모의 참조를 따라 LEFT JOIN한다. 참조가 없거나 대상이 조건을 통과하지 못하면 `None`이다. 별도 결과 타입 `Person`에서 이름을 `Option<String>`으로 선언했다면 이름이 NULL인 행은 `Some(Person { name: None })`으로 구분된다.
 - `many = Ticket, via = show`는 자식의 `show` 참조를 기준으로 묶는다. `through(ProductTag, product, tag)`는 연결 모델, 부모를 가리키는 필드, 대상을 가리키는 필드 순서다. 현재 페이지에 속한 부모 키로 묶음 조회하며 일치하는 자식이 없으면 빈 벡터다. 한 페이지가 바인딩 한도 안에 들면 상품과 분류는 SQL 한 번, 태그 목록은 추가 한 번이다.
-- 관계 대상의 기본 쿼리는 해당 모델의 `query()`다. 연결 모델의 기본 쿼리도 마찬가지다. 추가 조건과 정렬은 아래처럼 `Query<T>`를 돌려주는 인자 없는 함수로 지정한다. 대상의 순서와 연결 모델의 순서는 [기존 관계 조회](#한-페이지에-관계를-연결하기)와 같다. 부모 쿼리에서 사용한 별도 조건이 대상 모델에 자동 전파되지는 않는다.
+- 관계 대상의 기본 쿼리는 해당 모델의 `query()`다. 연결 모델의 기본 쿼리도 마찬가지다. 추가 조건과 정렬은 아래처럼 `QuerySet<T>`를 돌려주는 인자 없는 함수로 지정한다. 대상의 순서와 연결 모델의 순서는 [기존 관계 조회](#한-페이지에-관계를-연결하기)와 같다. 부모 쿼리에서 사용한 별도 조건이 대상 모델에 자동 전파되지는 않는다.
 
 ```rust
-fn visible_tags() -> Query<Tag> {
+fn visible_tags() -> QuerySet<Tag> {
     Tag::filter(|t| t.name.ne(String::new())).order_by(|t| t.name.asc())
 }
 
-fn ordered_links() -> Query<ProductTag> {
+fn ordered_links() -> QuerySet<ProductTag> {
     ProductTag::query().order_by(|l| l.id)
 }
 
@@ -1499,7 +1499,7 @@ let rows = lines.project((rate.clone(), left))
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.
 
 ```rust
-let available = Query::new(Event::ID.eq(event_id)).filter_expr(Event::REMAINING.gt(0));
+let available = QuerySet::new(Event::ID.eq(event_id)).filter_expr(Event::REMAINING.gt(0));
 let matched = tx.update_where(&available, vec![
     Event::REMAINING.set_expr(Event::REMAINING.expr() - 1),
     Event::USED.set_expr(Event::USED.expr() + 1),
@@ -1521,7 +1521,7 @@ let talks = Talk::filter(|t| t.visible);
 let (totals, groups) = tx.run(async {
     let totals = talks.aggregate(|t| (t.id.count(), t.price.sum())).await?;
     let t = Talk::cols();
-    let groups = talks.group_by(t.rating).annotate(t.id.count()).page(1, 20).await?;
+    let groups = talks.group_by(t.rating).annotate(t.id.count()).page((1, 20)).await?;
     Ok((totals, groups))
 }).await?;
 ```
@@ -1531,7 +1531,7 @@ let (totals, groups) = tx.run(async {
 [행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
 
 ```rust
-let visible = Query::new(Talk::VISIBLE.eq(true));
+let visible = QuerySet::new(Talk::VISIBLE.eq(true));
 let totals = (
     Talk::ID.count().named("talks"),
     Talk::PRICE.sum().named("total"),
