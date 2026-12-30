@@ -1,8 +1,10 @@
 //! Typed reductions. Values are aggregated at the source row's grain.
 //! A group key and its metrics share the same scoped WHERE expression.
 use super::{
-    Column, Field, Filter, Kind, Marker, Model, Node, Ordered, Query, Row, Sql, Store, ValueExpr,
-    change::readable, db, ident, predicate, relations,
+    Column, Field, Filter, Kind, Marker, Model, Node, Ordered, Query, Row, Sql, SqlFunction, Store,
+    ValueExpr,
+    change::{read_result, readable},
+    db, ident, predicate, relations,
 };
 use crate::{Decimal, Error, Result, data::Transaction, db::Dialect};
 use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
@@ -47,6 +49,7 @@ impl<T: Summable> Summable for Option<T> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Reduction {
+    Function(SqlFunction),
     Count,
     Sum,
     Average,
@@ -172,13 +175,20 @@ impl<M: Model> Term<M> {
             return Err(Error::Invalid("document aggregation"));
         }
         sql.push(match op {
-            Reduction::Count => "COUNT(",
-            Reduction::Sum => "SUM(",
-            Reduction::Min => "MIN(",
-            Reduction::Max => "MAX(",
+            Reduction::Function(function) => function.identifier(dialect)?,
+            Reduction::Count => "COUNT",
+            Reduction::Sum => "SUM",
+            Reduction::Min => "MIN",
+            Reduction::Max => "MAX",
             Reduction::Average => return Err(Error::Internal),
-        });
-        if self.spec.distinct && matches!(op, Reduction::Count | Reduction::Sum) {
+        })
+        .push("(");
+        if self.spec.distinct
+            && matches!(
+                op,
+                Reduction::Count | Reduction::Sum | Reduction::Function(_)
+            )
+        {
             sql.push("DISTINCT ");
         }
         if let Some(condition) = &input.filter {
@@ -359,6 +369,22 @@ impl<M: Model, T: Store + 'static> ValueExpr<M, T> {
             read,
             model: PhantomData,
         }
+    }
+}
+
+/// A reduction over a computed value, including an application-declared
+/// aggregate. This is the same measure type used by group and window queries.
+pub type ComputedMeasure<M, T> = Measure<M, T, AggregateInput<M>>;
+
+impl SqlFunction {
+    #[doc(hidden)]
+    pub fn aggregate<M: Model, T: Store + 'static, R: Store>(
+        self,
+        input: impl Into<ValueExpr<M, T>>,
+    ) -> ComputedMeasure<M, R> {
+        input
+            .into()
+            .reduce(Reduction::Function(self), read_result::<R>)
     }
 }
 

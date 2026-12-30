@@ -984,7 +984,7 @@ let rows = query
 - `starts_with`와 `ends_with`는 대소문자를 구분해 문자열의 시작과 끝을 검사한다. `%`와 `_`를 문자 그대로 찾는다. 빈 문자열은 NULL을 제외한 모든 값과 일치하고, NULL과의 비교는 미정이다. 계산식에서도 `s.title.lower().contains("rust")`처럼 검색할 수 있다.
 - `position`은 대소문자를 구분하는 첫 일치 위치를 1부터 세고, 없으면 0을 반환한다. `%`와 `_`도 문자 그대로 찾는다. `substr(start, count)`의 시작 위치도 1부터다. 길이가 0이면 빈 문자열이다. 시작 위치 0은 오류이며 PostgreSQL의 두 인자는 부호 있는 32비트 정수 범위여야 한다.
 - `concat`과 `replace`는 같은 모델의 필수 문자열 열·계산식 또는 문자열 값을 받는다. 빈 문자열을 찾는 치환은 원래 값을 유지한다. 첫 열이 SQL NULL이면 결과도 NULL이다. [세 DB 문자 처리 사례](../crates/nuages/tests/storage/expr_update/scalar/text.rs)
-- 앱 고유의 변환은 아래와 같이 타입이 있는 표현식을 반환하는 함수로 조합한다. 호출은 쿼리를 구성할 때 끝나고 실제 문자열은 DB에서 계산한다. 이 API는 서버의 사용자 정의 함수 설치, 임의 함수명이나 원시 SQL 삽입을 제공하지 않는다.
+- 앱 고유의 변환은 아래처럼 타입이 있는 표현식을 반환하는 함수로 조합한다. 호출은 쿼리를 구성할 때 끝나고 실제 문자열은 DB에서 계산한다. DB에 이미 있는 연산은 [함수와 집계로 선언](DB_FUNCTIONS.md)할 수 있다.
 
 ```rust
 fn ticket_label<M>(title: ValueExpr<M, String>) -> ValueExpr<M, String> {

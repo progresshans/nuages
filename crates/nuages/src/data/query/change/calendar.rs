@@ -134,22 +134,6 @@ macro_rules! duration {
     ($ty:ty, $name:ident) => {
         difference!($ty, $name, i64);
         difference!(Option<$ty>, $name, Option<i64>);
-
-        impl<M> From<$ty> for ValueExpr<M, Option<$ty>> {
-            fn from(value: $ty) -> Self {
-                Self::literal(Some(value))
-            }
-        }
-        impl<M> From<ValueExpr<M, $ty>> for ValueExpr<M, Option<$ty>> {
-            fn from(value: ValueExpr<M, $ty>) -> Self {
-                Self::new(value.node)
-            }
-        }
-        impl<M: Model> From<Column<M, $ty>> for ValueExpr<M, Option<$ty>> {
-            fn from(column: Column<M, $ty>) -> Self {
-                column.expr().into()
-            }
-        }
     };
 }
 duration!(Date, days_since);

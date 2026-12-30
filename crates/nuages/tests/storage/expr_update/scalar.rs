@@ -1,5 +1,6 @@
 //! The same expression is selected, filtered, ordered and written.
 use super::*;
+mod functions;
 mod text;
 
 #[derive(Model)]
@@ -42,7 +43,8 @@ fn net() -> ValueExpr<Line, i64> {
     (Line::UNITS.expr() * Line::PRICE.expr() - Line::DISCOUNT.expr().coalesce(0)).named("net")
 }
 
-pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result<()> {
+pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &str) -> Result<()> {
+    functions::exercise(app, event, engine).await?;
     text::exercise(app, event).await?;
     let mut other = app.transaction().await?;
     let neighbor = other
