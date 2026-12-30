@@ -1,4 +1,7 @@
 """Manual release measurements from the workspace's existing verify binaries."""
+from contextlib import ExitStack
+from functools import cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -254,12 +257,15 @@ CASES = [
 ]
 
 
-def run_case(binary, case, marker, engine, url, parse, *, manual=True):
+def measure_case(binary, case, marker, engine, url, parse, *, manual=True, parameters=None, detail=""):
     # Rust's sqlite isolation guard and Python's helper must agree on the
     # system temporary root. Do not inherit application or provider settings.
     env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TMPDIR": tempfile.gettempdir(),
            "DATABASE_URL": url, "NUAGES_TEST_ENGINE": engine}
-    print(f"Running {case} ({engine})", flush=True)
+    if parameters:
+        env.update(parameters)
+    label = f"{case} {detail}".rstrip()
+    print(f"Running {label} ({engine})", flush=True)
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
     mode = ["--ignored"] if manual else []
@@ -273,13 +279,82 @@ def run_case(binary, case, marker, engine, url, parse, *, manual=True):
     # libtest can return zero for a missing name. With --nocapture the first
     # measurement can share a line with the test name. Never echo raw output.
     if result.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in result.stdout:
-        raise RuntimeError(f"{engine} {case}: expected one passing measurement, exit {result.returncode}")
+        raise RuntimeError(f"{engine} {label}: expected one passing measurement, exit {result.returncode}")
     try:
         lines = result.stdout.replace(f"test {case} ... ", "\n", 1).splitlines()
         metrics = parse(engine, [s[len(marker)+1:] for s in lines if s.startswith(marker + " ")])
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
-        raise RuntimeError(f"{engine} {case}: incomplete or invalid metrics") from None
+        raise RuntimeError(f"{engine} {label}: incomplete or invalid metrics") from None
+    return metrics, elapsed, cpu
+
+
+def run_case(binary, case, marker, engine, url, parse, *, manual=True):
+    metrics, elapsed, cpu = measure_case(binary, case, marker, engine, url, parse, manual=manual)
     return f"Test process wall {elapsed:.2f}s, CPU {cpu:.2f}s.\n\n{metrics}"
+
+
+@cache
+def peer_checksum(shape, accessed, label_bytes):
+    digest = hashlib.sha256()
+    for position in range(1, accessed + 1):
+        digest.update(position.to_bytes(8, "big"))
+        ordinal = position if shape == "unique" else 0
+        for part in range(label_bytes // 64):
+            block = hashlib.sha256(f"{ordinal}:{part}".encode("ascii")).hexdigest()
+            digest.update(block.encode("ascii"))
+    return digest.hexdigest()
+
+
+def peer_metrics(engine, lines, mode, shape, accessed):
+    require(len(lines) == (1 if mode == "seed" else 2))
+    data = json.loads(lines[0])
+    require(data["mode"] == mode and data["engine"] == engine)
+    parents, width = count(data["parents"]), count(data["label_bytes"])
+    require(parents == 512 and width == 4096)
+    if mode == "seed":
+        return parents
+    require(data["shape"] == shape and count(data["accessed"]) == accessed)
+    require(count(data["samples"]) == 3 and data["checksum"] == peer_checksum(shape, accessed, width))
+    prefix, separator, value = lines[1].partition("=")
+    require(prefix == "peak_rss_bytes" and separator and value.isascii() and value.isdecimal())
+    peak = int(value)
+    sql, fetches, rows, binds, elapsed = (count(data[key]) for key in
+        ("statements", "fetches", "rows", "binds", "median_ns"))
+    require(sql == fetches > 0 and rows >= parents and min(peak, elapsed, binds) > 0)
+    return [shape, f"{accessed}/{parents}", mode, sql, rows, binds, f"{elapsed/1e6:.3f}",
+            f"{peak/2**20:.2f}"]
+
+
+def peer_cost(binary, name, engine, isolated):
+    # Each reader reopens the same migration project and seeded database.
+    # The private project owns SQLite. Server databases use the ordinary
+    # short-lived test credential and are removed after all readers exit.
+    with ExitStack() as stack:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="nuages-peer-"))).resolve()
+        (root / ".nuages-peer-cost").touch(exist_ok=False)
+        url = "" if engine == "sqlite" else stack.enter_context(isolated(name))[0]
+
+        def sample(mode, shape="", accessed=0):
+            parameters = {"NUAGES_PEER_ROOT": str(root), "NUAGES_PEER_MODE": mode,
+                          "NUAGES_PEER_SHAPE": shape, "NUAGES_PEER_ACCESSED": str(accessed)}
+
+            def parse(backend, lines):
+                return peer_metrics(backend, lines, mode, shape, accessed)
+
+            detail = mode if mode == "seed" else f"{mode} {shape} {accessed}/{parents}"
+            return measure_case(binary, "peer_cost::measure", "NUAGES_BULK", engine, url, parse,
+                                parameters=parameters, detail=detail)[0]
+
+        parents = sample("seed")
+        results = [sample(mode, shape, accessed)
+                   for shape in ("shared", "unique")
+                   for accessed in (1, parents)
+                   for mode in ("single", "peers", "with", "prefetch")]
+    return ("512 products per slice, one shared brand or one per product. Each requested 4 KiB label "
+            "and its parent position were checked against an independent SHA-256 digest. "
+            "Median of 3 reads after warmup, including consumption in a pinned snapshot. "
+            "Peak RSS covers one fresh reader process per row, excluding setup in the seed process.\n\n" +
+            table(["Targets", "Accessed", "Mode", "SQL", "Rows", "Binds", "p50 ms", "Peak MiB"], results))
 
 
 def bulk(binaries):
@@ -317,6 +392,7 @@ def verify(binaries, engines, isolated):
             with isolated(name) as (url, _, _):
                 metrics = run_case(binaries[target], case, marker, engine, url, parse)
             report(f"{name} · {title} · verify", metrics)
+        report(f"{name} · related fields · verify", peer_cost(binaries["storage"], name, engine, isolated))
         if name == "sqlite":
             report("sqlite · bulk readers · verify", bulk(binaries))
             # Unit output is captured in the ordinary workspace run. Rerun
