@@ -551,6 +551,19 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             items.aggregate(c.id.count().filter(c.price.gt(0))).await,
             Err(Error::Forbidden)
         ));
+        // The hidden value only appears in a later function argument.
+        db_function! { Unless(i64, i64) -> Option<i64> { sql_name = "nullif" } }
+        db_aggregate! { FirstNote(String) -> Option<String> { sql_name = "min" } }
+        assert!(matches!(
+            items
+                .aggregate(Unless::call(c.units, c.price).count())
+                .await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.aggregate(FirstNote::call(c.note)).await,
+            Err(Error::Forbidden)
+        ));
         let conditional = ValueExpr::when(c.price.gt(0), c.units.expr(), ValueExpr::literal(0));
         assert!(matches!(
             items.aggregate(conditional.sum()).await,

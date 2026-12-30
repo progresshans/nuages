@@ -4,6 +4,8 @@ use std::ops::{Add, Mul, Sub};
 
 mod calendar;
 mod comparison;
+mod function;
+pub use function::SqlFunction;
 mod number;
 mod render;
 mod text;
@@ -23,6 +25,7 @@ pub(super) enum Node {
     Column(&'static Field),
     InvalidColumn,
     TextCall(Arc<text::Call>),
+    Function(Arc<function::Call>),
     Math(Arc<Node>, &'static str, Arc<Node>),
     Divide(Arc<Node>, Division, Arc<Node>),
     Number(Arc<Node>, Kind, number::Op),
@@ -150,20 +153,20 @@ impl<M, T: Ordered> ValueExpr<M, T> {
     }
 }
 
-// An integer can be promoted to a nullable operand without changing
-// its SQL representation. The opposite direction requires coalesce().
-impl<M> From<i64> for ValueExpr<M, Option<i64>> {
-    fn from(value: i64) -> Self {
+// A required operand can be passed to a nullable function argument
+// without changing its SQL representation. The reverse needs coalesce().
+impl<M, T: Store> From<T> for ValueExpr<M, Option<T>> {
+    fn from(value: T) -> Self {
         Self::literal(Some(value))
     }
 }
-impl<M> From<ValueExpr<M, i64>> for ValueExpr<M, Option<i64>> {
-    fn from(value: ValueExpr<M, i64>) -> Self {
+impl<M, T: Store> From<ValueExpr<M, T>> for ValueExpr<M, Option<T>> {
+    fn from(value: ValueExpr<M, T>) -> Self {
         Self::new(value.node)
     }
 }
-impl<M: Model> From<Column<M, i64>> for ValueExpr<M, Option<i64>> {
-    fn from(column: Column<M, i64>) -> Self {
+impl<M: Model, T: Store + 'static> From<Column<M, T>> for ValueExpr<M, Option<T>> {
+    fn from(column: Column<M, T>) -> Self {
         column.expr().into()
     }
 }
@@ -275,6 +278,15 @@ macro_rules! decimal_op {
 decimal_op!(Add, add, "+");
 decimal_op!(Sub, sub, "-");
 
+// A database extension can violate its declared nullability. Reject the
+// unexpected NULL before a permissive decoder can turn it into zero or "".
+pub(super) fn read_result<T: Store>(row: &Row, alias: &str) -> Result<T> {
+    if !T::NULLABLE && row.0.is_null(alias)? {
+        return Err(Error::Storage);
+    }
+    T::read(row, alias)
+}
+
 pub(super) fn readable<M: Model>(field: &'static Field) -> Result<()> {
     registered::<M>(field)?;
     if !M::COLUMNS.contains(&field.column) {
@@ -314,6 +326,7 @@ impl Node {
             Self::InvalidColumn => Err(Error::Invalid("expression column")),
             Self::Column(source) => field(source),
             Self::TextCall(call) => call.visit_local(field),
+            Self::Function(call) => call.visit_local(field),
             Self::Math(a, _, b)
             | Self::Divide(a, _, b)
             | Self::Coalesce(a, b)

@@ -66,11 +66,14 @@ pub use named::{BatchResult, FlatProjection, ProjectionDefault, ProjectionFields
 pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
+#[doc(hidden)]
+pub use query::SqlFunction;
 pub use query::{
-    Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,
-    Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure, MeasureOrder, Measures,
-    Order, Ordered, Page, Projection, Query, QueryLiteral, Ranked, Ranking, RelatedPage, Rows,
-    Selection, Summable, ValueExpr, Window, WindowExpr, WindowFunctions, WindowRow, WindowRows,
+    Annotations, Assignment, Average, Column, Compare, ComputedMeasure, Correlated, CursorKey,
+    CursorPage, Filter, Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure,
+    MeasureOrder, Measures, Order, Ordered, Page, Projection, Query, QueryLiteral, Ranked, Ranking,
+    RelatedPage, Rows, Selection, Summable, ValueExpr, Window, WindowExpr, WindowFunctions,
+    WindowRow, WindowRows,
 };
 pub use query::{BatchProjection, JsonLookup};
 pub(crate) use query::{BoundMeasures, JoinedLeaf, ListWindow, ReadColumns, SelectedRow, scalar};
