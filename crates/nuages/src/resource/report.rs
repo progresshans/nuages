@@ -249,7 +249,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         }
         let mut query = resource
             .query_with_order(actor, order)?
-            .filter(filter.clone());
+            .filter_expr(filter.clone());
         let mut inputs = Inputs::default();
         inputs.require::<M, Site>(&mut query, fields);
         Ok(Self {
