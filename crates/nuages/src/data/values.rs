@@ -124,8 +124,8 @@ impl<M, S, Q> ValueRows<M, S, Q> {
 impl<M: Model, S, Q: QueryScope<M>> QuerySource<M> for ValueRows<M, S, Q> {}
 
 impl<M: Model, S, Q: QueryScope<M>> QueryScope<M> for ValueRows<M, S, Q> {
-    fn filter(mut self, condition: impl Into<Filter<M>>) -> Self {
-        self.source.query = self.source.query.filter(condition);
+    fn filter_expr(mut self, condition: impl Into<Filter<M>>) -> Self {
+        self.source.query = self.source.query.filter_expr(condition);
         self
     }
 

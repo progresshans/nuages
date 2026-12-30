@@ -451,7 +451,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let criteria = self.criteria(&ctx.query, admin, Some(ctx))?;
         let mut query = self.query_with_order(ctx.actor(), criteria.order.as_slice())?;
         for filter in criteria.filters {
-            query = query.filter(filter);
+            query = query.filter_expr(filter);
         }
         Ok((query, criteria.inputs))
     }

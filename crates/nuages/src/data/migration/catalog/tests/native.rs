@@ -190,11 +190,11 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
     assert_eq!(three.amount.scaled(), 999_999_999_999_999_999);
     assert!(three.payload.as_ref().unwrap().as_value().is_null());
     let matching = Edition::filter(|e| e.active)
-        .filter(c.amount.lt("0.0000".parse::<Price>()?))
-        .filter(c.issued_on.eq(one.issued_on))
-        .filter(c.reading_time.eq(one.reading_time))
-        .filter(c.received_at.eq(one.received_at))
-        .filter(c.returned_at.eq(one.returned_at));
+        .filter_expr(c.amount.lt("0.0000".parse::<Price>()?))
+        .filter_expr(c.issued_on.eq(one.issued_on))
+        .filter_expr(c.reading_time.eq(one.reading_time))
+        .filter_expr(c.received_at.eq(one.received_at))
+        .filter_expr(c.returned_at.eq(one.returned_at));
     let rows = mapped.all(&matching).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, one.id);

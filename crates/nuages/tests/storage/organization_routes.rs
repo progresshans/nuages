@@ -771,7 +771,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     ));
     assert_eq!(
         cmd.resource::<Story>(name)?
-            .filter(Story::LIVE.eq(false))
+            .filter_expr(Story::LIVE.eq(false))
             .count()
             .await?,
         0

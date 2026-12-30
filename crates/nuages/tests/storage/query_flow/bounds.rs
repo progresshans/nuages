@@ -83,15 +83,15 @@ pub(super) async fn seed(app: &Application) -> Result<()> {
         .await?;
     }
     let base = Score::query()
-        .filter(Score::scope(None))
-        .filter(Score::PUBLISHED);
+        .filter_expr(Score::scope(None))
+        .filter_expr(Score::PUBLISHED);
     let zero = Score::POINTS.eq(Some(0));
-    let nonzero = ordered(base.clone().filter(!zero.clone()), Score::POINTS.asc());
+    let nonzero = ordered(base.clone().filter_expr(!zero.clone()), Score::POINTS.asc());
     assert_eq!(
         nonzero.project(Score::BIB).all(&mut tx).await?,
         [12, 13, 16]
     );
-    let eligible = base.exclude(zero);
+    let eligible = base.exclude_expr(zero);
     let key = CursorKey::generate()?;
     for (order, expected) in orders() {
         let rows = ordered(eligible.clone(), order);
@@ -128,7 +128,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     assert_eq!(nonzero.project_page(Score::BIB, 2).await?.items, [16]);
     drop(nonzero);
 
-    let mut eligible = source.select::<Runner>().exclude(zero);
+    let mut eligible = source.select::<Runner>().exclude_expr(zero);
     let key = CursorKey::generate()?;
     for (order, expected) in orders() {
         let mut rows = ordered(eligible.refine(Filter::all()), order);

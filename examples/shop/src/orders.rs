@@ -93,12 +93,12 @@ impl PlaceOrder {
 #[queryset(Purchase)]
 impl PurchaseQueries {
     pub(crate) fn owned_by(self, buyer: Ref<User>) -> Self {
-        self.filter_with(|p| p.buyer.eq(buyer))
+        self.filter(|p| p.buyer.eq(buyer))
     }
 
     pub(crate) fn unacknowledged(self) -> Self {
         // NULL on older purchases and explicit false both mean pending.
-        self.exclude_with(|p| p.buyer_acknowledged.eq(Some(true)))
+        self.exclude(|p| p.buyer_acknowledged.eq(Some(true)))
     }
 }
 
@@ -176,7 +176,7 @@ pub(crate) async fn reserve(
     // The membership lock serializes requests by this buyer in this org.
     // The unique constraint independently protects the persisted receipt.
     let previous =
-        Purchase::owned_by(member.user).filter_with(|p| p.key_hash.eq(intent.key_hash.clone()));
+        Purchase::owned_by(member.user).filter(|p| p.key_hash.eq(intent.key_hash.clone()));
     if let Some(order) = cmd.first(&previous).await? {
         if order.request_hash != intent.request_hash {
             return Err(Error::Conflict("idempotency_conflict"));

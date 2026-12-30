@@ -60,7 +60,7 @@ async fn acknowledge(mut ctx: Context) -> Result<Response> {
             // Use the host's projection and staff policy even for a replay.
             let item = cmd
                 .resource::<Notice>(NOTICES)?
-                .filter(Notice::PUBLISHED.eq(true))
+                .filter_expr(Notice::PUBLISHED.eq(true))
                 .get(notice)
                 .await?;
             if item["version"].as_i64().ok_or(Error::Forbidden)? != version.get() {

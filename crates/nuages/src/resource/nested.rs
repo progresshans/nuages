@@ -125,7 +125,7 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
             }
             let mut query = self.target_query(actor)?;
             if let Some(guard) = super::mask::visibility::<M, Site>(&[key]) {
-                query = query.filter(guard);
+                query = query.filter_expr(guard);
             }
             let rule =
                 super::mask::rule::<M, Site>().filter(|_| super::mask::needs_row::<M, Site>(key));
@@ -241,7 +241,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         for batch in keys.chunks(width) {
             // At most one row per supplied key. User page size must not
             // truncate the batch. Reserve both bound pagination arguments.
-            let selected = query.clone().filter(id.is_in(batch.iter().copied()));
+            let selected = query.clone().filter_expr(id.is_in(batch.iter().copied()));
             if let Some(selection) = &selection {
                 let page = selection
                     .page(conn, &selected, ListWindow::exact(batch.len() as u32, 0))

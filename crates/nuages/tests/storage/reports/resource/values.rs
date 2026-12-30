@@ -29,7 +29,7 @@ pub(super) async fn storage() -> Result<()> {
     assert_eq!((stats.statements, stats.rows_returned), (1, 1));
     assert_eq!(categories.clone().offset(1).limit(1).await?, ["B"]);
     assert!(categories.exists().await?);
-    assert!(!categories.filter_with(|i| i.units.gt(10)).exists().await?);
+    assert!(!categories.filter(|i| i.units.gt(10)).exists().await?);
     let nulls = Item::values(|i| i.reserve).distinct();
     assert_eq!(nulls.count().await?, 1);
     assert_eq!(nulls.all().await?, [None]);
