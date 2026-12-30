@@ -694,8 +694,17 @@ pub trait Model: Entity + Sized {
         async { Self::query().first().await }
     }
 
-    fn page(number: u32, size: u32) -> impl Future<Output = Result<Page<Self>>> + Send {
-        async move { Self::query().page(number, size).await }
+    /// Read a one-based page with the requested size and one-row lookahead.
+    fn page(page: (u32, u32)) -> impl Future<Output = Result<Page<Self>>> + Send {
+        async move { Self::query().page(page).await }
+    }
+
+    /// Continue from a signed position or pass (None, size) for the first page.
+    fn cursor_page(
+        key: &CursorKey,
+        page: (Option<&str>, u32),
+    ) -> impl Future<Output = Result<CursorPage<Self>>> + Send {
+        async move { Self::query().cursor_page(key, page).await }
     }
 
     /// Select a named projection, including explicitly requested relations.

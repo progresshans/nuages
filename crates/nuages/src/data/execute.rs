@@ -35,7 +35,8 @@ impl<M: Model> Query<M> {
         access(Snapshot, async |tx| tx.all(self).await).await
     }
 
-    pub async fn page(&self, number: u32, size: u32) -> Result<Page<M>> {
+    /// Read (page number, size), preserving the order and filters.
+    pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<M>> {
         access(Snapshot, async |tx| tx.page(self, number, size).await).await
     }
 
@@ -43,8 +44,7 @@ impl<M: Model> Query<M> {
     pub async fn cursor_page(
         &self,
         key: &CursorKey,
-        after: Option<&str>,
-        size: u32,
+        (after, size): (Option<&str>, u32),
     ) -> Result<CursorPage<M>> {
         access(Snapshot, async |tx| {
             tx.cursor_page(self, key, after, size).await
@@ -76,8 +76,7 @@ impl<M: Model> Query<M> {
     pub async fn project_page<S: Projected<M>>(
         &self,
         columns: S,
-        number: u32,
-        size: u32,
+        (number, size): (u32, u32),
     ) -> Result<Page<S::Output>> {
         access(Snapshot, async move |tx| {
             self.project(columns).page(tx, number, size).await
@@ -88,14 +87,13 @@ impl<M: Model> Query<M> {
     /// Choose this page's columns once, keeping the query's current order.
     pub fn project_page_with<S: Projected<M>>(
         &self,
-        number: u32,
-        size: u32,
+        page: (u32, u32),
         select: impl FnOnce(&M::Columns) -> S,
     ) -> impl Future<Output = Result<Page<S::Output>>> + Send
     where
         M: HasColumns,
     {
-        self.project_page(select(M::cols()), number, size)
+        self.project_page(select(M::cols()), page)
     }
 
     /// Read all groups in key order. Use [Self::group_by] for HAVING,
@@ -113,13 +111,9 @@ impl<M: Model> Query<M> {
         &self,
         keys: K,
         measures: A,
-        number: u32,
-        size: u32,
+        page: (u32, u32),
     ) -> Result<Page<(K::Output, A::Output)>> {
-        self.group_by(keys)
-            .annotate(measures)
-            .page(number, size)
-            .await
+        self.group_by(keys).annotate(measures).page(page).await
     }
 
     /// Keep this query's predicates and ordering when choosing a named result.
@@ -229,7 +223,8 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         self.rows(Bounds::default()).await
     }
 
-    pub async fn page(&self, number: u32, size: u32) -> Result<Page<V>> {
+    /// Read (page number, size), preserving the order and filters.
+    pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<V>> {
         access(Snapshot, async |tx| {
             self.source.page_as::<V>(tx, number, size).await
         })
@@ -241,8 +236,7 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     pub async fn cursor_page(
         &self,
         key: &CursorKey,
-        after: Option<&str>,
-        size: u32,
+        (after, size): (Option<&str>, u32),
     ) -> Result<CursorPage<V>>
     where
         V: FlatProjection<M>,

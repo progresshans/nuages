@@ -28,7 +28,7 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     assert_eq!(tickets[0].show.as_ref().unwrap().team.name, "A");
 
     let program = Show::prefetch(|s| (s.tickets, s.team)).with(|s| s.tickets.team);
-    let (page, stats) = measure_queries(program.page(1, 2)).await;
+    let (page, stats) = measure_queries(program.page((1, 2))).await;
     let page = page?;
     // Two parents + one lookahead, four tickets and one team.
     assert_eq!((stats.statements, stats.rows_returned), (3, 8));

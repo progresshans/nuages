@@ -122,7 +122,7 @@ pub(super) async fn selected(
     let first = assert_queries(3, programs.first()).await?.unwrap();
     assert_eq!(first.id, preview);
     assert_eq!(first.seats[0].number, "4");
-    let page = programs.clone().clear_ordering().page(1, 1).await?;
+    let page = programs.clone().clear_ordering().page((1, 1)).await?;
     assert!(page.has_next);
     assert_eq!(page.items[0].id, opening);
 

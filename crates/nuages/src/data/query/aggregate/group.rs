@@ -588,7 +588,7 @@ impl<M: Model, K: Projected<M>, A: Measures<M>> Groups<M, K, &Query<M>, A> {
     }
 
     /// Read a page of groups after HAVING, ranking and the overall cap.
-    pub async fn page(&self, number: u32, size: u32) -> Result<Page<(K::Output, A::Output)>> {
+    pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<(K::Output, A::Output)>> {
         crate::data::current::access(crate::db::TxMode::Snapshot, async |tx| {
             let query = tx.prepare(self.query)?;
             self.page_on(

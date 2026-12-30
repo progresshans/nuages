@@ -52,17 +52,17 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
         );
         let by_rating = talks.group_by(t.rating).annotate(metrics());
         assert_eq!(assert_queries(1, by_rating.all()).await?, groups);
-        let first = by_rating.page(1, 2).await?;
-        let last = talks.grouped_page(t.rating, metrics(), 2, 2).await?;
+        let first = by_rating.page((1, 2)).await?;
+        let last = talks.grouped_page(t.rating, metrics(), (2, 2)).await?;
         assert_eq!(first.items, groups[..2]);
         assert_eq!(last.items, groups[2..]);
         assert!(first.has_next && !last.has_next);
         // Storage projections support expressions as well as simple columns.
-        let page = talks.project_page_with(1, 2, |t| {
+        let page = talks.project_page_with((1, 2), |t| {
             (t.title, t.rating, t.title.length().named("letters"))
         });
         assert_eq!(assert_queries(1, page).await?, expected);
-        assert_eq!(talks.project_page(columns(), 1, 2).await?, expected);
+        assert_eq!(talks.project_page(columns(), (1, 2)).await?, expected);
         let computed = talks
             .group_by(t.rating.expr().coalesce(0))
             .annotate(t.id.count())
@@ -84,18 +84,18 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
                 Err(Error::Forbidden)
             ));
             assert!(matches!(
-                talks.project_page_with(1, 2, |t| t.cost).await,
+                talks.project_page_with((1, 2), |t| t.cost).await,
                 Err(Error::Forbidden)
             ));
             assert!(matches!(
-                talks.project_page_with(0, 1, |t| t.title).await,
+                talks.project_page_with((0, 1), |t| t.title).await,
                 Err(Error::Invalid("page"))
             ));
             assert!(matches!(
                 talks
                     .group_by(t.rating)
                     .annotate(t.id.count())
-                    .page(1, 0)
+                    .page((1, 0))
                     .await,
                 Err(Error::Invalid("page"))
             ));
