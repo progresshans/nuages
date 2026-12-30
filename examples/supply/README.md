@@ -173,7 +173,7 @@ fn inventory_editor(actor: &Actor) -> bool {
 
 [재고 열 선언](src/inventory.rs)의 `#[projection(read)]`가 관리자 `.columns::<StockLine>()`과 화면·CSV의 `select::<StockLine>()`에 다섯 열을 제공한다. 직원 화면과 CSV는 `StockLine::shortage`로 계산한다. 관리자 `.display(…)`도 같은 계산 함수에 허용된 수량과 기준을 정수로 전달한다. 필요한 열이 숨겨진 경우 관리자 계산 칸은 생략하고, 해당 열이 반드시 필요한 구조체 조회는 거절한다. 공개 카탈로그와 재고 수정 권한은 별도로 지정한다.
 
-발주 기준별 집계는 `group_by(p.reorder_at).annotate((p.id.count(), p.on_hand.sum())).page(number)`로 읽는다. 원본 재고를 페이지별로 합치지 않고 DB에서 그룹을 만든 뒤 그 결과를 페이지로 나눈다. [권한과 집계](../../docs/MODELS.md#권한을-적용한-열-선택과-집계)
+발주 기준별 집계는 `group_by(|p| p.reorder_at).annotate(|p| (p.id.count(), p.on_hand.sum())).page(number)`로 읽는다. 원본 재고를 페이지별로 합치지 않고 DB에서 그룹을 만든 뒤 그 결과를 페이지로 나눈다. [권한과 집계](../../docs/MODELS.md#권한을-적용한-열-선택과-집계)
 
 직원용 CSV는 스프레드시트가 수식으로 해석할 수 있는 선행 부호가 있으면 셀 앞에 탭을 넣는다. 이 처리는 모든 프로그램의 재저장·재열기 동작까지 보장하지 않는다. 원문이나 숫자 문자열을 그대로 다시 처리하려면 JSON을 사용한다. [프레임워크의 응답과 전송 범위](../../docs/WEB.md#응답-헤더와-내려받기)
 

@@ -133,7 +133,7 @@ let orders = Purchase::owned_by(member.user)
 {"items":[{"currency":"KRW","buyer_id":"17","orders":"2","total_minor":"9600"}]}
 ```
 
-[승인 보고서](src/approval.rs)의 `group_by((p.currency, p.buyer)).annotate((p.id.count(), total))`은 [그룹 집계](../../docs/MODELS.md#조건부-집계와-상위-그룹) 한 번으로 승인된 주문만 통화와 구매자별로 합산한다. 주문 항목 수나 같은 금액의 다른 주문 때문에 합계가 바뀌지 않도록 주문 자체를 각각 한 번씩 센다. 통화 오름차순, 통화 안에서는 합계 내림차순이고 동점이면 구매자 ID가 작은 쪽이 먼저다. 공동 10위도 DB에서 10명까지만 선택한다. [여러 통화와 조직을 함께 쓰는 검사](tests/commerce/approval/top_buyers.rs)는 11명씩 비교하고 대기 중인 주문과 다른 조직 주문이 제외되는지 확인한다.
+[승인 보고서](src/approval.rs)의 `group_by(|p| (p.currency, p.buyer)).annotate(|p| (p.id.count(), total))`은 [그룹 집계](../../docs/MODELS.md#조건부-집계와-상위-그룹) 한 번으로 승인된 주문만 통화와 구매자별로 합산한다. 주문 항목 수나 같은 금액의 다른 주문 때문에 합계가 바뀌지 않도록 주문 자체를 각각 한 번씩 센다. 통화 오름차순, 통화 안에서는 합계 내림차순이고 동점이면 구매자 ID가 작은 쪽이 먼저다. 공동 10위도 DB에서 10명까지만 선택한다. [여러 통화와 조직을 함께 쓰는 검사](tests/commerce/approval/top_buyers.rs)는 11명씩 비교하고 대기 중인 주문과 다른 조직 주문이 제외되는지 확인한다.
 
 ### 승인 화면
 

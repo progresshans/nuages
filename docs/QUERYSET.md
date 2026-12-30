@@ -37,7 +37,7 @@ let products = Product::available()
 | 재사용할 조회 | `Product::available()` | 조건을 만들 때 SQL을 실행하지 않는다. 분기는 독립적이고 실행 결과를 계획에 보관하지 않는다. |
 | 조건과 제외 | `.filter(\|p\| p.stock.gt(0))`, `.exclude(\|p\| p.archived)` | 시작과 체인의 클로저에 같은 타입을 추론한다. `filter_expr`와 `exclude_expr`는 저장한 식을 받는다. |
 | 한 행 | `.get(id)`, `.first()`, `.one()` | 기존 조건 안에서 키를 찾는다. 첫 행은 없을 수 있다. 정확한 단건은 없음과 복수를 구별하고 중복일 때 자식을 읽지 않는다. |
-| 여러 키 | `.get_many(&ids)` | 키 공개를 확인하고 한도에 맞게 분할한다. 누락·가림 위치, 중복과 요청 순서를 보존한다. |
+| 여러 키 | `.get_many(&ids)` | 모델과 고정 열 결과에서 키 공개를 확인하고 한도에 맞게 분할한다. 누락·가림 위치, 중복과 요청 순서를 보존한다. |
 | 범위 | `.offset(20).limit(10).await?` | 실행 전까지 지연한다. 같은 인자 재지정은 교체다. 0도 권한을 검사한다. 범위에 수정·삭제·잠금을 허용하지 않는다. |
 | 전체 | `.all().await?` | 저장 조회의 전체 수집은 명시한다. 범위의 `all`은 재사용이 필요한 경우 유지한다. 동적 권한 목록의 기존 한도를 우회하지 않는다. |
 | 번호 페이지 | `.page((1, 20))` | 번호는 1부터, 다음 행 하나로 has_next를 판정한다. 등록된 크기가 있는 리소스는 `.page(1)` 가능. 전체 건수는 별도 `count`다. |
@@ -102,6 +102,21 @@ let already_loaded = &loaded.category.shelf.name;
 
 ## 계산, 저장 및 운영
 
+[Shop의 구매자 순위](../examples/shop/src/approval.rs)는 통화별로 같은 사용자의 승인 주문을 모은다. 집계의 별칭은 출력과 정렬에서 재사용한다.
+
+```rust
+let total = Purchase::TOTAL_MINOR.sum().named("total");
+let groups = approved
+    .group_by(|p| (p.currency, p.buyer))
+    .annotate(|p| (p.id.count(), total))
+    .order_by_expr(total.desc())
+    .top_per(|p| p.currency, 10);
+let rows = cmd.run(groups.all()).await?;
+```
+
+그룹을 만들지 않은 `annotate`는 부모마다 관계별 값을 계산한다. 예를 들어 `Show::annotate(|s| (s.tickets.count(), s.speakers.count()))`는 입장권 수와 발표자 수를 서로 곱하지 않는다. 같은 조건에서 `first`, `get`, `one`과 `count`·`exists`를 사용할 수 있다. 건수와 존재 여부는 원본 부모 기준이다. 그룹의 `annotate`는 그룹 키와 결과 지표를 돌려준다.
+
+- 셀렉터 클로저는 조립할 때 한 번 실행한다. 준비한 값에는 `values_expr`, `aggregate_expr`, `group_by_expr`, `annotate_expr`, `top_per_expr`를 쓴다. 조건부 집계의 `measure.filter(predicate)`는 해당 지표에 적용할 SQL 조건이다. 부모 조회에 거는 필터와 의미가 다르다.
 - 기본 집계의 클로저, 조건부 집계, 관계별 독립 집계, group_by·annotate·top_per, 순위 및 누적 윈도 함수, 상관 서브쿼리, 집합과 스트리밍을 보존한다. 반복된 금액도 각각 한 건이다. 열·식 별칭을 정렬과 재사용에 연결한다.
 - 일반 문자열 변환과 검색, NULL·날짜·숫자·JSON 표현식, 사용자 Lookup을 조합한다. 사용자 DB 함수는 타입·인자 수·NULL·지원 엔진과 참조 열을 검사하고 값은 바인딩한다. 함수 선언은 DB 서버의 함수 설치를 대신하지 않는다. 문자열의 임의 크기 상한을 만들지 않는다. DB별 함수·집계 확장은 명시된 표현 범위에서 제공하고 지원하지 않는 동작은 거절한다.
 - 일반 CRUD는 현재 앱에서 자동 실행한다. 여러 변경은 `atomic` 블록 또는 `#[atomic]` 함수로 묶는다. 중첩은 저장점이다. 인증한 읽기에는 `ctx.read`, 명시한 작업에는 `cmd.run`과 `tx.run`을 활용한다. 별도의 in_tx 진입점은 보류한다. 고유 키 저장, 대량 쓰기, 잠금, 버전·감사, 재시도와 커밋 결과 불명을 보존한다.

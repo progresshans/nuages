@@ -14,6 +14,7 @@ Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 
 projection!(ProductView for Product { id, stock, price });
 
 let product = Product::get(id).await?;
+let first_cards = ProductView::limit(20).await?;
 let active = Product::filter(|p| p.is_active & p.stock.gt(0));
 let products = active.clone().order_by(|p| p.price).limit(20).await?;
 let cards = active.select::<ProductView>().order_by(|p| p.price);
@@ -590,9 +591,23 @@ let (counts, rows, by_threshold) = ctx.read(async |db| {
 - [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`는 `Objects`를, [등록된 조회](../crates/nuages/src/resource/report.rs)의 `STOCK.read(&mut report)?`는 `ResourceQuery`를 반환한다. [`impl ReadScope<Product>`](API.md#화면과-명령에서-같은-보고서-쓰기)를 받는 함수에서 양쪽에 같은 `filter`, `filter_expr`, `refine`과 열 선택·집계를 적용할 수 있다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
 - `values_expr(columns).page(number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
 - 예제의 세 실행은 같은 스냅샷에서 각자 SQL을 실행한다. `group_by`는 전달받은 리소스 조회를 사용한다. 이후에도 원본을 사용하려면 먼저 `products.refine(조건)`으로 분기한다. [정렬과 상위 그룹](#조건부-집계와-상위-그룹)에서 지표를 기준으로 결과를 줄이는 방법을 볼 수 있다.
-- `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
+- `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `group_by_expr(keys).annotate_expr(measures)`로 그룹과 지표를 정한다. `all()`은 모든 그룹을 읽고 `page(n)`은 집계 후 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
 - [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. `Policy::FIELD_MASKS`만 쓰면 요청한 필터·정렬에 [SQL로 판단하는 가림](WEB.md#검색-열의-공개-여부를-sql로-판단하기)을 적용할 수 있다. Rust 콜백이 필요한 입력이나 가림 대상인 선택 열·그룹 키·지표·지표 내부 조건은 거부한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 [일반 목록과 건수](../crates/nuages/tests/storage/listing.rs)는 보이는 값으로 판정한다.
+
+### 같은 조회를 여러 형태로 읽기
+
+```rust
+projection!(StockLine for Product { id, name, on_hand });
+let mut inventory = STOCK.read(db)?.filter(|p| p.on_hand.gt(0));
+let first_ids = inventory.branch().values(|p| p.id).limit(5).await?;
+let first_cards = inventory.branch().select::<StockLine>().page(1).await?;
+let total = inventory.count().await?;
+```
+
+요청이나 트랜잭션에 연결된 조회의 `branch()`는 같은 연결과 사용자를 빌린다. 한 분기의 읽기를 마친 뒤 다른 분기를 실행한다. 저장 조회는 `clone()`으로 계획만 복사한다. 두 방식 모두 기존 필터와 정렬을 유지한다. 추가 조건이 필요한 분기에는 `refine(predicate)`나 `branch().filter(|p| …)`를 쓴다.
+
+직접 읽는 저장 모델과 단일 원본 결과 타입은 같은 시작 문법을 쓴다. `Product::limit(5).await?`, `ProductView::limit(5).await?`, `ProductView::get(id).await?`가 예다. `one()`은 결과가 없으면 `NotFound`, 여러 행이면 `MultipleObjects`다. 스키마에 맞춘 표시 변환은 결과를 읽을 때 적용한다. `count()`와 `exists()`는 자식 데이터 조회를 생략해도 선언한 열과 관계의 접근 가능성을 먼저 검사한다.
 
 ### 여러 키를 한 번에 조회하기
 
