@@ -335,8 +335,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         conn: &mut Conn,
         actor: Option<&Actor>,
         items: &mut [Visible<M>],
+        needed: impl Fn(&Field) -> bool,
     ) -> Result<()> {
-        for picker in self.pickers().filter(|p| !p.nested) {
+        for picker in self.pickers().filter(|p| !p.nested && needed(p.field)) {
             let field = picker.field;
             let mut ids = BTreeSet::new();
             let mut owners = Vec::new();

@@ -1,11 +1,15 @@
 //! The nested edge is the authority for both previews and grouped counts.
-use super::{Directory, Note, Talk};
+use super::{Directory, Note, Talk, Title};
 use nuages::{data::measure_queries, prelude::*};
+
+schema!(NotePreview for Note, fields(body, author), read_only);
+schema!(TextOnly for Note, fields(body), read_only);
 
 pub(super) async fn preview(view: ListView<Note>) -> Result<Response> {
     let id = view.path_key::<Talk>("id")?;
     let mut notes = view.objects().for_parent(Note::TALK, id)?;
-    let mut pages = ReadScope::prefetch(&mut notes, Note::TALK, &[id], 1).await?;
+    let mut pages =
+        ReadScope::prefetch(&mut notes, Note::TALK, &[id], TextOnly::preview(1)).await?;
     let totals = ReadScope::aggregate_for(&mut notes, Note::TALK, &[id], Note::ID.count()).await?;
     let page = pages.remove(&id).unwrap();
     assert_eq!(page.has_next, totals[&id].unwrap_or(0) > 1);
@@ -25,8 +29,13 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
         .await?;
     assert_eq!(&parents.keys()[..2], &[data.first, data.second]);
     let source = tx.resource::<Note>(Note::NAME)?.desc(|n| n.id);
-    let (batch, stats) =
-        measure_queries(parents.prefetch_with(source, Note::TALK, 1, Note::ID.count())).await;
+    let (batch, stats) = measure_queries(parents.prefetch_with(
+        source,
+        Note::TALK,
+        NotePreview::preview(1),
+        Note::ID.count(),
+    ))
+    .await;
     let batch = batch?.into_page();
     // One child window and one nested parent fetch, followed by the
     // aggregate's parent visibility and reduction. No per-talk statements.
@@ -36,10 +45,16 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     assert_eq!(talk["title"], "Opening");
     assert_eq!(*count, Some(2));
     assert!(replies.has_next);
-    assert_eq!(replies.items[0]["body"], "three");
+    assert_eq!(
+        replies.items[0],
+        serde_json::json!({
+            "body": "three", "author": {"username": "curator"}
+        })
+    );
     let (_, (_, (replies, count))) = &batch.items[1];
     assert_eq!(*count, Some(1));
-    assert!(replies.items[0].get("author").is_none());
+    // The row mask still hides this otherwise selected account.
+    assert_eq!(replies.items[0], serde_json::json!({"body": "two"}));
     let (_, (_, (replies, count))) = &batch.items[2];
     assert!(replies.items.is_empty() && count.is_none());
     let none = tx
@@ -52,7 +67,20 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     assert!(empty?.into_page().items.is_empty());
     assert_eq!(stats.statements, 0);
 
+    // Omitting the relation from the response does not make an unexposed
+    // parent usable as a grouping key, even for an empty input.
+    let mut titles = tx.resource::<Talk>("directory.Titles")?;
+    assert!(matches!(
+        nuages::data::assert_queries(0, titles.prefetch(Talk::SPEAKER, &[], Title::preview(1)))
+            .await,
+        Err(Error::Forbidden)
+    ));
     let mut notes = tx.resource::<Note>(Note::NAME)?;
+    assert!(matches!(
+        nuages::data::assert_queries(0, notes.prefetch(Note::TALK, &ids, NotePreview::preview(0)))
+            .await,
+        Err(Error::Invalid("page"))
+    ));
     let measures = (
         Note::ID.count(),
         Note::ID.count().filter(Note::ID.eq(Key::new(1)?)),
@@ -113,7 +141,9 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     let counts = notes
         .aggregate_for(Note::TALK, &ids, Note::BODY.count())
         .await?;
-    let pages = notes.prefetch(Note::TALK, &ids, 1).await?;
+    let pages = notes
+        .prefetch(Note::TALK, &ids, TextOnly::preview(1))
+        .await?;
     assert_eq!(counts[&data.first], Some(2));
     assert!(pages[&data.first].has_next);
     for id in [data.second, missing] {
@@ -139,7 +169,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
         .await?
         .expect_status(200)
         .json()?;
-    assert_eq!(preview["items"][0]["body"], "three");
+    assert_eq!(preview["items"][0], serde_json::json!({"body": "three"}));
     assert_eq!(preview["has_next"], true);
     Ok(())
 }
