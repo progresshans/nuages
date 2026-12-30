@@ -532,6 +532,89 @@ pub use page::Page;
 /// application access path. The output determines which operations remain
 /// available. Neither changing the result type nor refining a condition
 /// can acquire broader access. A stored query does not cache rows.
+///
+/// `#[queryset(ModelName)]` defines an extension trait and model entry
+/// points. Import the trait to chain its methods outside this module.
+///
+/// ```
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product { id: Key<Self>, active: bool, stock: i64 }
+///
+/// #[queryset(Product)]
+/// impl ProductQueries {
+///     pub fn available(self) -> Self {
+///         self.filter(|p| p.active & p.stock.gt(0))
+///     }
+///
+///     pub fn scarce(self, maximum: i64) -> Self {
+///         self.available().filter(|p| p.stock.lte(maximum))
+///     }
+/// }
+///
+/// let all: QuerySet<Product> = Product::available();
+/// let selected = Product::filter(|p| p.stock.lt(10)).available();
+/// let limited = Product::scarce(2).order_by(|p| p.stock);
+/// ```
+///
+/// Built-in names are reserved because a by-value method can hide a
+/// borrowed read, even on a generic [crate::ReadScope]. The declaration
+/// itself is rejected before a caller can accidentally change the query.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Item", table = "item")]
+/// struct Item { id: Key<Self> }
+/// #[queryset(Item)]
+/// impl ItemQueries {
+///     fn count(self) -> Self { self }
+/// }
+/// ```
+///
+/// Fields and free functions may still use these names. A helper generic
+/// over [crate::data::QueryScope] can preserve the source and its existing conditions.
+///
+/// ```
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Item", table = "item")]
+/// struct Item { id: Key<Self>, count: i64, select: bool }
+///
+/// fn count<Q: QueryScope<Item>>(items: Q, minimum: i64) -> Q {
+///     items.filter_expr(Item::COUNT.gte(minimum))
+/// }
+///
+/// #[queryset(Item)]
+/// impl ItemQueries {
+/// #   #[cfg(any())]
+/// #   pub fn count(self) -> Self { self }
+///     pub fn with_count(self, minimum: i64) -> Self {
+///         count(self, minimum)
+///     }
+/// }
+///
+/// let items = Item::filter(|i| i.select).with_count(3);
+/// let ordered = Item::with_count(5).order_by(|i| i.count);
+/// async fn total(items: impl ReadScope<Item>) -> Result<i64> {
+///     items.with_count(3).count().await
+/// }
+/// ```
+///
+/// A named query must work on the caller's source. It cannot replace
+/// a resource or an already filtered branch with a new storage query.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product { id: Key<Self> }
+/// #[queryset(Product)]
+/// impl ProductQueries {
+///     pub fn unrestricted(self) -> Self { Product::query() }
+/// }
+/// ```
 #[must_use]
 pub struct QuerySet<M, S = ModelSource<M>, R = ModelRowsOutput> {
     pub(crate) source: S,
