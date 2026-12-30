@@ -70,8 +70,10 @@ impl<T> ProjectionDefault for T {
 /// assert_eq!(Card::FIELDS, ["name", "note"]);
 /// ```
 ///
-/// A shared projection cannot silently expose a foreign key or replace
-/// the public name with an alias. Use a separate result for such shapes.
+/// A resource read schema keeps the model's original field names. A custom
+/// response using only `#[projection(dto)]` can rename readable scalar fields
+/// and use `#[from_query(display)]` to publish their display text as strings.
+/// Neither option can expose a raw foreign key.
 ///
 /// ```compile_fail
 /// use nuages::prelude::*;
