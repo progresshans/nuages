@@ -266,7 +266,7 @@ async fn conversions(tx: &mut Transaction) -> Result<()> {
             .collect::<Vec<_>>(),
     )
     .await?;
-    let parse = Line::query().filter(Line::AISLE.eq("parse".into()));
+    let parse = Line::query().filter(Line::AISLE.eq("parse"));
     let value = Line::CAPTION.expr().try_integer();
     assert_eq!(
         parse.project(value.clone()).page(tx, 1, 20).await?.items,
@@ -294,7 +294,7 @@ async fn integer_rates(tx: &mut Transaction) -> Result<()> {
             .collect::<Vec<_>>(),
     )
     .await?;
-    let rows = Line::query().filter(Line::AISLE.eq("rate".into()));
+    let rows = Line::query().filter(Line::AISLE.eq("rate"));
     let dividend = Line::PRICE.expr();
     let divisor = Line::DISCOUNT.expr().null_if(0);
     let rate = dividend

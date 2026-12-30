@@ -146,7 +146,7 @@ async fn escaped_members(tx: &mut Transaction, engine: &str) -> Result<()> {
             Some(r"\0".into())
         )]
     );
-    let binary = q.refine(at("plain").text().lt("Z".into()));
+    let binary = q.refine(at("plain").text().lt("Z"));
     assert_eq!(tx.count(&binary).await?, 0);
     if engine == "postgresql" {
         assert!(tx.preview_all(&binary)?.sql.contains("COLLATE \"C\""));

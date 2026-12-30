@@ -199,11 +199,16 @@ impl Transaction {
         Ok(())
     }
 
-    pub(crate) async fn membership<Root: Model, Member: Model, Account: Entity>(
+    pub(crate) async fn membership<
+        Root: Model,
+        Member: Model,
+        Account: Entity,
+        A: AccountRef<Account>,
+    >(
         &mut self,
         actor: &crate::auth::Actor,
         organization: impl RecordKey<Root>,
-        user: Column<Member, impl AccountRef<Account>>,
+        user: Column<Member, A>,
         active: Column<Member, bool>,
     ) -> Result<Member> {
         let candidate = self.scope_for::<Root>(organization).and_then(|scope| {
@@ -214,7 +219,7 @@ impl Transaction {
         // leave a route able to keep working under its previous scope.
         self.deny_membership();
         let candidate = candidate?;
-        let account = AccountRef::<Account>::for_actor(actor).ok_or(Error::Forbidden)?;
+        let account = A::for_actor(actor).ok_or(Error::Forbidden)?;
         Self::validate_membership::<Root, Member, Account>(user, active)?;
         let query = Query::new(user.eq(account))
             .filter(active.eq(true))

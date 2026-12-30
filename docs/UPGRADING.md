@@ -1,5 +1,21 @@
 # Nuages 개발 버전 설치와 업그레이드
 
+## 공개 QuerySet으로 이전할 때
+
+[변경안](QUERYSET.md)의 적용 여부는 [로드맵](ROADMAP.md#지금)에서 확인한다. 조건식과 클로저, 일반 조회와 보호된 읽기를 구별하고 아래 변경을 적용한다. Rust 표준 반복자의 filter나 집계 지표의 filter, 기존 HTTP 경로의 page는 ORM 메서드 변경 대상이 아니다.
+
+| 이전 표현 | 목표 표현 |
+| --- | --- |
+| `Query<Product>` | `QuerySet<Product>` |
+| `.filter_with(…)`, `.exclude_with(…)` | `.filter(…)`, `.exclude(…)` |
+| 조립된 `.filter(predicate)` | `.filter_expr(predicate)` |
+| `.desc(\|p\| p.price).then_asc(\|p\| p.name)` | `.order_by(\|p\| (p.price, p.name.asc()))` |
+| `.limit(20).all().await?` | `.limit(20).await?` |
+| `.page(1, 20)` | `.page((1, 20))` |
+| `Product::select::<Card>().get(id)` | 원본이 하나면 `Card::get(id)`. 기존 입력 조건을 유지할 때는 select 유지 |
+
+새 메서드와 동명인 사용자 조건은 선언에서 확인한다. 범위를 줄여야 하는 기존 리소스를 직접 모델 조회로 대체하지 않는다. 선택한 열·NULL·응답 JSON·커서와 실제 사용자별 행 수를 확인한다. 새 필드 핸들이나 조회 결과 선언은 마이그레이션을 요구하지 않는다.
+
 [현재 서버 요청 설정으로 이전](#서버-요청-관리로-이전하기) · [이전 기본값을 명시하는 방법](#로그인-실패-제한과-용량-설정-옮기기)
 
 [P66에서 현행 개발판으로 이전](#p66-앱을-현행-개발판으로-옮기기) · [이전의 P58에서 P66](#p58-앱을-p66으로-옮기기) · [비밀번호 저장 방식 전환](#비밀번호-저장-방식의-전환-계획)

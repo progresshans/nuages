@@ -262,7 +262,7 @@ fn directory_query(
     let mut talks = by_price(event);
     if let Some(track) = track {
         track_filter(track)?;
-        talks = talks.filter(Talk::TRACK.eq(track.to_owned()));
+        talks = talks.filter(Talk::TRACK.eq(track));
     }
     if let Some(admitted) = admitted {
         // Count each talk once regardless of the number of scanned badges.

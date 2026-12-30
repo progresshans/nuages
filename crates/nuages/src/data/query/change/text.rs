@@ -8,6 +8,12 @@ pub(in crate::data::query) struct Call {
 }
 
 enum Operation {
+    Lower,
+    Upper,
+    Trim,
+    LTrim,
+    RTrim,
+    Suffix(usize),
     Concat(Node),
     Length,
     ByteLength,
@@ -29,6 +35,32 @@ fn call<M, T: Store>(input: Node, operation: Operation) -> ValueExpr<M, T> {
 macro_rules! text_methods {
     ($text:ty, $count:ty) => {
         impl<M: Model> Column<M, $text> {
+            /// Fold ASCII A-Z to a-z. Other characters are unchanged.
+            pub fn lower(self) -> ValueExpr<M, $text> {
+                self.expr().lower()
+            }
+            /// Fold ASCII a-z to A-Z. Other characters are unchanged.
+            pub fn upper(self) -> ValueExpr<M, $text> {
+                self.expr().upper()
+            }
+            /// Remove ordinary spaces (U+0020) from both ends.
+            pub fn trim(self) -> ValueExpr<M, $text> {
+                self.expr().trim()
+            }
+            pub fn ltrim(self) -> ValueExpr<M, $text> {
+                self.expr().ltrim()
+            }
+            pub fn rtrim(self) -> ValueExpr<M, $text> {
+                self.expr().rtrim()
+            }
+            /// Case-sensitive literal prefix. Percent and underscore are ordinary characters.
+            pub fn starts_with(self, prefix: &str) -> Filter<M> {
+                self.expr().starts_with(prefix)
+            }
+            /// Case-sensitive literal suffix. Percent and underscore are ordinary characters.
+            pub fn ends_with(self, suffix: &str) -> Filter<M> {
+                self.expr().ends_with(suffix)
+            }
             pub fn concat(self, suffix: impl Into<ValueExpr<M, String>>) -> ValueExpr<M, $text> {
                 self.expr().concat(suffix)
             }
@@ -53,7 +85,47 @@ macro_rules! text_methods {
             }
         }
 
+        impl<M: Model> ValueExpr<M, $text> {
+            pub fn contains(self, needle: &str) -> Filter<M> {
+                self.position(needle).gt(0)
+            }
+
+            pub fn starts_with(self, prefix: &str) -> Filter<M> {
+                self.position(prefix).eq(1)
+            }
+
+            pub fn ends_with(self, suffix: &str) -> Filter<M> {
+                let end: Self = call(self.node, Operation::Suffix(suffix.chars().count()));
+                end.eq(suffix)
+            }
+        }
+
         impl<M> ValueExpr<M, $text> {
+            /// Fold ASCII A-Z to a-z. Other characters are unchanged.
+            pub fn lower(self) -> Self {
+                call(self.node, Operation::Lower)
+            }
+
+            /// Fold ASCII a-z to A-Z. Other characters are unchanged.
+            pub fn upper(self) -> Self {
+                call(self.node, Operation::Upper)
+            }
+
+            /// Remove ordinary spaces (U+0020) from both ends.
+            pub fn trim(self) -> Self {
+                call(self.node, Operation::Trim)
+            }
+
+            /// Remove leading ordinary spaces (U+0020).
+            pub fn ltrim(self) -> Self {
+                call(self.node, Operation::LTrim)
+            }
+
+            /// Remove trailing ordinary spaces (U+0020).
+            pub fn rtrim(self) -> Self {
+                call(self.node, Operation::RTrim)
+            }
+
             /// Append a required string, column or expression.
             pub fn concat(self, suffix: impl Into<ValueExpr<M, String>>) -> Self {
                 call(self.node, Operation::Concat(suffix.into().node))
@@ -109,7 +181,15 @@ impl Call {
                 from.visit_local(visit)?;
                 to.visit_local(visit)
             }
-            Operation::Length | Operation::ByteLength | Operation::Substr(..) => Ok(()),
+            Operation::Lower
+            | Operation::Upper
+            | Operation::Trim
+            | Operation::LTrim
+            | Operation::RTrim
+            | Operation::Suffix(_)
+            | Operation::Length
+            | Operation::ByteLength
+            | Operation::Substr(..) => Ok(()),
         }
     }
 
@@ -125,6 +205,46 @@ impl Call {
             sql.push("CAST(");
         }
         match &self.operation {
+            Operation::Lower | Operation::Upper => {
+                let upper = matches!(self.operation, Operation::Upper);
+                if mysql {
+                    super::super::comparison::mysql_ascii_case(sql, upper, [true; 26], |sql| {
+                        text(sql, &self.input)
+                    })?;
+                } else {
+                    sql.push(if upper { "UPPER(" } else { "LOWER(" });
+                    text(sql, &self.input)?;
+                    sql.push(if pg { " COLLATE \"C\")" } else { ")" });
+                }
+            }
+            Operation::Trim | Operation::LTrim | Operation::RTrim => {
+                sql.push(match self.operation {
+                    Operation::LTrim => "LTRIM(",
+                    Operation::RTrim => "RTRIM(",
+                    _ => "TRIM(",
+                });
+                text(sql, &self.input)?;
+                sql.push(")");
+            }
+            Operation::Suffix(len) => {
+                // SQLite SUBSTR(x, -0) is the entire string. Take zero
+                // characters explicitly, preserving a NULL input.
+                let length = i64::try_from(*len).map_err(|_| Error::Invalid("suffix length"))?;
+                if pg {
+                    i32::try_from(length)
+                        .map_err(|_| Error::Invalid("PostgreSQL suffix length"))?;
+                }
+                sql.push(if pg || mysql { "RIGHT(" } else { "SUBSTR(" });
+                text(sql, &self.input)?;
+                match dialect {
+                    Dialect::Postgres => {
+                        sql.push(", CAST(").push_bind(length).push(" AS INTEGER))")
+                    }
+                    Dialect::MySql => sql.push(", ").push_bind(length).push(")"),
+                    Dialect::Sqlite if length == 0 => sql.push(", 1, 0)"),
+                    Dialect::Sqlite => sql.push(", ").push_bind(-length).push(")"),
+                };
+            }
             Operation::Concat(suffix) => {
                 sql.push(if mysql { "CONCAT(" } else { "(" });
                 text(sql, &self.input)?;

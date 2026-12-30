@@ -193,11 +193,7 @@ async fn deadlock(app: &Application, a: Key<Team>, b: Key<Team>) -> Result<()> {
     ));
     assert!(matches!(victim.commit().await, Err(Error::Storage)));
     let mut verify = app.transaction().await?;
-    assert!(
-        !verify
-            .exists(&Query::new(Team::NAME.eq(escaped.into())))
-            .await?
-    );
+    assert!(!verify.exists(&Query::new(Team::NAME.eq(escaped))).await?);
     verify.rollback().await
 }
 

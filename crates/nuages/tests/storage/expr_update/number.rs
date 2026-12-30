@@ -93,10 +93,10 @@ pub(super) async fn exercise(app: &Application, id: Key<Price>) -> Result<()> {
         p.usd.as_integer(Exact).eq(19),
         ValueExpr::literal(100_i64)
             .as_decimal::<4, 2>()
-            .gt("0".parse()?),
+            .gt("0".parse::<Decimal<4, 2>>()?),
         ValueExpr::<Price, Amount>::literal("9999999999999999.99".parse()?)
             .round(0, HalfEven)
-            .gt("0".parse()?),
+            .gt("0".parse::<Amount>()?),
         ValueExpr::literal(i64::MIN).abs().gt(0),
     ] {
         let mut tx = app.transaction().await?;
