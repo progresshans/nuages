@@ -8,7 +8,7 @@ compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 extern crate self as nuages;
 mod db;
 mod deadline;
-pub use data::atomic;
+pub use data::{QuerySet, atomic};
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{

@@ -104,7 +104,7 @@ impl Transaction {
         if keys.iter().any(|f| f.kind == Kind::Document) {
             return Err(Error::Invalid("JSON document partition"));
         }
-        if query.order.is_empty() && window.ranking != Ranking::RowNumber {
+        if query.source.order.is_empty() && window.ranking != Ranking::RowNumber {
             return Err(Error::Invalid("rank requires an order"));
         }
         let p = relations::select::<M, K>(window.partition, 0, "part")?;
@@ -155,7 +155,7 @@ impl Transaction {
 
 impl<M: Model> Query<M> {
     fn partition_order(&self, key: &Field) -> SortDirection {
-        for term in &self.order {
+        for term in &self.source.order {
             if term.field() == key {
                 return term.direction();
             }

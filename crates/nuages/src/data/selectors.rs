@@ -63,7 +63,13 @@ tuple!(A:0, B:1, C:2, D:3, E:4, F:5, G:6, H:7);
 // Projections own their result ordering in Options. Clearing their order
 // must also stop inheriting any explicit order from the borrowed source.
 macro_rules! order_methods {
+    ($term:ty, source) => {
+        $crate::data::order_methods!(@body $term, source;);
+    };
     ($term:ty $(, $options:ident)?) => {
+        $crate::data::order_methods!(@body $term $(, $options)?; $($options)?);
+    };
+    (@body $term:ty $(, $options:ident)?; $($inherited:ident)?) => {
         /// Replace the explicit order with a key or a tuple of keys.
         /// Use [Self::then_by] to break ties without losing previous keys.
         #[must_use]
@@ -82,7 +88,7 @@ macro_rules! order_methods {
         #[must_use]
         pub fn clear_ordering(mut self) -> Self {
             self.$($options.)?order.clear();
-            $(self.$options.inherit_order = false;)?
+            $(self.$inherited.inherit_order = false;)?
             self
         }
     };
@@ -118,7 +124,7 @@ macro_rules! sort_selectors {
 
 macro_rules! column_selectors {
     ($model:ident) => {
-        $crate::data::order_methods!($crate::data::Order<$model>);
+        $crate::data::order_methods!($crate::data::Order<$model>, source);
         $crate::data::column_selectors!(pub for $model);
     };
     ($vis:vis for $model:ident) => {

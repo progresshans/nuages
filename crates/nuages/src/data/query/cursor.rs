@@ -57,7 +57,7 @@ type Sort = (&'static Field, SortDirection);
 
 fn order<M: Model>(query: &Query<M>) -> Result<Vec<Sort>> {
     let mut fields = Vec::new();
-    for sort in &query.order {
+    for sort in &query.source.order {
         let field = registered::<M>(sort.field())?;
         fields.push((field, sort.direction()));
         if field.kind.is_key() {
@@ -85,7 +85,10 @@ fn signer<M: Model>(
     let mut mac = Signer::new_from_slice(&key.0).map_err(|_| Error::Internal)?;
     mac.update(b"nuages/page/v1");
     mac.update(&sql.bound_digest()?);
-    let organization = query.organization.map(|scope| (scope.table, scope.key));
+    let organization = query
+        .source
+        .organization
+        .map(|scope| (scope.table, scope.key));
     // Keep the v1 tuple for existing NULL-last cursors. Bind the placement
     // for each NULL-first term alongside its field and direction.
     #[derive(serde::Serialize)]
