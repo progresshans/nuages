@@ -13,9 +13,10 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery, Groups, KeyedPage,
-        ListWindow, Measures, Model, ObjectId, Page, ProjectionWindow, QuerySet as Query,
-        ReadColumns, RecordKey, Relation, SelectedRow, Selection as Columns, Store,
+        ChildPreview, Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery,
+        Groups, KeyedPage, ListWindow, Measures, Model, ObjectId, Page, ProjectionWindow,
+        QuerySet as Query, ReadColumns, RecordKey, Relation, SelectedRow, Selection as Columns,
+        Store,
     },
     web::Context,
 };
@@ -757,10 +758,13 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         &self,
         via: Column<M, impl Relation<T> + Store + 'static>,
         parents: &[T::Id],
-        size: u32,
+        preview: impl Into<ChildPreview<M>> + Send,
     ) -> Result<HashMap<T::Id, Page<Value>>> {
-        self.read(async |selection, db| selection.prefetch::<T>(db, via, parents, size).await)
-            .await
+        let preview = preview.into();
+        self.read(async move |selection, db| {
+            selection.prefetch::<T>(db, via, parents, preview).await
+        })
+        .await
     }
 
     /// Group this request's permitted rows by visible nested parent.

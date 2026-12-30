@@ -390,6 +390,24 @@ impl Field {
     }
 }
 
+/// The maximum items per parent and an optional named output schema.
+/// A plain size keeps the registered response and its existing permissions.
+/// Use [ReadSchema::preview] to restrict the output to declared fields.
+pub struct ChildPreview<M> {
+    pub(crate) size: u32,
+    pub(crate) fields: Option<&'static [&'static str]>,
+    model: std::marker::PhantomData<fn() -> M>,
+}
+impl<M> From<u32> for ChildPreview<M> {
+    fn from(size: u32) -> Self {
+        Self {
+            size,
+            fields: None,
+            model: std::marker::PhantomData,
+        }
+    }
+}
+
 /// A named, read-only subset of the model's explicitly readable fields.
 /// Resource and row policies can narrow this list further. Relations retain
 /// the model's declared subfields.
@@ -413,6 +431,15 @@ impl Field {
 /// ```
 pub trait ReadSchema<M: Model> {
     const FIELDS: &'static [&'static str];
+
+    /// Choose the output fields of an authorized child page. The source
+    /// still authorizes the parent relation and any aggregate separately.
+    fn preview(size: u32) -> ChildPreview<M> {
+        ChildPreview {
+            fields: Some(Self::FIELDS),
+            ..size.into()
+        }
+    }
 
     /// Reuse the order of a flat `projection!` marked `#[projection(read)]`.
     /// [crate::AdminFields] still verifies editability for a form layout.

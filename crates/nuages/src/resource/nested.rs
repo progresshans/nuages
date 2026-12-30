@@ -471,9 +471,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: Option<&Actor>,
         items: &mut [Visible<M>],
     ) -> Result<()> {
+        self.expand_matching(conn, actor, items, |_| true).await
+    }
+
+    pub(super) async fn expand_matching(
+        &self,
+        conn: &mut Conn,
+        actor: Option<&Actor>,
+        items: &mut [Visible<M>],
+        needed: impl Fn(&Field) -> bool,
+    ) -> Result<()> {
         for nested in &self.nested {
             let field = nested.via;
-            if !self.includes(field) {
+            if !self.includes(field) || !needed(field) {
                 continue;
             }
             let mut ids = BTreeSet::new();
@@ -500,7 +510,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
         }
-        self.expand_pickers(conn, actor, items).await
+        self.expand_pickers(conn, actor, items, needed).await
     }
 }
 
