@@ -124,7 +124,9 @@ async fn named_reports(
         Err(Error::Forbidden)
     ));
     let by_reporter = Article::AUTHOR.belongs_to(reporter).expr().coalesce(false);
-    let mut filtered = stories.refine(Filter::all()).exclude_expr(by_reporter.eq(true));
+    let mut filtered = stories
+        .refine(Filter::all())
+        .exclude_expr(by_reporter.eq(true));
     assert!(matches!(
         assert_queries(0, filtered.count()).await,
         Err(Error::Forbidden)

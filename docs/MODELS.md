@@ -25,9 +25,9 @@ let card = cards.get(id).await?;
 
 ### 같은 열 조건과 제외 조건
 
-모델과 이미 시작한 조회 모두 `filter_with(|p| …)`와 `exclude_with(|p| …)`를 지원한다. 모델에서 시작할 때는 `Product::filter(|p| …)`와 `Product::exclude(|p| …)`도 쓴다. 조립해 둔 식은 `query.filter(condition)` 또는 `query.exclude(condition)`으로 전달한다. `#[queryset]`으로 정의한 조건도 기존 사용자와 부모 범위에 이어서 적용된다.
+모델과 이미 시작한 조회 모두 `filter(|p| …)`와 `exclude(|p| …)`를 지원한다. 조립해 둔 식은 `query.filter_expr(condition)` 또는 `query.exclude_expr(condition)`으로 전달한다. `#[queryset]`으로 정의한 조건도 기존 사용자와 부모 범위에 이어서 적용된다.
 
-[Shop의 구매 확인](../examples/shop/src/orders.rs)은 `exclude_with(|p| p.buyer_acknowledged.eq(Some(true)))`로 확인된 주문만 뺀다. 이전 주문의 NULL과 명시한 false가 모두 남는다. SQL의 `!` 연산은 기존 동작을 유지하므로 `!column.eq(Some(true))`는 NULL을 남기지 않는다. 제외 조건이 AND나 OR이면 전체 식을 한 번 판정한다. 사용자·조직·필드 가림은 그 밖에서 계속 적용된다.
+[Shop의 구매 확인](../examples/shop/src/orders.rs)은 `exclude(|p| p.buyer_acknowledged.eq(Some(true)))`로 확인된 주문만 뺀다. 이전 주문의 NULL과 명시한 false가 모두 남는다. SQL의 `!` 연산은 기존 동작을 유지하므로 `!column.eq(Some(true))`는 NULL을 남기지 않는다. 제외 조건이 AND나 OR이면 전체 식을 한 번 판정한다. 사용자·조직·필드 가림은 그 밖에서 계속 적용된다.
 
 ### 조회 경로 고르기
 
@@ -570,7 +570,7 @@ fn low_stock() -> Filter<Product> {
 }
 
 let (counts, rows, by_threshold) = ctx.read(async |db| {
-    let mut products = STOCK.read(db)?.filter(low_stock());
+    let mut products = STOCK.read(db)?.filter_expr(low_stock());
     let p = Product::cols();
     let counts = products
         .aggregate((p.id.count(), p.id.count().filter(p.on_hand.eq(0))))
@@ -587,7 +587,7 @@ let (counts, rows, by_threshold) = ctx.read(async |db| {
 
 [핸들](../crates/nuages/src/resource/report.rs)은 이름과 타입만 보관한다. 실행하는 앱에 그 이름이 없으면 `NotFound`, 등록한 모델이나 정책 타입이 다르면 `Forbidden`이다. 별도 정책 표식은 `ResourceHandle<Product, Site>`로 지정한다. 일반 트랜잭션은 익명이고 명령은 해당 트랜잭션에서 확인한 사용자를 쓴다. 조직 리소스는 `in_organization`이나 현재 범위로 멤버십을 확인한다. 다른 앱이나 다음 명령으로 사용자 판정을 넘기지 않는다.
 
-- [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`는 `Objects`를, [등록된 조회](../crates/nuages/src/resource/report.rs)의 `STOCK.read(&mut report)?`는 `ResourceQuery`를 반환한다. [`impl ReadScope<Product>`](API.md#화면과-명령에서-같은-보고서-쓰기)를 받는 함수에서 양쪽에 같은 `filter`, `filter_with`, `refine`과 열 선택·집계를 적용할 수 있다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
+- [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`는 `Objects`를, [등록된 조회](../crates/nuages/src/resource/report.rs)의 `STOCK.read(&mut report)?`는 `ResourceQuery`를 반환한다. [`impl ReadScope<Product>`](API.md#화면과-명령에서-같은-보고서-쓰기)를 받는 함수에서 양쪽에 같은 `filter`, `filter_expr`, `refine`과 열 선택·집계를 적용할 수 있다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
 - `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
 - 예제의 세 실행은 같은 스냅샷에서 각자 SQL을 실행한다. `group_by`는 전달받은 리소스 조회를 사용한다. 이후에도 원본을 사용하려면 먼저 `products.refine(조건)`으로 분기한다. [정렬과 상위 그룹](#조건부-집계와-상위-그룹)에서 지표를 기준으로 결과를 줄이는 방법을 볼 수 있다.
 - `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
@@ -666,7 +666,7 @@ async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
 | --- | --- |
 | 조건 없이 시작 | `Product::query()` |
 | 첫 조건으로 시작 | `Product::filter(\|p\| p.is_active)` |
-| 기존 조건에 추가 | `query.filter_with(\|p\| p.stock.gt(minimum))` 또는 `query.filter(Product::STOCK.gt(minimum))` |
+| 기존 조건에 추가 | `query.filter(\|p\| p.stock.gt(minimum))` 또는 `query.filter_expr(Product::STOCK.gt(minimum))` |
 | 원본을 보존하며 분기 | `query.refine(Product::STOCK.gt(minimum))` |
 | 가격이 높은 순으로 교체 | `query.desc(\|p\| p.price)` 또는 `query.order_by(Product::PRICE.desc())` |
 | 가격이 같으면 재고가 적은 순으로 | `query.desc(\|p\| p.price).then_asc(\|p\| p.stock)` |
@@ -678,16 +678,16 @@ async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
 ```rust
 let p = Product::cols();
 let query = Product::query()
-    .filter(p.is_active & p.stock.gt(0))
+    .filter_expr(p.is_active & p.stock.gt(0))
     .order_by(p.price.desc());
 let rows = tx.all(&query.limit(20)).await?;
 ```
 
-- `p.stock`과 `Product::STOCK`은 같은 타입의 열이다. 상수·열 묶음·클로저는 한 조회 안에서 섞어 쓸 수 있다. 이미 만든 쿼리에서 `.filter(...)`는 조건을, `.filter_with(...)`는 열에서 조건을 만드는 클로저를 받는다.
+- `p.stock`과 `Product::STOCK`은 같은 타입의 열이다. 상수·열 묶음·클로저는 한 조회 안에서 섞어 쓸 수 있다. 이미 만든 쿼리에서 `.filter_expr(...)`는 조건을, `.filter(...)`는 열에서 조건을 만드는 클로저를 받는다.
 - `bool` 열은 위 필터에서 그대로 쓰면 `.eq(true)`, `!p.is_active`는 `.eq(false)`다. 조건을 합칠 때는 `&`, `|`와 괄호를 쓴다. `Option<bool>`은 `.eq(Some(true))`, `.eq(Some(false))`, `.is_null()`로 구분한다. `refine`이나 집계의 조건처럼 `Filter`를 직접 받는 곳에서는 명시적 비교를 쓴다.
 - `order_by`, `asc`, `desc`는 매번 이전 정렬을 교체한다. 동점 기준은 `then_by`, `then_asc`, `then_desc`로 추가한다. 열을 직접 지정할 때는 한 항목 또는 튜플을 넘긴다. 조건과 권한은 어느 경우에도 바뀌지 않는다.
 - 일반 모델 조회는 기본 키가 빠져 있으면 마지막에 기본 키 오름차순을 추가한다. 이미 키로 순서를 정했다면 이후 기준은 결과에 영향을 주지 않는다.
-- [목록과 보고서](API.md#5-orm-자동-처리와-직접-작성한-뷰)에서는 `ctx.objects()`나 `tx.resource::<M>(...)?`에서 이어서 `filter_with`와 정렬을 쓴다. 이 경로의 필드 공개 정책과 행별 제한은 그대로다. `Model::filter`로 다시 시작하면 원래 조회에 붙은 조건을 물려받지 않는다.
+- [목록과 보고서](API.md#5-orm-자동-처리와-직접-작성한-뷰)에서는 `ctx.objects()`나 `tx.resource::<M>(...)?`에서 이어서 `filter`와 정렬을 쓴다. 이 경로의 필드 공개 정책과 행별 제한은 그대로다. `Model::filter`로 다시 시작하면 원래 조회에 붙은 조건을 물려받지 않는다.
 
 ### 정해진 행 수와 페이지 구분하기
 
@@ -741,11 +741,11 @@ use nuages::prelude::*;
 #[queryset(Product)]
 impl ProductQueries {
     pub fn available(self) -> Self {
-        self.filter_with(|p| p.is_active & p.stock.gt(0))
+        self.filter(|p| p.is_active & p.stock.gt(0))
     }
 
     pub fn scarce(self, maximum: i64) -> Self {
-        self.available().filter_with(|p| p.stock.lte(maximum))
+        self.available().filter(|p| p.stock.lte(maximum))
     }
 }
 
@@ -760,8 +760,8 @@ let budget_card = cards.refine(Product::PRICE.lt(100)).first().await?;
 `QuerySet<Product>`와 기존 `Query<Product>`는 같은 타입이다. 매크로가 `ProductQueries`라는 확장 트레이트와 모델에서 바로 호출하는 함수를 만든다. 다른 모듈에서 `.available()`처럼 이어 쓰려면 그 모듈에 `use crate::catalog::ProductQueries;`처럼 정의한 트레이트를 가져온다. `Product::available()`에는 모델만 있으면 된다.
 
 - 메서드는 같은 공개 범위로 선언하고 `self`를 받아 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
-- 본문에서 `self.filter`, `self.filter_with`, `self.order_by`, `self.then_by`와 정렬 클로저를 조합한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
-- [Shop 상품 목록](../examples/shop/src/catalog.rs)처럼 `select::<ProductView>()` 뒤에도 이름 붙인 조건과 정렬을 이어 쓸 수 있다. 조건과 정렬은 결과 구조체에 없는 원본 열도 사용할 수 있다. 조회에 이어서 쓸 때는 선택 전후 모두 `filter(Product::STOCK.gt(0))` 또는 `filter_with(|p| p.stock.gt(0))`을 사용한다. 모델에서 시작하는 클로저는 `Product::filter(|p| …)`로 쓴다. 기존 조회를 유지하면서 조건을 더할 때는 `refine(조건)`으로 분기한다. `clone()`은 데이터나 연결을 복사하지 않으며 결과 타입이 `Clone`일 필요도 없다.
+- 본문에서 `self.filter`, `self.filter_expr`, `self.order_by`, `self.then_by`와 정렬 클로저를 조합한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
+- [Shop 상품 목록](../examples/shop/src/catalog.rs)처럼 `select::<ProductView>()` 뒤에도 이름 붙인 조건과 정렬을 이어 쓸 수 있다. 조건과 정렬은 결과 구조체에 없는 원본 열도 사용할 수 있다. 조회에 이어서 쓸 때는 선택 전후 모두 `filter_expr(Product::STOCK.gt(0))` 또는 `filter(|p| p.stock.gt(0))`을 사용한다. 모델에서 시작하는 클로저는 `Product::filter(|p| …)`로 쓴다. 기존 조회를 유지하면서 조건을 더할 때는 `refine(조건)`으로 분기한다. `clone()`은 데이터나 연결을 복사하지 않으며 결과 타입이 `Clone`일 필요도 없다.
 - 관계를 포함한 결과에서 `one()`은 부모를 최대 두 행 확인한다. 여러 부모가 일치하면 자식 목록을 가져오기 전에 `MultipleObjects`를 반환한다. 한 부모가 일치하면 별도 건수 조회 없이 해당 관계를 읽는다. `first()`와 `page(1, 1)`는 여러 건이 일치해도 첫 행의 관계를 읽는다. [같은 조회에서 SQL 횟수와 결과 비교](../crates/nuages/tests/storage/relations/named.rs)
 - 등록 리소스에서는 `view.objects().available()` 또는 `report.resource::<Product>("catalog.items")?.available()`처럼 기존 조회에 붙인다. 메서드는 호출한 조회의 권한, 부모, 조직, 필터를 유지한다. 예제의 `is_active`와 `stock`이 이 리소스에서 허용된 열이어야 한다. [Supply](../examples/supply/src/inventory.rs)는 이 방식으로 관리자 목록과 보고서에 같은 재고 조건을 적용한다.
 - `Product::available()`은 저장 모델에서 새 조회를 시작한다. 이름을 붙여도 직접 조회 권한이 생기지 않는다. [범위 검사](../crates/nuages/tests/storage/reports/resource.rs)는 같은 메서드를 조건이 다른 직접 조회, 화면, 트랜잭션, 제한된 공개 열에서 호출해 결과를 대조한다.
@@ -1000,7 +1000,7 @@ let label = ticket_label(Showing::TITLE.expr());
 let day: Date = "2024-11-03".parse()?;
 let s = Showing::cols();
 let during = s.starts_at.in_local_day(day, "America/New_York")?;
-let query = Showing::query().filter(during).asc(|s| s.starts_at);
+let query = Showing::query().filter_expr(during).asc(|s| s.starts_at);
 let shows = tx.all(&query).await?;
 ```
 
@@ -1037,7 +1037,7 @@ let s = Showing::cols();
 let path = JsonPath::new().key("rooms").index(0).key("label");
 let label = s.details.json_path(&path);
 let rows = Showing::query()
-    .filter(label.exists())
+    .filter_expr(label.exists())
     .project((s.id, label.text()))
     .page(&mut tx, 1, 20)
     .await?;
@@ -1259,7 +1259,7 @@ impl Product {
 
 Product::TAGS.edit(&mut cmd, product.id)?.add(&tags).await?;
 let named = Tag::filter(|t| t.name.eq("Paper"));
-let products = Product::query().filter(Product::TAGS.matching(&named)?);
+let products = Product::query().filter_expr(Product::TAGS.matching(&named)?);
 ```
 
 - [상품 카드](../examples/shop/src/catalog.rs)의 `#[from_query(many = Tag, through = Product::TAGS)]`는 페이지에 포함된 상품의 태그만 묶어 읽는다. `query`와 `links`로 대상과 연결에 각각 조건을 붙일 수 있다. 직접 조합하는 `through(ProductTag, product, tag)`도 지원한다.
@@ -1454,7 +1454,7 @@ let totals = tx.annotate_page(
 ```rust
 let net = (Line::UNITS.expr() * Line::PRICE.expr()
     - Line::DISCOUNT.expr().coalesce(0)).named("net");
-let lines = Line::query().filter(net.clone().gt(0));
+let lines = Line::query().filter_expr(net.clone().gt(0));
 let top = lines.project((Line::AISLE, net.clone()))
     .distinct()
     .order_by(net.desc())
@@ -1500,7 +1500,7 @@ let rows = lines.project((rate.clone(), left))
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.
 
 ```rust
-let available = Query::new(Event::ID.eq(event_id)).filter(Event::REMAINING.gt(0));
+let available = Query::new(Event::ID.eq(event_id)).filter_expr(Event::REMAINING.gt(0));
 let matched = tx.update_where(&available, vec![
     Event::REMAINING.set_expr(Event::REMAINING.expr() - 1),
     Event::USED.set_expr(Event::USED.expr() + 1),
@@ -1568,9 +1568,9 @@ let buyers = cmd.run(groups.all()).await?;
 [조건부 보고서](../crates/nuages/tests/storage/reports/aggregates.rs)는 같은 행사 안에서 평점별로 묶고 각 그룹의 총액 순으로 조회한다. `filter`는 해당 지표에만 적용한다. 조건에 맞는 행이 없는 그룹도 남으며 해당 건수는 0이고 합계는 `None`이다.
 
 ```rust
-let talks = Talk::query().filter(Talk::VISIBLE.eq(true));
+let talks = Talk::query().filter_expr(Talk::VISIBLE.eq(true));
 let total = Talk::PRICE.sum().named("total");
-let highly_rated = Talk::ID.count().filter(Talk::RATING.gte(5));
+let highly_rated = Talk::ID.count().filter_expr(Talk::RATING.gte(5));
 let groups = talks.group_by((Talk::EVENT, Talk::RATING))
     .having(highly_rated.gt(0).or(total.gt("10.00".parse()?)))
     .order_by(total.desc())

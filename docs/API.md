@@ -238,7 +238,7 @@ if !report.actor().can_model::<Notice>(Permission::View) {
 }
 let total = report.resource::<Notice>("desk.notices")?.count().await?;
 let posted = report.resource::<Notice>("desk.notices")?
-    .filter(Notice::PUBLISHED.eq(true)).count().await?;
+    .filter(|n| n.published).count().await?;
 report.commit().await?;
 let drafts = total - posted;
 ```
@@ -553,7 +553,7 @@ impl Policy<MySite> for Article {
 async fn released(ctx: ListView<Article, MySite>) -> Result<Response> {
     let posts = ctx
         .objects()
-        .filter(Article::PUBLISHED.eq(true))
+        .filter(|a| a.published)
         .page(ctx.page()?)
         .await?;
     ctx.json(posts)
@@ -698,7 +698,7 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
     };
     let page = ctx
         .objects()
-        .filter(Article::AUTHOR.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
+        .filter_expr(Article::AUTHOR.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
         .page(requested)
         .await?;
     ctx.json(page)
@@ -729,7 +729,7 @@ tx.commit().await?;
 let (urgent, count, first) = ctx.read(async |db| {
     let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
     let mut items = db.resource::<Item>("inventory.items")?
-        .filter(low)
+        .filter_expr(low)
         .order_by(Item::STOCK.asc())
         .then_by(Item::ID.asc());
     let urgent = items.refine(Item::STOCK.eq(0)).exists().await?;
@@ -863,7 +863,7 @@ async fn schedule(mut rows: impl ReadScope<Event>, page: u32) -> Result<Page<Pro
 - 여러 값을 같은 시점으로 묶는 업무는 보고서 스냅샷을 사용한다. 관리자·조직별 뷰는 입장 시 연 연결을 공유한다. 일반 뷰의 독립 호출 사이에는 데이터가 바뀔 수 있다.
 
 ```rust
-let posts = view.objects().filter(Article::PUBLISHED.eq(true));
+let posts = view.objects().filter(|a| a.published);
 let page = posts.page(view.page()?).await?;
 let links = view.page_links(&page, "recent", &[], &[])?;
 view.template("recent.html", serde_json::json!({
@@ -1289,7 +1289,7 @@ assert_eq!(app.audit(NOTICES, id.get()).await?.len(), 1);
 // 계정과 권한을 다시 읽는 비용은 아래의 SQL 횟수에서 제외한다.
 let mut report = reader.snapshot().await?;
 let mut notices = report.resource::<Notice>(NOTICES)?
-    .filter(Notice::PUBLISHED & Notice::ID.eq(id));
+    .filter_expr(Notice::PUBLISHED & Notice::ID.eq(id));
 assert_eq!(assert_queries(1, notices.count()).await?, 1);
 report.commit().await?;
 ```
