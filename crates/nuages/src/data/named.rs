@@ -1,6 +1,6 @@
 use super::{
-    CursorKey, CursorPage, Filter, HasColumns, Model, Order, OrderTerms, Page, Projected,
-    ProjectionWindow, Query, Result, Selected, Selection, Transaction,
+    CursorKey, CursorPage, Filter, HasColumns, JoinedQuery, Model, Order, OrderTerms, Page,
+    Projected, ProjectionWindow, Query, Result, Selected, Selection, Transaction,
 };
 use std::marker::PhantomData;
 
@@ -70,8 +70,10 @@ impl<T> ProjectionDefault for T {
 /// assert_eq!(Card::FIELDS, ["name", "note"]);
 /// ```
 ///
-/// A shared projection cannot silently expose a foreign key or replace
-/// the public name with an alias. Use a separate result for such shapes.
+/// A resource read schema keeps the model's original field names. A custom
+/// response using only `#[projection(dto)]` can rename readable scalar fields
+/// and use `#[from_query(display)]` to publish their display text as strings.
+/// Neither option can expose a raw foreign key.
 ///
 /// ```compile_fail
 /// use nuages::prelude::*;
@@ -128,11 +130,52 @@ impl<T> ProjectionDefault for T {
 /// # }
 /// ```
 ///
-/// A field of type `Option<Label>` with `#[from_query(one = Category)]`
-/// joins the matching reference. A `Vec<Label>` can use
+/// A single-source child lets `projection!` infer its target model. A
+/// to-one child can itself join further to-one views. Each collection is
+/// fetched in batches after choosing the parent rows. Use `via` for a
+/// child's reference to its parent and `through Product::TAGS` for a
+/// declared many-to-many relation.
+///
+/// ```
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Category", table = "category")]
+/// struct Category { id: Key<Self>, name: String }
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item {
+///     id: Key<Self>, title: String,
+///     #[column(on_delete = Restrict)] category: Option<Ref<Category>>,
+/// }
+/// projection!(Label for Category { name });
+/// projection!(Card for Item { title, category: Option<Label> });
+/// projection!(Shelf for Category { name, items: Vec<Card> via category });
+/// let shelves = Shelf::query();
+/// ```
+///
+/// A bare child requires a non-nullable reference. A missing or filtered
+/// target then returns [crate::Error::NotFound]. Use `Option<Label>` to
+/// keep that parent with a missing child. A nullable reference always
+/// requires `Option`.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Folder", table = "folder")]
+/// struct Folder {
+///     id: Key<Self>, name: String,
+///     #[column(on_delete = Restrict)] parent: Option<Ref<Self>>,
+/// }
+/// projection!(Label for Folder { name });
+/// projection!(Card for Folder { name, parent: Label });
+/// ```
+///
+/// With `#[derive(FromQuery)]`, mark a field `#[from_query(one)]` or
+/// `#[from_query(many, via = item)]`. For a shared child result, specify
+/// the target explicitly with `#[from_query(one = Category)]`,
 /// `#[from_query(many = Tag, through(ProductTag, product, tag))]` or
 /// `#[from_query(many = Comment, via = item)]`. A collection child can
-/// include local columns and to-one joins to scalar projections. Batch
+/// include local columns and nested to-one joins. Batch
 /// additional collections separately. Pass a query factory with
 /// `query = visible_tags` and optionally `links = active_links` to retain
 /// explicit filters and order. Each factory returns a typed [Query].
@@ -284,15 +327,42 @@ impl<M: Model> Query<M> {
     }
 }
 
-/// Generated for named child rows whose optional references can be
-/// resolved in one SELECT. Collections are batched separately.
+/// Reserve a range of SQL aliases for a named projection, starting at its
+/// own parent. Only the eager loader may assign the initial alias.
+#[doc(hidden)]
+pub struct ProjectionRoot<'q, M> {
+    pub(crate) query: &'q Query<M>,
+    pub(crate) level: usize,
+}
+
+impl<'q, M: Model> ProjectionRoot<'q, M> {
+    /// Infer a shorthand relation's model from its single-source view.
+    /// A target factory must return a query over that very same model.
+    pub fn source<V: QueryView<M>>(query: Query<M>) -> (Query<M>, &'static M::Columns)
+    where
+        M: HasColumns,
+    {
+        (query, M::cols())
+    }
+
+    pub fn project<S: Selection<M>>(self, columns: S) -> Result<JoinedQuery<'q, M, S::Output>> {
+        JoinedQuery::at(self.query.project(columns), self.level)
+    }
+}
+
+/// Generated for named child rows whose references can be resolved in
+/// one SELECT. Collections are batched separately.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be read as one child row of `{M}`",
     note = "select scalar fields and to-one references; batch further collections separately"
 )]
 pub trait BatchResult<M: Model>: FromQuery<M> {
-    fn __joined(source: &Query<M>) -> Result<super::JoinedQuery<'_, M, Self>>;
+    fn __joined(query: &Query<M>) -> Result<JoinedQuery<'_, M, Self>> {
+        Self::__plan(ProjectionRoot { query, level: 0 })
+    }
+
+    fn __plan(root: ProjectionRoot<'_, M>) -> Result<JoinedQuery<'_, M, Self>>;
 }
 
 // A relation target contributes a sealed selection and a pure conversion.

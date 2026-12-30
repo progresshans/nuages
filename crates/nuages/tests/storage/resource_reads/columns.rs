@@ -202,3 +202,57 @@ fn response_projection_uses_model_codecs_and_requires_nullable_members() -> clou
     assert!(fields.get("internal").is_none());
     Ok(())
 }
+
+#[cfg(all(feature = "dto", feature = "sqlite"))]
+#[tokio::test]
+async fn dto_names_and_display_types_match_the_serialized_projection() -> cloud::Result<()> {
+    use cloud::{App, data::QueryView, dto};
+    use serde_json::json;
+
+    #[derive(Model)]
+    #[model(name = "catalog.Offer", table = "catalog_offer", crate = "cloud")]
+    #[schema(fields(id, price, available, note))]
+    struct Offer {
+        id: Key<Self>,
+        price: i64,
+        available: bool,
+        note: Option<String>,
+    }
+
+    cloud::data::projection! {
+        #[projection(dto)]
+        Card for Offer {
+            price as amount,
+            #[from_query(display)] available as status,
+            #[from_query(column = note)] description,
+        }
+    }
+
+    let app = App::new("Offers").model::<Offer>().test().await?;
+    let row = app
+        .scope(async {
+            let offer = Offer::create([
+                Offer::PRICE.set(i64::MAX),
+                Offer::AVAILABLE.set(false),
+                Offer::NOTE.set(None),
+            ])
+            .await?;
+            Card::get(offer.id).await
+        })
+        .await?;
+    assert_eq!(
+        serde_json::to_value(&row).unwrap(),
+        json!({"amount": i64::MAX.to_string(), "status": "false", "description": null})
+    );
+    let schema = dto::response::<Card>();
+    assert_eq!(
+        schema["required"],
+        json!(["amount", "status", "description"])
+    );
+    let fields = &schema["properties"];
+    assert_eq!(fields.as_object().unwrap().len(), 3);
+    assert_eq!(fields["amount"]["format"], "int64-decimal");
+    assert_eq!(fields["status"], json!({"type": "string"}));
+    assert_eq!(fields["description"]["type"], json!(["string", "null"]));
+    Ok(())
+}
