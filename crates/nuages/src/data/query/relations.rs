@@ -338,6 +338,15 @@ async fn page<M: Model, T: Send>(
     }
 }
 
+// Explicit through queries retain one result per link. A declared
+// collection describes a set of targets, including for a payload model
+// whose two endpoints need not be unique together.
+#[derive(Clone, Copy)]
+enum Membership {
+    Links,
+    Targets,
+}
+
 impl Transaction {
     /// Read a page of parents and at most one matching target per parent.
     /// A null FK or an excluded target yields `None`. A visible target whose
@@ -392,7 +401,7 @@ impl Transaction {
             parents,
             ids,
             from,
-            Some((links, to)),
+            Some((links, to, Membership::Links)),
             children,
             Bounds::default(),
         )
@@ -404,15 +413,27 @@ impl Transaction {
         parents: &Query<M>,
         ids: &[M::Id],
         via: &Field,
-        through: Option<(&Query<L>, &Field)>,
+        through: Option<(&Query<L>, &Field, Membership)>,
         children: S,
         bounds: Bounds,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
         let parents = self.prepare(parents)?;
         let children = children.__joined()?;
         let targets = self.prepare(children.source)?;
+        // A declared unique pair (possibly scoped) already guarantees one
+        // row per target. Otherwise use a semi-join *before* numbering.
+        let distinct = through.is_some_and(|(_, to, mode)| {
+            matches!(mode, Membership::Targets)
+                && !via.unique
+                && !to.unique
+                && !L::UNIQUE.iter().any(|key| {
+                    key.iter().all(|name| {
+                        *name == via.name || *name == to.name || Some(*name) == L::SCOPE
+                    })
+                })
+        });
         let through = through
-            .map(|(query, to)| self.prepare(query).map(|query| (query, to)))
+            .map(|(query, to, _)| self.prepare(query).map(|query| (query, to)))
             .transpose()?;
         // The grouping key is itself a returned value.
         selected(Column::<M, M::Id>::__new(M::field("id")?))?;
@@ -422,7 +443,9 @@ impl Transaction {
         let link_level = children.next_alias();
         let parent_level = link_level + usize::from(through.is_some());
         let order = |sql: &mut Sql| -> Result<()> {
-            if let Some((links, _)) = &through {
+            if let Some((links, _)) = &through
+                && !distinct
+            {
                 if !links.explicit_order(sql, dialect, link_level)? {
                     joined_order(sql, dialect, &children.order, &targets)?;
                     sql.push(format!(", q{link_level}.id ASC"));
@@ -452,22 +475,33 @@ impl Transaction {
                 sql.push(") AS \"$position\", ");
             }
             children.write_selection(tx, &mut sql)?;
-            let source = if let Some((links, to)) = &through {
+            if let Some((links, to)) = &through
+                && distinct
+            {
                 sql.push(format!(
-                    " JOIN {} AS q{link_level} ON q{link_level}.{} = q0.id AND ",
-                    ident(L::TABLE),
-                    ident(to.column)
+                    " JOIN {} AS q{parent_level} ON EXISTS (SELECT 1 FROM {} AS q{link_level} WHERE q{link_level}.{} = q0.id AND q{link_level}.{} = q{parent_level}.id AND ",
+                    ident(M::TABLE), ident(L::TABLE), ident(to.column), ident(via.column),
                 ));
                 links.conditions(&mut sql, dialect, link_level)?;
-                link_level
+                sql.push(") AND ");
             } else {
-                0
-            };
-            sql.push(format!(
-                " JOIN {} AS q{parent_level} ON q{parent_level}.id = q{source}.{} AND ",
-                ident(M::TABLE),
-                ident(via.column)
-            ));
+                let source = if let Some((links, to)) = &through {
+                    sql.push(format!(
+                        " JOIN {} AS q{link_level} ON q{link_level}.{} = q0.id AND ",
+                        ident(L::TABLE),
+                        ident(to.column)
+                    ));
+                    links.conditions(&mut sql, dialect, link_level)?;
+                    link_level
+                } else {
+                    0
+                };
+                sql.push(format!(
+                    " JOIN {} AS q{parent_level} ON q{parent_level}.id = q{source}.{} AND ",
+                    ident(M::TABLE),
+                    ident(via.column)
+                ));
+            }
             parents.conditions(&mut sql, dialect, parent_level)?;
             targets.predicates(&mut sql, dialect)?;
             sql.push(format!(" AND q{parent_level}.id IN ("));

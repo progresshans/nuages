@@ -93,8 +93,8 @@ pub(super) fn expand(
             type Draft = #row<#(#parameters::Draft),*>;
             type Row = #row<#(#parameters::Output),*>;
             const BATCH: bool = false #(|| #parameters::BATCH)*;
-            fn check(__tx: &mut #rt::Transaction) -> #rt::Result<()> {
-                #(#parameters::check(__tx)?;)*
+            fn check(__source: &#rt::QuerySet<#model>, __tx: &mut #rt::Transaction) -> #rt::Result<()> {
+                #(#parameters::check(__source, __tx)?;)*
                 Ok(())
             }
             fn join(__plan: #rt::JoinedQuery<'_, #model, #model>)
