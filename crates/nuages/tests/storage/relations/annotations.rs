@@ -32,6 +32,11 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
         });
     assert_eq!(calls.get(), 1);
     tx.run(async {
+        let totals = Show::annotate(|s| s.tickets.count())
+            .order_by(|s| s.id.asc())
+            .limit(1)
+            .await?;
+        assert_eq!(totals[0].1, 3);
         let (rows, stats) = measure_queries(annotated.all()).await;
         let rows = rows?;
         assert_eq!((stats.statements, stats.rows_returned), (1, 4));

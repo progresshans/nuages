@@ -292,9 +292,7 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         M::order_by_expr(order).select()
     }
 
-    fn get(id: M::Id) -> impl Future<Output = Result<Self>> + Send {
-        async move { Self::query().get(id).await }
-    }
+    super::selectors::direct_reads!(M => Selected<M, Self>);
 
     /// Fetch scalar views in input order, preserving duplicates and gaps.
     fn get_many(ids: &[M::Id]) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send
@@ -302,31 +300,6 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         Self: FlatProjection<M>,
     {
         async move { Self::query().get_many(ids).await }
-    }
-
-    fn count() -> impl Future<Output = Result<i64>> + Send {
-        async { Self::query().count().await }
-    }
-
-    fn exists() -> impl Future<Output = Result<bool>> + Send {
-        async { Self::query().exists().await }
-    }
-
-    fn first() -> impl Future<Output = Result<Option<Self>>> + Send {
-        async { Self::query().first().await }
-    }
-
-    fn one() -> impl Future<Output = Result<Self>> + Send {
-        async { Self::query().one().await }
-    }
-
-    fn all() -> impl Future<Output = Result<Vec<Self>>> + Send {
-        async { Self::query().all().await }
-    }
-
-    /// Read a one-based page with the requested size and one-row lookahead.
-    fn page(page: (u32, u32)) -> impl Future<Output = Result<Page<Self>>> + Send {
-        async move { Self::query().page(page).await }
     }
 
     /// Continue a scalar view from a signed position and a requested size.

@@ -697,10 +697,7 @@ pub trait Model: Entity + Sized {
         async move { Self::query().delete(id, expected).await }
     }
 
-    /// Read a registered storage model by primary key in the current application.
-    fn get(id: Self::Id) -> impl Future<Output = Result<Self>> + Send {
-        async move { Self::query().get(id).await }
-    }
+    selectors::direct_reads!(Self => QuerySet<Self>);
 
     /// Look up a batch of keys in input order. Repeats keep their positions
     /// and missing keys yield `None`. See [QuerySet::get_many] for filtered reads.
@@ -708,26 +705,9 @@ pub trait Model: Entity + Sized {
         async move { Self::query().get_many(ids).await }
     }
 
-    /// Read the entire model. Prefer a page, limit or stream for large tables.
-    fn all() -> impl Future<Output = Result<Vec<Self>>> + Send {
-        async { Self::query().all().await }
-    }
-
-    fn count() -> impl Future<Output = Result<i64>> + Send {
-        async { Self::query().count().await }
-    }
-
-    fn exists() -> impl Future<Output = Result<bool>> + Send {
-        async { Self::query().exists().await }
-    }
-
-    fn first() -> impl Future<Output = Result<Option<Self>>> + Send {
-        async { Self::query().first().await }
-    }
-
-    /// Read a one-based page with the requested size and one-row lookahead.
-    fn page(page: (u32, u32)) -> impl Future<Output = Result<Page<Self>>> + Send {
-        async move { Self::query().page(page).await }
+    /// Read only the primary keys in the same order as the model query.
+    fn keys() -> impl Future<Output = Result<Vec<Self::Id>>> + Send {
+        async { Self::query().keys().await }
     }
 
     /// Continue from a signed position or pass (None, size) for the first page.
@@ -754,6 +734,37 @@ pub trait Model: Entity + Sized {
     /// Start a read with previously constructed columns or expressions.
     fn values_expr<S: Projected<Self>>(columns: S) -> ValueRows<Self, S> {
         Self::query().values_expr(columns)
+    }
+
+    /// Reduce the whole storage model to one typed result.
+    fn aggregate<A: Measures<Self>>(
+        select: impl FnOnce(&Self::Columns) -> A,
+    ) -> impl Future<Output = Result<A::Output>> + Send
+    where
+        Self: HasColumns,
+    {
+        Self::aggregate_expr(select(Self::cols()))
+    }
+
+    /// Reduce the whole model with a previously built measure.
+    fn aggregate_expr<A: Measures<Self>>(
+        measures: A,
+    ) -> impl Future<Output = Result<A::Output>> + Send {
+        async move { Self::query().aggregate_expr(measures).await }
+    }
+
+    /// Compute independent related values per parent.
+    fn annotate<A: Annotations<Self>>(
+        select: impl FnOnce(&Self::Filters) -> A,
+    ) -> Annotated<Self, A>
+    where
+        Self: HasColumns,
+    {
+        Self::query().annotate(select)
+    }
+
+    fn annotate_expr<A: Annotations<Self>>(annotations: A) -> Annotated<Self, A> {
+        Self::query().annotate_expr(annotations)
     }
 
     /// Start a grouped report from one local column, expression or tuple.
