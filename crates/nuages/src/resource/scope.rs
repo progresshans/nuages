@@ -390,12 +390,8 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
 
     /// Return the first visible match without fetching a whole page.
     pub async fn first(&mut self) -> Result<Option<V>> {
-        let bounds = Bounds {
-            limit: Some(1),
-            offset: None,
-        };
         Ok(self
-            .window(ProjectionWindow::rows(bounds))
+            .window(ProjectionWindow::rows(Bounds::FIRST))
             .await?
             .items
             .pop())
@@ -403,8 +399,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
 
     /// A typed single read still requires visibility of the key.
     pub async fn get(&mut self, id: M::Id) -> Result<V> {
-        let id_column = Column::<M, M::Id>::__new(M::field("id")?);
-        self.refine(id_column.eq(id)).one().await
+        self.refine(Filter::<M>::by_id(id)?).one().await
     }
 
     /// Return one position per supplied key, with `None` for missing or

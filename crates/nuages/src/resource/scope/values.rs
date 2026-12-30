@@ -4,8 +4,8 @@ use super::{PageRequest, ReadScope};
 use crate::{
     Result,
     data::{
-        BoundedRows, Bounds, CursorKey, CursorPage, Model, Page, ProjectionWindow, Selection,
-        ValueRows,
+        BoundedRows, Bounds, CursorKey, CursorPage, Filter, Model, Page, ProjectionWindow,
+        Selection, ValueRows,
     },
 };
 use std::future::IntoFuture;
@@ -44,6 +44,36 @@ impl From<Bounds> for ValueWindow {
 }
 
 impl<M: Model, S: Selection<M>, Q: ReadScope<M>> ValueRows<M, S, Q> {
+    /// Narrow the same authorized source to a visible primary key. This
+    /// still checks the key when it is absent from the requested values.
+    pub async fn get(&mut self, id: M::Id) -> Result<S::Output> {
+        let query = self.source.query.refine(Filter::<M>::by_id(id)?);
+        let mut branch = ValueRows::<M, S, _>::from_columns(query, self.source.columns);
+        branch.source.distinct = self.source.distinct;
+        branch.one().await
+    }
+
+    /// Read at most one visible result, preserving a selected NULL.
+    pub async fn first(&mut self) -> Result<Option<S::Output>> {
+        Ok(self
+            .source
+            .query
+            .value_page(
+                self.source.columns,
+                self.source.distinct,
+                Bounds::FIRST.into(),
+            )
+            .await?
+            .items
+            .pop())
+    }
+
+    /// Detect duplicate visible results with one lookahead, even on a
+    /// resource whose registered page size is one.
+    pub async fn one(&mut self) -> Result<S::Output> {
+        self.page((1, 1)).await?.exactly_one()
+    }
+
     /// Use the resource's default page size or explicitly request a smaller one.
     pub async fn page(&mut self, page: impl Into<PageRequest> + Send) -> Result<Page<S::Output>> {
         self.source
