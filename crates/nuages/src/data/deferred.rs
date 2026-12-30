@@ -158,6 +158,7 @@ impl<M: HasColumns> Deferred<M> {
         if group.origin.version()? != version {
             return Err(Error::Invalid("result changed while loading a field"));
         }
+        current::ready()?;
         values
             .downcast_ref::<HashMap<M::Id, F::Output>>()
             .ok_or(Error::Internal)?
@@ -199,13 +200,19 @@ impl<M: HasColumns> Cohort<M> {
 }
 
 impl<M: HasColumns> FromQuery<M> for Deferred<M> {
+    fn __validate(query: &QuerySet<M>, tx: &mut Transaction) -> Result<()> {
+        // A field is not selected until load(). There are no declared
+        // child joins on the row, but its own storage scope still applies.
+        tx.prepare(query).map(drop)
+    }
+
     async fn __page(
         query: &QuerySet<M>,
         tx: &mut Transaction,
         window: ProjectionWindow,
         require_one: bool,
     ) -> Result<Page<Self>> {
-        let origin = Origin::capture()?;
+        let origin = Origin::capture(tx)?;
         let source = tx.prepare(query)?;
         let page = match window.0 {
             ProjectionSpan::Page(number, size) => {
@@ -232,11 +239,9 @@ impl<M: HasColumns> FromQuery<M> for Deferred<M> {
                 fields: HashMap::new(),
             }),
         });
-        page.try_map(|row| {
-            Ok(Self {
-                row,
-                cohort: cohort.clone(),
-            })
-        })
+        Ok(page.map(|row| Self {
+            row,
+            cohort: cohort.clone(),
+        }))
     }
 }

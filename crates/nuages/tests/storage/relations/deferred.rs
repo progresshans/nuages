@@ -87,6 +87,14 @@ pub(super) async fn invalidation(
 ) -> Result<()> {
     let mut tx = app.transaction().await?;
     tx.scope(schedule.team)?;
+    // A transaction selected explicitly is not the application that
+    // happens to be current. Never let that other binding supply a load.
+    app.scope(async {
+        let result = assert_queries(0, by_seat().page_as::<Deferred<Ticket>>(&mut tx, 1, 2)).await;
+        assert!(matches!(result, Err(Error::Invalid(_))));
+        Ok(())
+    })
+    .await?;
     tx.run(async {
         // Even the same actor and organization in a later transaction must
         // not be able to reuse the completed query's in-memory result.
