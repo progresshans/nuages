@@ -261,8 +261,13 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     }
 
     pub(super) fn select_sql(&self, tx: &mut Transaction, key: &str) -> Result<Sql> {
-        let dialect = tx.connection_mut().dialect();
         let mut sql = db::query(format!("SELECT {key}"));
+        self.write_selection(tx, &mut sql)?;
+        Ok(sql)
+    }
+
+    pub(super) fn write_selection(&self, tx: &mut Transaction, sql: &mut Sql) -> Result<()> {
+        let dialect = tx.connection_mut().dialect();
         for fields in &self.columns {
             if fields.level > 0 {
                 sql.push(", ");
@@ -278,9 +283,9 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         }
         sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
         for join in &self.joins {
-            join(tx, &mut sql)?;
+            join(tx, sql)?;
         }
-        Ok(sql)
+        Ok(())
     }
 
     async fn read<R: Send>(
