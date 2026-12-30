@@ -170,9 +170,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             let mut query = self
                 .query(ctx.actor())?
-                .filter(Filter::eq(flag, json!(false))?);
+                .filter_expr(Filter::eq(flag, json!(false))?);
             if let Some(guard) = super::mask::visibility::<M, Site>(&[flag]) {
-                query = query.filter(guard);
+                query = query.filter_expr(guard);
             }
             // present_listing only returns actor-visible filters.
             let count = if let Some(rule) =

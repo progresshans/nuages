@@ -107,7 +107,7 @@ async fn scope_is_mandatory_for_reads_writes_and_nested_exists() -> Result<()> {
     assert_eq!(tx.count(&disjunction).await?, 2);
     let exclude_other = Item::exclude(|c| c.owner.belongs_to(b));
     assert_eq!(tx.keys(&exclude_other).await?, [local.id, second.id]);
-    let selected = disjunction.filter(Item::ID.is_in([local.id, foreign.id, second.id]));
+    let selected = disjunction.filter_expr(Item::ID.is_in([local.id, foreign.id, second.id]));
     assert_eq!(tx.keys(&selected).await?, [local.id, second.id]);
     let first = tx.page(&selected, 1, 1).await?;
     let last = tx.page(&selected, 2, 1).await?;
@@ -190,7 +190,7 @@ async fn integer_assignments_preserve_precision_and_reject_invalid_values_before
     assert_eq!(row.value(Item::BALANCE.field()), json!(null));
     let minimum = Item::assignment(Item::BALANCE.field(), json!(i64::MIN.to_string()))?;
     tx.update(&all, row.id, None, vec![minimum]).await?;
-    let selected = all.clone().filter(Filter::eq(
+    let selected = all.clone().filter_expr(Filter::eq(
         Item::BALANCE.field(),
         json!(i64::MIN.to_string()),
     )?);

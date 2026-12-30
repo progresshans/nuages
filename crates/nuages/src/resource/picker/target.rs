@@ -85,7 +85,7 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
     fn candidates(&self, actor: &Actor) -> Result<Query<T>> {
         let query = self.resource.target_query(Some(actor))?;
         match self.eligible {
-            Some(eligible) => Ok(query.filter(eligible(actor).resource_scope()?)),
+            Some(eligible) => Ok(query.filter_expr(eligible(actor).resource_scope()?)),
             None => Ok(query),
         }
     }
@@ -166,7 +166,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 .map(T::Id::from_object_id)
                 .collect::<Result<Vec<_>>>()?;
             for batch in keys.chunks(width) {
-                let selected = query.clone().filter(key.is_in(batch.iter().copied()));
+                let selected = query.clone().filter_expr(key.is_in(batch.iter().copied()));
                 for row in selected.all_on(db).await? {
                     if let Some(label) = caption(&row) {
                         labels.insert(row.id().object_id(), label);
@@ -197,7 +197,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 .candidates(actor)?
                 .order_by(Order::new(self.label, false)?);
             if !term.is_empty() {
-                query = query.filter(Filter::contains(self.label, term)?);
+                query = query.filter_expr(Filter::contains(self.label, term)?);
             }
             let rows = query
                 .permitted_page(

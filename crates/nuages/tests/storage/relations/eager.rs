@@ -76,7 +76,7 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
     let active = staff
         .refine(Employee::ACTIVE.eq(true))
         .order_by(Employee::NAME.asc());
-    let public = Profile::query().filter(Profile::PUBLISHED.eq(true));
+    let public = Profile::query().filter_expr(Profile::PUBLISHED.eq(true));
     // Ordering by the optional supervisor's name puts the missing match last.
     // Ties use the original parent order. A missing profile differs from an
     // admitted one whose nullable biography was left blank.
@@ -137,7 +137,9 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
     );
     // Alice has no supervisor and matches first. Mutating her before
     // evaluating D and E must not make them lose an active supervisor.
-    let missing = staff.refine(!supervised).filter(Employee::ACTIVE.eq(true));
+    let missing = staff
+        .refine(!supervised)
+        .filter_expr(Employee::ACTIVE.eq(true));
     assert_eq!(
         tx.update_where(&missing, vec![Employee::ACTIVE.set(false)])
             .await?,

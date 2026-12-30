@@ -222,7 +222,7 @@ impl Transaction {
         let account = A::for_actor(actor).ok_or(Error::Forbidden)?;
         Self::validate_membership::<Root, Member, Account>(user, active)?;
         let query = Query::new(user.eq(account))
-            .filter(active.eq(true))
+            .filter_expr(active.eq(true))
             .in_scope(Some(candidate))?;
         let member = query.single(&mut self.inner, !self.read_only).await?;
         self.scope = Some(candidate);

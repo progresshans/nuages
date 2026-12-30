@@ -40,8 +40,8 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     assert_eq!(row.overflow, None);
     assert_eq!(row.value(c.stock.field()), "2");
     let reorder = Item::filter(|c| c.stock.matches(Reorder(Units(2))))
-        .filter(c.code.storage().contains("%_'한"))
-        .filter(c.overflow.is_null());
+        .filter_expr(c.code.storage().contains("%_'한"))
+        .filter_expr(c.overflow.is_null());
     let preview = tx.preview_all(&reorder)?;
     assert!(!preview.sql.contains("한"));
     let saved = tx
@@ -54,7 +54,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         .await?;
     assert_eq!(saved.stock, Units(4));
     assert!(!tx.exists(&reorder).await?);
-    let item = Item::filter(|c| c.code.eq(sku())).filter(c.overflow.storage().gt(0));
+    let item = Item::filter(|c| c.code.eq(sku())).filter_expr(c.overflow.storage().gt(0));
     let page = item
         .project((c.code, c.overflow))
         .page(&mut tx, 1, 5)

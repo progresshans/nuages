@@ -127,7 +127,7 @@ async fn give_back(ctx: Context) -> Result<Response> {
     let mut loans = Loan::filter(|l| l.book.belongs_to(book));
     if !librarian(cmd.actor()) {
         let reader = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
-        loans = loans.filter(Loan::READER.belongs_to(reader));
+        loans = loans.filter(|l| l.reader.belongs_to(reader));
     }
     let mut row = cmd.lock(&loans, id).await?;
     if row.returned_at.is_none() {

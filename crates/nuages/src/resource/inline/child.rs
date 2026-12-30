@@ -156,7 +156,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
             }
             let query = r
                 .query(Some(&actor))?
-                .filter(Filter::eq(self.via, parent.to_string().into())?);
+                .filter_expr(Filter::eq(self.via, parent.to_string().into())?);
             let items = if let Some(draft) = draft {
                 let key = Column::<M, M::Id>::__new(M::field("id")?);
                 let ids = draft
@@ -171,7 +171,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                     items.extend(
                         query
                             .clone()
-                            .filter(key.is_in(chunk.iter().copied()))
+                            .filter_expr(key.is_in(chunk.iter().copied()))
                             .all_on(db)
                             .await?,
                     );

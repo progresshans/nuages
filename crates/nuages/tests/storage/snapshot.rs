@@ -269,7 +269,7 @@ async fn operator_counts(app: &Application, key: Key<User>, writer: &mut Client)
         .expect_status(201);
     let published = report
         .resource::<Notice>(Notice::NAME)?
-        .filter(Notice::PUBLISHED.eq(true))
+        .filter_expr(Notice::PUBLISHED.eq(true))
         .count()
         .await?;
     assert_eq!(published, 0);

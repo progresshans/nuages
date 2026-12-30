@@ -32,7 +32,7 @@ pub(super) fn register(app: App) -> App {
 
 async fn reserve(app: &Application, id: UuidKey<Event>) -> Result<u64> {
     let mut tx = app.transaction().await?;
-    let bookable = Query::new(Event::ID.eq(id)).filter(Event::REMAINING.gt(0));
+    let bookable = Query::new(Event::ID.eq(id)).filter_expr(Event::REMAINING.gt(0));
     let count = tx
         .update_where(
             &bookable,

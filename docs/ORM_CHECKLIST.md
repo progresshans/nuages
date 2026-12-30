@@ -77,7 +77,7 @@
 | Q02 | 외부 크레이트와 SQLite | [UUID·옵션·별칭·사용자 타입을 소비하고 비공개 래퍼와 열의 노출은 거절](../crates/nuages/tests/storage/resource_reads/columns.rs) | [#527](https://github.com/progresshans/nuages/pull/527) |
 | Q03 | 외부 Rust 앱 | [예약한 63개 이름은 선언 위치에서 실패하고 다른 이름의 확장은 사용 가능](../crates/nuages-derive/src/queryset.rs) | [#520](https://github.com/progresshans/nuages/pull/520) |
 | Q04 | 외부 앱과 워크스페이스 | [기존 조건을 이어받는 메서드는 사용 가능하고 새 원본 조회 반환, 비동기 함수, 부적합한 반환형은 거절](../crates/nuages/src/data/scope.rs) | [#520](https://github.com/progresshans/nuages/pull/520) |
-| Q05 | 외부 앱과 Shop | [시작·체인의 filter_with와 exclude_with, 기존 열 상수와 명명한 조건을 함께 사용](../examples/shop/src/orders.rs) | [#521](https://github.com/progresshans/nuages/pull/521) |
+| Q05 | 외부 앱과 Shop | [시작·체인의 filter와 exclude, 기존 열 상수와 명명한 조건을 함께 사용](../examples/shop/src/orders.rs) | [#521](https://github.com/progresshans/nuages/pull/521) |
 | Q06 | 독립 SQLite | [조건 생성 SQL 0회, 같은 조회가 새 행을 반영해 5건에서 6건으로 변경](reference/orm-baseline-observations.csv) | [#523](https://github.com/progresshans/nuages/pull/523) |
 | Q07 | 기본 조회와 명명한 보고서 | [분기 후 원래 필터·정렬과 권한 유지, 명시한 트랜잭션의 변경을 보고서에 반영](../crates/nuages/tests/storage/reports/resource.rs) | [#531](https://github.com/progresshans/nuages/pull/531) |
 | Q08 | SQLite | [0·1·복수 결과를 구분하고 두 부모가 일치하면 자식 확장 없이 중복 오류](../crates/nuages/tests/storage/resource_reads/first.rs) | [#523](https://github.com/progresshans/nuages/pull/523) |

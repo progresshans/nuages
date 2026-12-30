@@ -112,7 +112,7 @@ pub(super) fn names() -> Resource<Product> {
 async fn search(view: ListView<Product>) -> Result<Response> {
     let mut items = view.objects();
     if let Some(term) = view.query::<&str>("q")?.filter(|q| !q.is_empty()) {
-        items = items.filter(Product::NAME.contains(term));
+        items = items.filter(|p| p.name.contains(term));
     }
     view.json(items.page(view.page()?).await?)
 }
@@ -151,7 +151,7 @@ fn low_stock() -> Filter<Product> {
 #[queryset(Product)]
 impl ProductQueries {
     pub(super) fn low_inventory(self) -> Self {
-        self.filter(low_stock())
+        self.filter_expr(low_stock())
     }
 }
 

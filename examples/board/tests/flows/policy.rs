@@ -261,7 +261,7 @@ async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<(
     let mut tx = f.app.transaction().await?;
     let mut report = tx
         .resource::<board_app::Article>("board.cards")?
-        .filter(board_app::Article::TITLE.contains("100%_"));
+        .filter_expr(board_app::Article::TITLE.contains("100%_"));
     assert_eq!(report.page(1).await?.into_json(), cards);
     assert_eq!(
         tx.resource::<board_app::Article>("board.cards")?
@@ -271,7 +271,7 @@ async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<(
     );
     assert!(matches!(
         tx.resource::<board_app::Article>("board.cards")?
-            .filter(board_app::Article::CONTENT.contains("draft"))
+            .filter_expr(board_app::Article::CONTENT.contains("draft"))
             .page(1)
             .await,
         Err(Error::Forbidden)
