@@ -221,6 +221,25 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         Ok(result.items)
     }
 
+    /// Count matching parents without fetching their related rows. Every
+    /// declared input must be accessible on this transaction.
+    pub async fn count(&self) -> Result<i64> {
+        access(Snapshot, async |tx| {
+            V::__validate(&self.source, tx)?;
+            tx.count(&self.source).await
+        })
+        .await
+    }
+
+    /// Probe for one matching parent under the same projection checks.
+    pub async fn exists(&self) -> Result<bool> {
+        access(Snapshot, async |tx| {
+            V::__validate(&self.source, tx)?;
+            tx.exists(&self.source).await
+        })
+        .await
+    }
+
     /// Collect every match on a storage-only model. Limit large selections.
     pub async fn all(&self) -> Result<Vec<V>> {
         self.rows(Bounds::default()).await
