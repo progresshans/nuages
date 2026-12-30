@@ -56,6 +56,13 @@ struct Hidden {
     _cost: i64,
 }
 
+#[derive(FromQuery)]
+#[from_query(Item)]
+struct NoteValue {
+    #[from_query(column = note)]
+    _note: String,
+}
+
 async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Page<Entry>> {
     let page = assert_queries(1, items.page_as::<Entry>(number)).await?;
     let (result, sql) = measure_queries(items.page_as::<Hidden>(number)).await;
@@ -288,6 +295,8 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
 
 async fn view_starters(ids: &[Key<Item>]) -> Result<()> {
     // The view may omit the primary key and the columns used by a predicate.
+    assert_eq!(assert_queries(1, Entry::count()).await?, ids.len() as i64);
+    assert!(assert_queries(1, Entry::exists()).await?);
     let first = assert_queries(1, Entry::get(ids[0])).await?;
     assert_eq!(first.units, "2");
     assert_eq!(Entry::first().await?, Some(first));
@@ -612,6 +621,16 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
     // omitted schema field or actor-hidden grouping key.
     let (result, stats) = measure_queries(async {
         let mut items = STOCK.read(tx)?.stocked();
+        {
+            let mut hidden = items.refine(Filter::all()).select::<Hidden>();
+            assert!(matches!(hidden.count().await, Err(Error::Forbidden)));
+            assert!(matches!(hidden.exists().await, Err(Error::Forbidden)));
+        }
+        {
+            let mut denied = items.refine(Filter::all()).select::<NoteValue>();
+            assert!(matches!(denied.count().await, Err(Error::Forbidden)));
+            assert!(matches!(denied.exists().await, Err(Error::Forbidden)));
+        }
         assert!(matches!(
             items
                 .refine(Filter::all())

@@ -67,6 +67,8 @@ async fn masked_page(
     ));
     let mut fixed = selection.refine(Filter::all()).select::<StockValue>();
     assert!(matches!(fixed.first().await, Err(Error::Invalid(_))));
+    assert!(matches!(fixed.count().await, Err(Error::Invalid(_))));
+    assert!(matches!(fixed.exists().await, Err(Error::Invalid(_))));
     assert!(matches!(
         fixed.get_many(&[Key::new(1)?]).await,
         Err(Error::Invalid(_))

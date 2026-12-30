@@ -381,6 +381,22 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
         self.source.page_as::<V>(number)
     }
 
+    /// As with a typed values query, all selected fields must permit
+    /// aggregation. Never materialize the view through raw storage.
+    pub async fn count(&mut self) -> Result<i64> {
+        self.source
+            .value_cardinality(V::__fields().columns, false, false)
+            .await
+    }
+
+    pub async fn exists(&mut self) -> Result<bool> {
+        Ok(self
+            .source
+            .value_cardinality(V::__fields().columns, false, true)
+            .await?
+            != 0)
+    }
+
     /// Return the first visible match without fetching a whole page.
     pub async fn first(&mut self) -> Result<Option<V>> {
         Ok(self
