@@ -73,24 +73,28 @@ fn current() -> Option<Arc<Counters>> {
 /// # Ok(())
 /// # }
 /// ```
-pub async fn measure_queries<F: IntoFuture>(work: F) -> (F::Output, QueryStats) {
-    let counters = Arc::new(Counters {
-        parent: current(),
-        ..Counters::default()
-    });
-    let output = CURRENT
-        .scope(counters.clone(), async move { work.await })
-        .await;
-    let fetches = counters.fetches.load(Relaxed);
-    let stats = QueryStats {
-        statements: counters.executions.load(Relaxed) + fetches,
-        fetches,
-        bind_count: counters.bind_count.load(Relaxed),
-        max_bind_count: counters.max_bind_count.load(Relaxed),
-        rows_returned: counters.rows_returned.load(Relaxed),
-        rows_affected: counters.rows_affected.load(Relaxed),
-    };
-    (output, stats)
+pub fn measure_queries<F: IntoFuture>(work: F) -> impl Future<Output = (F::Output, QueryStats)> {
+    // Keep the query future out of the caller's state machine. In particular
+    // neither assertion nor task-local storage should hold another inline
+    // copy of a multi-driver query. IntoFuture still runs inside the scope.
+    let work = Box::pin(async move { work.await });
+    async move {
+        let counters = Arc::new(Counters {
+            parent: current(),
+            ..Counters::default()
+        });
+        let output = CURRENT.scope(counters.clone(), work).await;
+        let fetches = counters.fetches.load(Relaxed);
+        let stats = QueryStats {
+            statements: counters.executions.load(Relaxed) + fetches,
+            fetches,
+            bind_count: counters.bind_count.load(Relaxed),
+            max_bind_count: counters.max_bind_count.load(Relaxed),
+            rows_returned: counters.rows_returned.load(Relaxed),
+            rows_affected: counters.rows_affected.load(Relaxed),
+        };
+        (output, stats)
+    }
 }
 
 /// Assert an exact number of statement attempts in a focused test and
@@ -108,8 +112,9 @@ pub async fn measure_queries<F: IntoFuture>(work: F) -> (F::Output, QueryStats) 
 #[track_caller]
 pub fn assert_queries<F: IntoFuture>(expected: u64, work: F) -> impl Future<Output = F::Output> {
     let caller = std::panic::Location::caller();
+    let measured = measure_queries(work);
     async move {
-        let (output, stats) = measure_queries(work).await;
+        let (output, stats) = measured.await;
         let file = caller.file().rsplit(['/', '\\']).next().unwrap_or("source");
         assert_eq!(
             stats.statements,

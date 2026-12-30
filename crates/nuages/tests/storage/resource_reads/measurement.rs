@@ -19,6 +19,39 @@ fn counts(stats: QueryStats, statements: u64, returned: u64, affected: u64) {
 }
 
 #[tokio::test]
+async fn measuring_large_inputs_stays_small_and_defers_conversion_until_poll() {
+    use std::{
+        cell::Cell,
+        future::Ready,
+        mem::{size_of, size_of_val},
+    };
+    // Model a caller carrying data until IntoFuture is invoked. The wrapper's
+    // size must not grow with this payload or convert the operation eagerly.
+    struct Request<'a>(&'a Cell<usize>, [u8; 8192]);
+
+    impl IntoFuture for Request<'_> {
+        type IntoFuture = Ready<usize>;
+        type Output = usize;
+        fn into_future(self) -> Self::IntoFuture {
+            self.0.set(self.0.get() + 1);
+            std::future::ready(self.1.len())
+        }
+    }
+
+    let calls = Cell::new(0);
+    let request = || Request(&calls, [0; 8192]);
+    let measured = measure_queries(request());
+    let checked = assert_queries(0, request());
+    assert!(size_of_val(&measured) < size_of::<Request<'_>>());
+    assert!(size_of_val(&checked) < size_of::<Request<'_>>());
+    assert_eq!(calls.get(), 0);
+    let (len, stats) = measured.await;
+    assert_eq!((len, stats.statements, calls.get()), (8192, 0, 1));
+    assert_eq!(checked.await, len);
+    assert_eq!(calls.get(), 2);
+}
+
+#[tokio::test]
 async fn query_assertions_do_not_format_the_output_or_require_debug() {
     struct Hidden(&'static str);
     let ok = assert_queries(0, async { Hidden("private-output") }).await;
