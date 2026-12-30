@@ -13,7 +13,9 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
     let b = entries.refine(e.weight.gt(0));
     let left = a.project(e.weight);
     let right = b.project(e.weight);
-    let set = left.union(right).order_by(e.weight.desc().nulls_first());
+    let set = left
+        .union(right)
+        .order_by_expr(e.weight.desc().nulls_first());
     assert_eq!(set.page(tx, 1, 2).await?.items, [None, Some(3)]);
     assert_eq!(set.page(tx, 2, 2).await?.items, [Some(1)]);
     assert_eq!(
@@ -32,7 +34,10 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
     assert_eq!(capped.count(tx).await?, 0);
     assert!(!capped.exists(tx).await?);
     assert!(capped.page(tx, 1, 1).await?.items.is_empty());
-    let combined = left.union_all(right).order_by(e.weight.desc()).limit(7);
+    let combined = left
+        .union_all(right)
+        .order_by_expr(e.weight.desc())
+        .limit(7);
     assert_eq!(combined.count(tx).await?, 7);
     assert!(combined.exists(tx).await?);
     assert!(!left.union(right).limit(0).exists(tx).await?);
@@ -76,7 +81,7 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
     let calculated = entries
         .project(text.clone())
         .union(teams.project(Team::LABEL))
-        .order_by(text.asc());
+        .order_by_expr(text.asc());
     assert!(!calculated.preview_stream(tx)?.sql.contains("private input"));
     assert_eq!(calculated.page(tx, 1, 10).await?.items.len(), 4);
     assert_eq!(calculated.count(tx).await?, 4);
@@ -93,7 +98,7 @@ async fn invalid_plans(tx: &mut Transaction, entries: &Query<Entry>) -> Result<(
         let bad_order = entries
             .project(e.id)
             .union(entries.project(e.id))
-            .order_by((e.id.asc(), e.group.desc()));
+            .order_by_expr((e.id.asc(), e.group.desc()));
         assert!(matches!(
             bad_order.preview_stream(tx),
             Err(Error::Invalid(_))
@@ -110,7 +115,7 @@ async fn invalid_plans(tx: &mut Transaction, entries: &Query<Entry>) -> Result<(
         let wrong_alias = entries
             .project(e.label.lower().named("first_label"))
             .intersection(entries.project(rhs.clone()))
-            .order_by(rhs.asc())
+            .order_by_expr(rhs.asc())
             .limit(0);
         assert!(matches!(
             wrong_alias.count(tx).await,

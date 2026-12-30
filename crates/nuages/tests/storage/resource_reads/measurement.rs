@@ -54,7 +54,7 @@ async fn collecting_rows_drains_an_invalid_result_without_losing_the_snapshot() 
         .existing()
         .model::<Part>()
         .read(async |tx| {
-            let parts = Part::query().asc(|c| c.code);
+            let parts = Part::query().order_by(|c| c.code.asc());
             let (bad, stats) = measure_queries(tx.all(&parts)).await;
             assert!(bad.is_err());
             counts(stats, 1, 777, 0);

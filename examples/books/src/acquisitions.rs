@@ -64,7 +64,7 @@ pub(super) fn register(app: App) -> App {
         .api("/api/staff/acquisitions/")
         .nested(a.book, Resource::<Book>::new().read_as::<CatalogEntry>())
         .filter_by(a.paid)
-        .order_by(a.purchased_on.desc());
+        .order_by_expr(a.purchased_on.desc());
 
     #[cfg(feature = "html")]
     let purchases = purchases.admin(

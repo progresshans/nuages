@@ -28,7 +28,7 @@ use super::{Filter, Model, Order, OrderTerms, Query};
 ///
 /// let all: QuerySet<Product> = Product::available();
 /// let selected = Product::filter(|p| p.stock.lt(10)).available();
-/// let limited = Product::scarce(2).desc(|p| p.stock);
+/// let limited = Product::scarce(2).order_by(|p| p.stock);
 /// ```
 ///
 /// Built-in names are reserved because a by-value method can hide a
@@ -69,7 +69,7 @@ use super::{Filter, Model, Order, OrderTerms, Query};
 /// }
 ///
 /// let items = Item::filter(|i| i.select).with_count(3);
-/// let ordered = Item::with_count(5).desc(|i| i.count);
+/// let ordered = Item::with_count(5).order_by(|i| i.count);
 /// async fn total(items: impl ReadScope<Item>) -> Result<i64> {
 ///     items.with_count(3).count().await
 /// }
@@ -103,11 +103,7 @@ pub trait QueryScope<M: Model>: Source<M> + Sized {
 
     /// Replace explicit sort keys, keeping the source's predicates.
     #[must_use]
-    fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self;
-
-    /// Break ties with one or more additional keys.
-    #[must_use]
-    fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self;
+    fn order_by_expr(self, order: impl OrderTerms<Order<M>>) -> Self;
 
     /// Restore the receiver's default order.
     #[must_use]
@@ -123,17 +119,11 @@ macro_rules! scope_methods {
         fn filter_expr(self, condition: impl Into<$crate::data::Filter<$model>>) -> Self {
             Self::filter_expr(self, condition)
         }
-        fn order_by(
+        fn order_by_expr(
             self,
             order: impl $crate::data::OrderTerms<$crate::data::Order<$model>>,
         ) -> Self {
-            Self::order_by(self, order)
-        }
-        fn then_by(
-            self,
-            order: impl $crate::data::OrderTerms<$crate::data::Order<$model>>,
-        ) -> Self {
-            Self::then_by(self, order)
+            Self::order_by_expr(self, order)
         }
         fn clear_ordering(self) -> Self {
             Self::clear_ordering(self)

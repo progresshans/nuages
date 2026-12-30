@@ -72,10 +72,10 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
     let staff = Employee::query();
     let team = staff
         .refine(Employee::SUPERVISOR.is_not_null())
-        .order_by(Employee::NAME.desc());
+        .order_by_expr(Employee::NAME.desc());
     let active = staff
         .refine(Employee::ACTIVE.eq(true))
-        .order_by(Employee::NAME.asc());
+        .order_by_expr(Employee::NAME.asc());
     let public = Profile::query().filter_expr(Profile::PUBLISHED.eq(true));
     // Ordering by the optional supervisor's name puts the missing match last.
     // Ties use the original parent order. A missing profile differs from an
@@ -98,7 +98,9 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
     assert_eq!(end.items, [(((c, None), Some("Alice".into())), None)]);
     assert!(!end.has_next);
     // A non-null name still has a missing value on a LEFT JOIN.
-    let missing_first = active.clone().order_by(Employee::NAME.asc().nulls_first());
+    let missing_first = active
+        .clone()
+        .order_by_expr(Employee::NAME.asc().nulls_first());
     let page = team
         .project(Employee::ID)
         .select_related(Employee::SUPERVISOR, missing_first.project(Employee::NAME))?

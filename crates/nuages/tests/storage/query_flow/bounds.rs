@@ -41,13 +41,15 @@ pub(super) fn register(app: App, published: bool) -> App {
             .api("/standings/")
             .read_only()
             .narrow(|_| Score::PUBLISHED.eq(true))
-            .order_by(Score::BIB.asc())
+            .order_by_expr(Score::BIB.asc())
             .page_size(2),
     )
 }
 
 fn ordered<Q: QueryScope<Score>>(source: Q, order: Order<Score>) -> Q {
-    source.desc(|s| s.id).order_by(order).then_asc(|s| s.team)
+    source
+        .order_by(|s| s.id)
+        .order_by_expr((order, Score::TEAM.asc()))
 }
 
 fn orders() -> [(Order<Score>, [i64; 6]); 2] {
@@ -105,7 +107,7 @@ pub(super) async fn seed(app: &Application) -> Result<()> {
             assert_eq!(after.is_some(), i < 2);
         }
     }
-    let reset = eligible.desc(|s| s.points).clear_ordering();
+    let reset = eligible.order_by(|s| s.points).clear_ordering();
     assert_eq!(
         reset.project(Score::BIB).all(&mut tx).await?,
         [10, 13, 12, 14, 15, 16]
@@ -143,7 +145,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             assert_eq!(after.is_some(), i < 2);
         }
     }
-    let mut reset = eligible.desc(|s| s.points).clear_ordering();
+    let mut reset = eligible.order_by(|s| s.points).clear_ordering();
     let (page, stats) = measure_queries(reset.page(1)).await;
     let first = page?.map(|row| row.bib);
     assert_eq!(first.items, [10, 12]);

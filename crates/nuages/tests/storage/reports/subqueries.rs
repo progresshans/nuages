@@ -94,7 +94,7 @@ pub(super) async fn reads(
     ));
     assert!(matches!(
         Talk::query()
-            .desc(|t| t.cost)
+            .order_by(|t| t.cost)
             .subquery::<Event>()
             .first(Talk::TITLE),
         Err(Error::Forbidden)

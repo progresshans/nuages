@@ -84,7 +84,7 @@ pub(crate) fn mount(app: App) -> App {
         .view(Route::list("library.mine", "/api/my-books/", mine))
         .search(b.title)
         .filter_by(b.is_public)
-        .order_by(b.id.desc());
+        .order_by_expr(b.id.desc());
 
     #[cfg(feature = "html")]
     let books = books

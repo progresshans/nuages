@@ -170,7 +170,7 @@ pub(super) async fn reopen(app: &Application, saved: Published, password: &str) 
     let mut cards = tx
         .resource::<board_app::Article>("board.cards")?
         .filter_expr(board_app::Article::TITLE.contains("Board"))
-        .order_by(board_app::Article::TITLE.desc());
+        .order_by_expr(board_app::Article::TITLE.desc());
     let card = json!({"id":article["id"],"title":article["title"],"author":article["author"]});
     let cards_page = cards.page(1).await?;
     assert_eq!(cards_page.items, [card.clone()]);

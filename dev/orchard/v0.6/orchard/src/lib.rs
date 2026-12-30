@@ -41,7 +41,7 @@ fn notes() -> Resource<Note> {
         .operation_prefix("notes.entries")
         .api("/api/notes/")
         .search(Note::TITLE)
-        .order_by(Note::ID.desc())
+        .order_by(|row| row.id)
 }
 
 pub fn app() -> App {

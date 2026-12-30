@@ -31,7 +31,7 @@ fn named_columns_share_typed_handles_without_changing_exposure() {
     assert_eq!(Folder::COLUMNS, &["id", "title"]);
     let _ = Folder::query()
         .filter_expr(f.parent.is_null() & Folder::TITLE.contains("design"))
-        .order_by(f.title.asc());
+        .order_by_expr(f.title.asc());
 }
 
 #[derive(Model)]

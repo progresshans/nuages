@@ -101,7 +101,7 @@ async fn inbox(ctx: &Context) -> Result<Page<Message>> {
             return Err(Error::Forbidden);
         }
         Inquiry::query()
-            .desc(|i| i.id)
+            .order_by(|i| i.id)
             .page_as::<Message>(db, ctx.page()?, 20)
             .await
     })

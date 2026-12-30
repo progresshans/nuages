@@ -104,7 +104,7 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     tx.commit().await?;
     restarted.close().await;
     let mut tx = new.transaction().await?;
-    let rows = tx.all(&During::query().asc(|s| s.id)).await?;
+    let rows = tx.all(&During::query().order_by(|s| s.id.asc())).await?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].title, "Rust 2");
     assert_eq!(rows[0].note.as_deref(), Some("A-7"));

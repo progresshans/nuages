@@ -109,7 +109,7 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
             let c = Code::cols();
             let query = Code::query()
                 .filter_expr(c.code.eq("SKU-A"))
-                .order_by(c.id.asc());
+                .order_by_expr(c.id.asc());
             let preview = tx.preview_all(&query)?;
             assert!(!preview.sql.contains('*') && !preview.sql.contains("amount"));
             let rows = query.project((c.id, c.code)).all(tx).await?;

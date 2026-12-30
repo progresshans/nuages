@@ -18,7 +18,7 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
     let [opening, preview, workshop, closing] = schedule.ids;
     let calls = std::cell::Cell::new(0);
     let annotated = Show::filter(|s| s.name.ne(""))
-        .order_by(Show::ID.asc())
+        .order_by(|s| s.id.asc())
         .annotate(|s| {
             calls.set(calls.get() + 1);
             (

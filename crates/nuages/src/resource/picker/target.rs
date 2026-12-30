@@ -195,7 +195,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
             };
             let mut query = self
                 .candidates(actor)?
-                .order_by(Order::new(self.label, false)?);
+                .order_by_expr(Order::new(self.label, false)?);
             if !term.is_empty() {
                 query = query.filter_expr(Filter::contains(self.label, term)?);
             }

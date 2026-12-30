@@ -454,19 +454,11 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
     }
     /// Replace the source order with selected columns or named results.
     #[must_use]
-    pub fn order_by(
+    pub fn order_by_expr(
         self,
         order: impl crate::data::OrderTerms<ProjectionOrder<M>>,
     ) -> ProjectionRows<'q, M, S> {
-        self.rows().order_by(order)
-    }
-    /// Break ties in the source order with selected columns or named results.
-    #[must_use]
-    pub fn then_by(
-        self,
-        order: impl crate::data::OrderTerms<ProjectionOrder<M>>,
-    ) -> ProjectionRows<'q, M, S> {
-        self.rows().then_by(order)
+        self.rows().order_by_expr(order)
     }
     /// Drop the source order without altering the borrowed query.
     #[must_use]
@@ -474,7 +466,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         self.rows().clear_ordering()
     }
 
-    crate::data::sort_selectors!(pub for M => ProjectionRows<'q, M, S>);
+    crate::data::sort_selectors!(pub for M => ProjectionRows<'q, M, S>,ProjectionOrder<M>);
 
     pub fn limit(self, count: u32) -> ProjectionRows<'q, M, S> {
         self.rows().limit(count)
@@ -748,7 +740,7 @@ impl<M: Model, S: Projected<M>> ProjectionRows<'_, M, S> {
         self
     }
     crate::data::order_methods!(ProjectionOrder<M>, options);
-    crate::data::sort_selectors!(pub for M => Self);
+    crate::data::sort_selectors!(pub for M => Self,ProjectionOrder<M>);
 
     /// Total result cap, including earlier pages.
     #[must_use]

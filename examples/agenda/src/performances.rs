@@ -55,7 +55,7 @@ async fn by_local_day(view: ListView<Performance>) -> Result<Response> {
     let shows = view
         .objects()
         .filter_expr(Performance::STARTS_AT.in_local_day(day, zone)?)
-        .asc(|p| p.starts_at);
+        .order_by(|p| p.starts_at.asc());
     view.json(shows.page(view.page()?).await?)
 }
 
@@ -72,7 +72,7 @@ pub(super) fn resource() -> Resource<Performance> {
             .query(QueryParam::text("day").required())
             .query(QueryParam::text("time_zone").required()),
         )
-        .order_by(Performance::DAY.asc());
+        .order_by(|row| row.day.asc());
     #[cfg(feature = "html")]
     let shows = shows
         .pages("/performances/")

@@ -199,7 +199,7 @@ async fn adopting_new_rules_does_not_rewrite_legacy_keys_or_defaults() -> Result
     let app = old.start().await?;
     let mut tx = app.transaction().await?;
     let rows = Legacy::query()
-        .asc(|c| c.id)
+        .order_by(|c| c.id.asc())
         .project(Legacy::CODE)
         .all(&mut tx)
         .await?;

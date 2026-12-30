@@ -26,7 +26,7 @@ pub(super) async fn exercise(
     other: UuidKey<Depot>,
 ) -> Result<()> {
     let c = Stock::cols();
-    let ordered = Stock::order_by(c.code.asc());
+    let ordered = Stock::order_by_expr(c.code.asc());
     let mut tx = app.transaction().await?;
     tx.scope(other)?;
     let mut foreign_ids = Vec::new();

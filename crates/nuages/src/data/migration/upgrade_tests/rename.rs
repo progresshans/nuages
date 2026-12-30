@@ -152,7 +152,7 @@ pub(in crate::data::migration) async fn exercise(
     let running = new.start().await?;
     let mut tx = running.transaction().await?;
     let rows = tx
-        .all(&Query::new(Filter::all()).order_by(Show::ID.asc()))
+        .all(&Query::new(Filter::all()).order_by_expr(Show::ID.asc()))
         .await?;
     assert_eq!(rows.len(), 3);
     let one = &rows[0];

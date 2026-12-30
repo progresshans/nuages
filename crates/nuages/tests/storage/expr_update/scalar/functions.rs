@@ -62,7 +62,7 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
     let groups = rows
         .group_by(l.aisle.substr(1, 1))
         .having(lowest.lt(4))
-        .order_by(lowest.desc());
+        .order_by_expr(lowest.desc());
     assert_eq!(tx.grouped(groups, lowest).await?, [("A".into(), Some(3))]);
     let updated = tx
         .update(&rows, first, None, vec![l.aisle.set_expr(caption)])

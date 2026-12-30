@@ -111,10 +111,10 @@ pub(super) async fn upgrade(app: &Application, keys: Keys) -> Result<Key<Tag>> {
         (Tag::SLUG.asc(), [first.id, kept.id, second.id, last.id]),
         (Tag::SLUG.desc(), [kept.id, first.id, second.id, last.id]),
     ] {
-        assert_eq!(tx.keys(&all.clone().order_by(order)).await?, ids);
+        assert_eq!(tx.keys(&all.clone().order_by_expr(order)).await?, ids);
     }
     let page = tx
-        .page(&all.clone().order_by(Tag::SLUG.asc()), 2, 2)
+        .page(&all.clone().order_by(|row| row.slug.asc()), 2, 2)
         .await?;
     assert!(!page.has_next);
     assert_eq!(page.items[0].id, second.id);

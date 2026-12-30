@@ -59,7 +59,7 @@ async fn main() -> Result<()> {
         }
     };
     let mapping = editions(&project);
-    let query = Edition::filter(|e| e.active & e.amount.gte(minimum)).asc(|e| e.code);
+    let query = Edition::filter(|e| e.active & e.amount.gte(minimum)).order_by(|e| e.code.asc());
     if explain {
         let plan = mapping.explain_page(&query, page, 20).await?;
         println!("{}", serde_json::to_string_pretty(&plan)?);

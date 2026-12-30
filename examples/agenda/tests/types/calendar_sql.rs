@@ -73,7 +73,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         ])
         .await?;
     }
-    let slots = Slot::query().asc(|s| s.day);
+    let slots = Slot::query().order_by(|s| s.day.asc());
     let calendar = slots
         .project((
             s.day.year(),

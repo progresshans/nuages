@@ -203,10 +203,13 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
     assert!(!plan.nodes.is_empty());
     let mut selected = Vec::new();
     let n = mapped
-        .stream(&Edition::filter(|e| e.active).desc(|e| e.amount), |row| {
-            selected.push(row.id.get());
-            std::future::ready(Ok(()))
-        })
+        .stream(
+            &Edition::filter(|e| e.active).order_by(|e| e.amount),
+            |row| {
+                selected.push(row.id.get());
+                std::future::ready(Ok(()))
+            },
+        )
         .await?;
     assert_eq!(n, 2);
     assert_eq!(selected, [3, 1]);

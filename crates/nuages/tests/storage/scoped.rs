@@ -278,7 +278,7 @@ async fn batch_changes_keep_scope_and_roll_back_earlier_chunks() -> Result<()> {
     );
     let reversed = [last, keys[0]];
     let rows = tx
-        .lock_many(&all.clone().order_by(Item::ID.desc()), &reversed)
+        .lock_many(&all.clone().order_by_expr(Item::ID.desc()), &reversed)
         .await?;
     assert_eq!(
         rows.iter().map(|r| (r.id, r.stock)).collect::<Vec<_>>(),

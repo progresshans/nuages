@@ -130,7 +130,7 @@ async fn highest_categories(
         .group_by(c.category)
         .having(c.id.count().gt(1))
         .annotate(total)
-        .order_by(total.desc())
+        .order_by_expr(total.desc())
         .page(number)
         .await
 }
@@ -138,7 +138,6 @@ async fn highest_categories(
 async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(String, i64)>> {
     source
         .filter(|c| c.units.gt(0))
-        .then_asc(|c| c.id)
         .project_page_with(number, |c| (c.category, c.units))
         .await
 }
@@ -202,7 +201,7 @@ pub(crate) fn register(app: App, published: bool) -> App {
             .builder()
             .api("/stock/")
             .read_only()
-            .order_by(Item::ID.asc())
+            .order_by_expr(Item::ID.asc())
             .view(Route::list("stock.report", "/stock-summary/", report).public())
             .page_size(1),
     )
@@ -266,7 +265,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
         .group_by(c.category)
         .annotate((c.id.count(), total))
         .having(total.gt(4))
-        .order_by(total.desc());
+        .order_by_expr(total.desc());
     let all = assert_queries(1, app.scope(groups.all())).await?;
     assert_eq!(
         all,
@@ -290,7 +289,7 @@ async fn view_starters(ids: &[Key<Item>]) -> Result<()> {
     assert_eq!(rows[0], rows[1]);
     assert_eq!(rows[0].as_ref().unwrap().units, "0");
     assert_eq!(rows[2], None);
-    let live = Labels::filter(|i| i.live).stocked().desc(|i| i.units);
+    let live = Labels::filter(|i| i.live).stocked().order_by(|i| i.units);
     assert_eq!(live.first().await?.unwrap().id, ids[4]);
     assert!(matches!(live.get(ids[2]).await, Err(Error::NotFound)));
     assert_eq!(Labels::exclude(|i| i.live).one().await?.id, ids[2]);
@@ -308,7 +307,7 @@ async fn storage_batches(app: &Application, ids: &[Key<Item>]) -> Result<()> {
     let request = [ids[1], ids[2], ids[3], ids[0], ids[1], Key::new(9900)?];
     let source = Item::stocked()
         .filter_expr(Item::scope(None))
-        .asc(|c| c.units);
+        .order_by(|c| c.units.asc());
     let (batch, stats) = measure_queries(app.scope(source.get_many(&request))).await;
     let units = batch?
         .into_iter()
@@ -369,7 +368,7 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
         .stocked()
         .group_by((c.category, c.units))
         .annotate(c.id.count())
-        .order_by(c.units.sum().desc())
+        .order_by_expr(c.units.sum().desc())
         .top_per(c.category, 1);
     let best = assert_queries(1, top.all()).await?;
     assert_eq!(best, [(("A".into(), 3), 1), (("B".into(), 7), 1)]);
@@ -388,7 +387,7 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
     let denied = STOCK
         .read(tx)?
         .group_by(c.category)
-        .order_by(c.id.count().filter(c.note.eq("public")).desc())
+        .order_by_expr(c.id.count().filter(c.note.eq("public")).desc())
         .annotate(c.units.sum());
     assert!(matches!(
         assert_queries(0, denied.page(1)).await,
@@ -410,19 +409,25 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
 async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     let c = Item::cols();
     let metrics = (c.id.count(), c.units.sum());
-    // The caller's descending order is primary. The helper's ID order
-    // can break ties but must not replace it.
+    // The helper must preserve the caller’s complete order, including ties.
     assert_eq!(
-        stock_page(STOCK.read(tx)?.desc(|c| c.units), 1)
-            .await?
-            .items,
+        stock_page(
+            STOCK.read(tx)?.order_by_expr((Item::UNITS, Item::ID.asc())),
+            1
+        )
+        .await?
+        .items,
         [("B".into(), 7)]
     );
     // Clearing restores the resource's own ordering, without broadening the filter.
-    let mut reset = STOCK.read(tx)?.stocked().desc(|i| i.units).clear_ordering();
+    let mut reset = STOCK
+        .read(tx)?
+        .stocked()
+        .order_by(|i| i.units)
+        .clear_ordering();
     assert_eq!(reset.project_page(c.units, 1).await?.items, [2]);
     let mut items = STOCK.read(tx)?.stocked();
-    let branch = items.refine(c.category.eq("B")).desc(|c| c.units);
+    let branch = items.refine(c.category.eq("B")).order_by(|c| c.units);
     let last = visible_page(branch, 2).await?;
     assert_eq!(
         last.items,
@@ -481,7 +486,7 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     // Carry the visible tie-breaker through a narrowed SQL projection.
     // The first two values of the primary sort column are identical.
     let key = CursorKey::generate()?;
-    let mut sorted = items.refine(Filter::all()).order_by(c.category.asc());
+    let mut sorted = items.refine(Filter::all()).order_by_expr(c.category.asc());
     let first = ReadScope::cursor_page(&mut sorted, &key, None).await?;
     assert_eq!(first.items[0]["id"], ids[0].to_string());
     assert!(first.items[0].get("price").is_none());

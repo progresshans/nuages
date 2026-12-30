@@ -334,7 +334,7 @@ pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) ->
 
 pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Page<Receipt>> {
     let member = membership(&mut cmd, org).await?;
-    let query = Purchase::owned_by(member.user).desc(|p| p.id);
+    let query = Purchase::owned_by(member.user).order_by(|p| p.id);
     let purchases = cmd.page(&query, page, PAGE_SIZE).await?;
     let mut grouped = HashMap::<Key<Purchase>, Vec<Line>>::new();
     if !purchases.items.is_empty() {

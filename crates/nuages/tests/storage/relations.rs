@@ -253,7 +253,7 @@ async fn explicit_reads(
         .await?;
     assert_eq!(acts[&first], [Some("Kim".to_owned()), None]);
     assert_eq!(acts.len(), 1);
-    let by_slot = lineup.clone().order_by(Appearance::SLOT.asc());
+    let by_slot = lineup.clone().order_by_expr(Appearance::SLOT.asc());
     let ordered = tx
         .prefetch_through(
             shows,
@@ -364,10 +364,10 @@ async fn explicit_reads(
 }
 
 pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
-    let shows = Query::new(Show::OPEN.eq(true)).order_by(Show::PRIORITY.asc());
-    let speakers = Query::new(Speaker::LISTED.eq(true)).order_by(Speaker::NAME.asc());
+    let shows = Query::new(Show::OPEN.eq(true)).order_by_expr(Show::PRIORITY.asc());
+    let speakers = Query::new(Speaker::LISTED.eq(true)).order_by_expr(Speaker::NAME.asc());
     let lineup = Query::new(Appearance::ACTIVE.eq(true));
-    let tickets = Query::new(Ticket::VALID.eq(true)).order_by(Ticket::SEAT.desc());
+    let tickets = Query::new(Ticket::VALID.eq(true)).order_by_expr(Ticket::SEAT.desc());
     let projected = shows.project((Show::ID, Show::NAME));
     let names = speakers.project(Speaker::NAME);
     let mut tx = app.transaction().await?;

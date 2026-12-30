@@ -101,7 +101,7 @@ fn sessions() -> Resource<Session> {
         .api(API)
         .search(Session::TITLE)
         .filter_by(Session::LIVE)
-        .order_by(Session::ID.asc())
+        .order_by_expr(Session::ID.asc())
 }
 
 fn directory() -> Resource<Session> {
@@ -119,7 +119,7 @@ fn directory() -> Resource<Session> {
         .filter_by(Session::FEE)
         .sortable(Session::TITLE)
         .sortable(Session::SEATS)
-        .order_by((Session::APPROVED.desc(), Session::TITLE.asc()))
+        .order_by_expr((Session::APPROVED.desc(), Session::TITLE.asc()))
 }
 
 pub(super) fn register(app: App) -> App {
@@ -163,7 +163,7 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
     }
     // Replacing the default may reuse a column. Appending it is invalid.
     site()
-        .mount(directory().desc(|s| s.title))
+        .mount(directory().order_by(|s| s.title))
         .project(root.path())?;
     for invalid in [
         directory().search(Session::TITLE),
@@ -173,10 +173,12 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
         directory().filter_by_as(Session::LIVE, "capacity"),
         directory().filter_by_as(Session::LIVE, "sort"),
         directory().sortable(Session::TITLE),
-        directory().then_by(Session::TITLE.desc()),
-        directory()
-            .order_by(Session::ID.asc())
-            .then_by(Session::DAY.asc()),
+        directory().order_by_expr((
+            Session::APPROVED.desc(),
+            Session::TITLE.asc(),
+            Session::TITLE.desc(),
+        )),
+        directory().order_by_expr((Session::ID.asc(), Session::DAY.asc())),
     ] {
         assert!(matches!(
             site().mount(invalid).project(root.path()),
@@ -348,8 +350,7 @@ pub(super) async fn exercise(
     let mut selected = report
         .resource::<Session>("district.directory")?
         .in_organization(a)
-        .order_by(Session::TITLE.asc())
-        .then_by(Session::SEATS.asc());
+        .order_by_expr((Session::TITLE.asc(), Session::SEATS.asc()));
     DECISIONS.store(0, Relaxed);
     assert!(selected.exists().await?);
     assert_eq!(DECISIONS.load(Relaxed), 1);

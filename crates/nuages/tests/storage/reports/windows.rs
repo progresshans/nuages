@@ -142,7 +142,7 @@ pub(super) async fn exercise(
 }
 
 async fn ranked_collections(tx: &mut Transaction, talks: &Query<Talk>) -> Result<()> {
-    let events = Event::filter(|e| e.published).asc(|e| e.title);
+    let events = Event::filter(|e| e.published).order_by(|e| e.title.asc());
     let top = || {
         events
             .project(Event::TITLE)
@@ -176,7 +176,7 @@ async fn ranked_collections(tx: &mut Transaction, talks: &Query<Talk>) -> Result
 
     // A tied rank spans two pages. Keep the original key order and repeated
     // equal prices, and attach an empty collection to the childless parent.
-    let peers = events.clone().order_by(Event::PUBLISHED.desc());
+    let peers = events.clone().order_by_expr(Event::PUBLISHED.desc());
     let tied = || {
         peers
             .project(Event::TITLE)

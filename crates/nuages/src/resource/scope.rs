@@ -258,7 +258,7 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     /// struct Item { id: Key<Self>, name: String }
     /// projection!(Card for Item { name });
     /// async fn cards(items: impl ReadScope<Item>) -> Result<Page<Card>> {
-    ///     items.select::<Card>().asc(|i| i.name).page(1).await
+    ///     items.select::<Card>().order_by(|i| i.name.asc()).page(1).await
     /// }
     /// ```
     fn select<V: FromQuery<M> + FlatProjection<M>>(self) -> Selected<M, V, Self> {
