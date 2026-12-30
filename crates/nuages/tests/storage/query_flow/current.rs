@@ -35,6 +35,63 @@ async fn interrupted() -> Result<()> {
     Ok(())
 }
 
+// Numbered and cursor pages use the same frontend on a model, a query
+// and a scalar view, retaining each query's own cursor identity.
+async fn page_inputs() -> Result<()> {
+    let key = CursorKey::new([17; 32]);
+    let first = assert_queries(1, Offer::page((1, 2)))
+        .await?
+        .map(|row| row.id);
+    let cards = assert_queries(1, OfferCard::page((1, 2)))
+        .await?
+        .map(|row| row.id);
+    assert_eq!(first, cards);
+    assert!(first.has_next);
+    let models = Offer::cursor_page(&key, (None, 2)).await?.map(|row| row.id);
+    let views = OfferCard::cursor_page(&key, (None, 2))
+        .await?
+        .map(|row| row.id);
+    assert_eq!(models.items, first.items);
+    assert_eq!(views.items, first.items);
+
+    let last = Offer::query().page((2, 2)).await?.map(|row| row.id);
+    assert_eq!(last.items.len(), 1);
+    assert!(!last.has_next);
+    let rest = Offer::cursor_page(&key, (models.next.as_deref(), 2))
+        .await?
+        .map(|row| row.id);
+    assert_eq!(rest.items, last.items);
+    assert!(rest.next.is_none());
+    let rest = OfferCard::cursor_page(&key, (views.next.as_deref(), 2))
+        .await?
+        .map(|row| row.id);
+    assert_eq!(rest.items, last.items);
+    assert!(rest.next.is_none());
+
+    assert_queries(0, async {
+        for page in [(0, 1), (1, 0), (u32::MAX, u32::MAX)] {
+            assert!(matches!(
+                Offer::page(page).await,
+                Err(Error::Invalid("page"))
+            ));
+            assert!(matches!(
+                OfferCard::page(page).await,
+                Err(Error::Invalid("page"))
+            ));
+        }
+        assert!(matches!(
+            Offer::cursor_page(&key, (None, 0)).await,
+            Err(Error::Invalid("page"))
+        ));
+        assert!(matches!(
+            OfferCard::cursor_page(&key, (None, 0)).await,
+            Err(Error::Invalid("page"))
+        ));
+    })
+    .await;
+    Ok(())
+}
+
 pub(super) async fn exercise(app: &Application) -> Result<()> {
     let available = Offer::filter(|o| o.stock.gt(0)).order_by(|o| o.code);
     assert!(matches!(available.count().await, Err(Error::Schema(_))));
@@ -84,7 +141,8 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 Ok(())
             })
             .await?;
-            let page = visible.page(1, 2).await?.map(|card| card.code);
+            page_inputs().await?;
+            let page = visible.page((1, 2)).await?.map(|card| card.code);
             assert_eq!(page.next_number(), Some(2));
             assert_eq!(page.items, ["third", "second"]);
             let cards = assert_queries(1, visible.all()).await?;
@@ -101,11 +159,13 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             assert_eq!(visible.clone().offset(2).all().await?.len(), 1);
             let key = CursorKey::new([5; 32]);
             let start = visible
-                .cursor_page(&key, None, 2)
+                .cursor_page(&key, (None, 2))
                 .await?
                 .map(|card| card.code);
             assert_eq!(start.items, page.items);
-            let last = visible.cursor_page(&key, start.next.as_deref(), 2).await?;
+            let last = visible
+                .cursor_page(&key, (start.next.as_deref(), 2))
+                .await?;
             assert_eq!(last.items[0].id, first.id);
             assert!(last.next.is_none());
             assert_eq!(available.keys().await?.len(), 3);
@@ -139,8 +199,8 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 available.get(first.id).await,
                 Err(Error::NotFound)
             ));
-            let first_page = Offer::order_by_expr(Offer::CODE.asc())
-                .cursor_page(&CursorKey::new([9; 32]), None, 1)
+            let first_page = Offer::order_by(|o| o.code.asc())
+                .cursor_page(&CursorKey::new([9; 32]), (None, 1))
                 .await?;
             assert!(first_page.next.is_some());
             assert_eq!(first_page.items[0].id, first.id);

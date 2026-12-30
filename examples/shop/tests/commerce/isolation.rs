@@ -89,7 +89,7 @@ pub(super) async fn check(
             let products = Product::filter(|p| p.tags.name.eq("Stationery"))
                 .with(|p| p.category.organization)
                 .prefetch(|p| (p.organization, p.tags));
-            let page = assert_queries(3, products.page(1, 1)).await?;
+            let page = assert_queries(3, products.page((1, 1))).await?;
             assert!(page.has_next);
             let notebook = &page.items[0];
             assert_eq!(notebook.id, fixture.notebook);

@@ -271,7 +271,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
         all,
         [("B".into(), (2, Some(11))), ("A".into(), (2, Some(5)))]
     );
-    let first = assert_queries(1, app.scope(groups.page(1, 1))).await?;
+    let first = assert_queries(1, app.scope(groups.page((1, 1)))).await?;
     assert_eq!(first.items, all[..1]);
     assert!(first.has_next);
     Ok(())
@@ -295,7 +295,7 @@ async fn view_starters(ids: &[Key<Item>]) -> Result<()> {
     assert_eq!(Labels::exclude(|i| i.live).one().await?.id, ids[2]);
     assert!(matches!(Labels::one().await, Err(Error::MultipleObjects)));
     assert_eq!(Labels::all().await?.len(), ids.len());
-    let page = Labels::page(2, 2).await?;
+    let page = Labels::page((2, 2)).await?;
     assert!(page.has_next);
     assert_eq!(page.items[0].id, ids[2]);
     Ok(())

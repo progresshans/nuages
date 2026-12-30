@@ -65,6 +65,11 @@ pub(super) async fn values() -> Result<()> {
             Some(true)
         )
     );
+    let key = CursorKey::generate()?;
+    let first = assert_queries(1, passes.cursor_page(&key, (None, 2))).await?;
+    assert_eq!(first.items, rows[..2]);
+    let second = passes.cursor_page(&key, (first.next.as_deref(), 2)).await?;
+    assert_eq!(second.items, rows[2..4]);
     assert_eq!(passes.page((2, 2)).await?.items, rows[2..4]);
     assert_eq!(passes.offset(2).limit(1).await?, rows[2..3]);
 
@@ -95,6 +100,10 @@ pub(super) async fn values() -> Result<()> {
     // A protected intermediate target must fail before an empty table
     // or a zero-row request can turn the same path into an existence probe.
     let protected = ReviewLink::values(|link| link.review.speaker.name);
+    assert!(matches!(
+        assert_queries(0, protected.cursor_page(&key, (None, 1))).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         assert_queries(0, protected.exists()).await,
         Err(Error::Forbidden)

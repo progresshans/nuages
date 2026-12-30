@@ -1,8 +1,8 @@
 //! Owned scalar and tuple selections. The source retains its own
 //! authorization and connection. A result shape never grants write access.
 use super::{
-    BoundedRows, Bounds, Filter, HasColumns, Model, Order, OrderTerms, Page, Projected,
-    ProjectionWindow, Query, QueryScope, QuerySet, QuerySource, Result, current::access,
+    BoundedRows, Bounds, CursorKey, CursorPage, Filter, HasColumns, Model, Order, OrderTerms, Page,
+    Projected, ProjectionWindow, Query, QueryScope, QuerySet, QuerySource, Result, current::access,
 };
 use crate::db::TxMode::Snapshot;
 use std::{future::IntoFuture, pin::Pin};
@@ -112,6 +112,15 @@ impl<M, S, Q> ValueRows<M, S, Q> {
         self
     }
 
+    // Keyset continuation needs a stable source identity. Adding the
+    // hidden tie-breaker to DISTINCT would turn duplicates into new rows.
+    pub(crate) fn cursor_columns(&self) -> Result<&S> {
+        if self.source.distinct {
+            return Err(crate::Error::Invalid("cursor over distinct values"));
+        }
+        Ok(&self.source.columns)
+    }
+
     pub fn limit(self, count: u32) -> BoundedRows<M, Self> {
         BoundedRows::new(self).limit(count)
     }
@@ -162,6 +171,24 @@ impl<M: Model, S: Projected<M>> ValueRows<M, S> {
 
     pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<S::Output>> {
         self.window(ProjectionWindow::page(number, size)).await
+    }
+
+    /// Continue a non-distinct selection in source order. The result retains
+    /// only the requested columns, even when the cursor needs other keys.
+    pub async fn cursor_page(
+        &self,
+        key: &CursorKey,
+        (after, size): (Option<&str>, u32),
+    ) -> Result<CursorPage<S::Output>> {
+        let columns = self.cursor_columns()?;
+        access(Snapshot, async |tx| {
+            self.source
+                .query
+                .storage_values(columns, tx)
+                .cursor_page(tx, key, after, size)
+                .await
+        })
+        .await
     }
 
     async fn cardinality(&self, probe: bool) -> Result<i64> {

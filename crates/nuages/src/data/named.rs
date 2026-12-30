@@ -318,19 +318,20 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         async { Self::query().all().await }
     }
 
-    fn page(number: u32, size: u32) -> impl Future<Output = Result<Page<Self>>> + Send {
-        async move { Self::query().page(number, size).await }
+    /// Read a one-based page with the requested size and one-row lookahead.
+    fn page(page: (u32, u32)) -> impl Future<Output = Result<Page<Self>>> + Send {
+        async move { Self::query().page(page).await }
     }
 
+    /// Continue a scalar view from a signed position and a requested size.
     fn cursor_page(
         key: &CursorKey,
-        after: Option<&str>,
-        size: u32,
+        page: (Option<&str>, u32),
     ) -> impl Future<Output = Result<CursorPage<Self>>> + Send
     where
         Self: FlatProjection<M>,
     {
-        async move { Self::query().cursor_page(key, after, size).await }
+        async move { Self::query().cursor_page(key, page).await }
     }
 }
 

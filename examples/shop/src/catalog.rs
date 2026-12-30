@@ -50,7 +50,7 @@ pub async fn list(
     cmd.run(
         ProductView::query()
             .order_by(|p| p.id.asc())
-            .page(page, PAGE_SIZE),
+            .page((page, PAGE_SIZE)),
     )
     .await
 }

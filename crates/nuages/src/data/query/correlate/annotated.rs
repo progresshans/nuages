@@ -108,7 +108,7 @@ impl<M: Model, A: Annotations<M>> Annotated<M, A> {
     }
 
     /// Page the parents, including a single lookahead row.
-    pub async fn page(&self, number: u32, size: u32) -> Result<Page<(M, A::Output)>> {
+    pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<(M, A::Output)>> {
         access(Snapshot, async |tx| {
             let plan = AnnotationPlan::compile(
                 tx,
