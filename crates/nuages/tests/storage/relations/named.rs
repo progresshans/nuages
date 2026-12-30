@@ -95,7 +95,7 @@ struct Confirmed {
 #[queryset(Show)]
 impl ShowQueries {
     fn open_shows(self) -> Self {
-        self.filter(Show::OPEN.eq(true))
+        self.filter_expr(Show::OPEN.eq(true))
     }
 }
 
@@ -151,13 +151,13 @@ pub(super) async fn selected(
     assert_eq!((row.id, row.panel.len(), row.seats.len()), (opening, 2, 2));
     // No preliminary count: the parent and the two child sets suffice.
     assert_eq!((stats.statements, stats.rows_returned), (3, 5));
-    let missing = programs.clone().filter(Show::ID.eq(other_team));
+    let missing = programs.clone().filter_expr(Show::ID.eq(other_team));
     assert!(matches!(
         assert_queries(1, missing.one()).await,
         Err(Error::NotFound)
     ));
     let row = programs
-        .filter_with(|s| s.id.eq(opening))
+        .filter(|s| s.id.eq(opening))
         .get(opening)
         .await?;
     assert_eq!(row.id, opening);

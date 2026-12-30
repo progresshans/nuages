@@ -538,14 +538,14 @@ impl<M: Entity> Query<M> {
         }
     }
     /// Return a narrower branch, keeping this query and its ordering reusable.
-    /// Use [Self::filter] to extend a chain when the original is no longer needed.
+    /// Use [Self::filter_expr] to extend a chain when the original is no longer needed.
     #[must_use]
     pub fn refine(&self, condition: Filter<M>) -> Self {
         self.branch(Some(condition))
     }
 
     #[must_use]
-    pub fn filter(mut self, condition: impl Into<Filter<M>>) -> Self {
+    pub fn filter_expr(mut self, condition: impl Into<Filter<M>>) -> Self {
         self.filters.push(condition.into());
         self
     }

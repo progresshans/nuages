@@ -33,7 +33,7 @@ where
     async fn new(app: &Application, tx: &'a mut Transaction, key: &CursorKey) -> Result<Self> {
         let mut offers = tx
             .resource_for::<Offer, Site>("catalog.feedback")?
-            .filter(Offer::MEMO.contains("review"));
+            .filter_expr(Offer::MEMO.contains("review"));
         let position = cursor::position(&mut offers, key).await?;
         Ok(Self {
             client: app.client(),

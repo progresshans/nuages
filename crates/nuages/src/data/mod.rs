@@ -542,7 +542,7 @@ pub trait Model: Entity + Sized {
     }
 
     /// Start a model query with typed column names. The closure runs once,
-    /// while building the query. Use [Query::filter_with] on an existing scope.
+    /// while building the query. Use [Query::filter] on an existing scope.
     ///
     /// ```
     /// use nuages::prelude::*;
@@ -570,16 +570,12 @@ pub trait Model: Entity + Sized {
         Self: HasColumns,
         P: Into<Filter<Self>>,
     {
-        Self::query().filter_with(predicate)
+        Self::query().filter(predicate)
     }
 
-    /// Build a typed filter using the same spelling as any query scope.
-    fn filter_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
-    where
-        Self: HasColumns,
-        P: Into<Filter<Self>>,
-    {
-        Self::filter(predicate)
+    /// Start with an already composed filter predicate.
+    fn filter_expr(condition: impl Into<Filter<Self>>) -> Query<Self> {
+        Self::query().filter_expr(condition)
     }
 
     /// Start with rows for which the supplied condition is false or unknown.
@@ -589,16 +585,12 @@ pub trait Model: Entity + Sized {
         Self: HasColumns,
         P: Into<Filter<Self>>,
     {
-        Self::query().exclude_with(predicate)
+        Self::query().exclude(predicate)
     }
 
-    /// Use the same closure syntax on the model and in a longer chain.
-    fn exclude_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Filters) -> P) -> Query<Self>
-    where
-        Self: HasColumns,
-        P: Into<Filter<Self>>,
-    {
-        Self::exclude(predicate)
+    /// Start with an already composed exclude predicate.
+    fn exclude_expr(condition: impl Into<Filter<Self>>) -> Query<Self> {
+        Self::query().exclude_expr(condition)
     }
 
     /// Start with an explicit ordering, replacing any previous ordering

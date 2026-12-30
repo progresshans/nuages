@@ -97,11 +97,11 @@ async fn lookup(mut items: impl ReadScope<Item>, id: Key<Item>) -> Result<()> {
 #[queryset(Item)]
 impl ItemQueries {
     fn stocked(self) -> Self {
-        self.filter_with(|c| c.units.gt(0))
+        self.filter(|c| c.units.gt(0))
     }
 
     fn stocked_in(self, category: &str) -> Self {
-        self.stocked().filter_with(|c| c.category.eq(category))
+        self.stocked().filter(|c| c.category.eq(category))
     }
 }
 
@@ -132,7 +132,7 @@ async fn highest_categories(
 
 async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(String, i64)>> {
     source
-        .filter_with(|c| c.units.gt(0))
+        .filter(|c| c.units.gt(0))
         .then_asc(|c| c.id)
         .project_page_with(number, |c| (c.category, c.units))
         .await
@@ -241,7 +241,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     assert_eq!(tx.count(&all).await?, 3);
     let none = Item::filter(|c| c.category.eq("B")).stocked_in("A");
     assert!(!tx.exists(&none).await?);
-    let query = Item::query().filter(Item::scope(None)).stocked();
+    let query = Item::query().filter_expr(Item::scope(None)).stocked();
     assert_eq!(
         tx.grouped(query.group_by(c.category), (c.id.count(), c.units.sum()))
             .await?,
@@ -297,7 +297,7 @@ async fn storage_batches(app: &Application, ids: &[Key<Item>]) -> Result<()> {
     // Non-Clone model and result. The scan order disagrees with the query
     // order, and the fixed output intentionally omits the key.
     let request = [ids[1], ids[2], ids[3], ids[0], ids[1], Key::new(9900)?];
-    let source = Item::stocked().filter(Item::scope(None)).asc(|c| c.units);
+    let source = Item::stocked().filter_expr(Item::scope(None)).asc(|c| c.units);
     let (batch, stats) = measure_queries(app.scope(source.get_many(&request))).await;
     let units = batch?
         .into_iter()

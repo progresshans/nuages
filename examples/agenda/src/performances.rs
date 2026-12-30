@@ -54,7 +54,7 @@ async fn by_local_day(view: ListView<Performance>) -> Result<Response> {
         .ok_or(Error::Invalid("time_zone"))?;
     let shows = view
         .objects()
-        .filter(Performance::STARTS_AT.in_local_day(day, zone)?)
+        .filter_expr(Performance::STARTS_AT.in_local_day(day, zone)?)
         .asc(|p| p.starts_at);
     view.json(shows.page(view.page()?).await?)
 }

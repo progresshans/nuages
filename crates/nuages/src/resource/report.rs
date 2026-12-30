@@ -101,7 +101,7 @@ impl Transaction {
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     /// Apply an additional condition on visible, local scalar columns.
     /// Put private business conditions in the registered scope instead.
-    pub fn filter(mut self, predicate: impl Into<Filter<M>>) -> Self {
+    pub fn filter_expr(mut self, predicate: impl Into<Filter<M>>) -> Self {
         self.extra = self.extra.and(predicate.into());
         self
     }
@@ -237,7 +237,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         }
         let mut query = resource
             .query_with_order(actor, order)?
-            .filter(filter.clone());
+            .filter_expr(filter.clone());
         let mut inputs = Inputs::default();
         inputs.require::<M, Site>(&mut query, fields);
         Ok(Self {

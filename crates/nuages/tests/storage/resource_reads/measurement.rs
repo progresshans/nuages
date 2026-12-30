@@ -120,7 +120,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     // count previews. A stream with no matching rows is still dispatched.
     let mut tx = app.snapshot().await?;
     let small = Part::filter(|p| p.code.gt(99));
-    let wide = Part::query().filter(Part::CODE.is_in([1, 2, 3, 4]));
+    let wide = Part::query().filter_expr(Part::CODE.is_in([1, 2, 3, 4]));
     let (work, outer) = measure_queries(async {
         let page_binds = tx.preview_page(&wide, 1, 3)?.bind_count as u64;
         let stream_binds = tx.preview_all(&small)?.bind_count as u64;

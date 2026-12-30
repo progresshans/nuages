@@ -91,7 +91,7 @@ impl<M: Model> Unique<M> {
         // fields without defaults are checked on insert, as in insert_scoped.
         let mut query = Query::new(Filter::all());
         for (&field, value) in self.fields.iter().zip(self.values(row)?) {
-            query = query.filter(Filter::new(Expr::Eq(field, value.clone())));
+            query = query.filter_expr(Filter::new(Expr::Eq(field, value.clone())));
         }
         Ok(query)
     }

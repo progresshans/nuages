@@ -268,7 +268,7 @@ async fn explicit_reads(
     // Only shows that still have an admitted ticket qualify.
     let reserved = shows
         .clone()
-        .filter(Filter::related(Ticket::SHOW, Ticket::VALID.eq(true)));
+        .filter_expr(Filter::related(Ticket::SHOW, Ticket::VALID.eq(true)));
     let by_speaker = tx
         .prefetch_through(
             speakers,

@@ -9,7 +9,7 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
     };
     let page = ctx
         .objects()
-        .filter(Article::AUTHOR.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
+        .filter_expr(Article::AUTHOR.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
         .page(requested)
         .await?;
     ctx.json(page)

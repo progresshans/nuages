@@ -92,7 +92,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     }
     assert_eq!(
         all.clone()
-            .filter(Tag::NAME.eq("café"))
+            .filter_expr(Tag::NAME.eq("café"))
             .count_on(&mut db)
             .await?,
         1
@@ -111,7 +111,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
         )
         .await?;
     assert_eq!(updated.name, "new");
-    for old in all.clone().filter(!Tag::ID.eq(id)).keys_on(&mut db).await? {
+    for old in all.clone().filter_expr(!Tag::ID.eq(id)).keys_on(&mut db).await? {
         all.delete_on(&mut db, old, None).await?;
     }
     assert!(matches!(
@@ -385,7 +385,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert_eq!(
         visible
             .clone()
-            .filter(drafts.clone())
+            .filter_expr(drafts.clone())
             .count_on(&mut db)
             .await?,
         1
@@ -401,7 +401,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert_eq!(
         visible
             .clone()
-            .filter(Article::TITLE.contains("%_"))
+            .filter_expr(Article::TITLE.contains("%_"))
             .one_on(&mut db)
             .await?
             .id,
@@ -410,21 +410,21 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert!(
         !visible
             .clone()
-            .filter(Filter::contains(Article::TITLE.field(), "' OR 1=1 --")?)
+            .filter_expr(Filter::contains(Article::TITLE.field(), "' OR 1=1 --")?)
             .exists_on(&mut db)
             .await?
     );
     assert!(
         !visible
             .clone()
-            .filter(Article::ID.is_in([]))
+            .filter_expr(Article::ID.is_in([]))
             .exists_on(&mut db)
             .await?
     );
     assert_eq!(
         visible
             .clone()
-            .filter(Article::REVIEW_NOTE.is_null())
+            .filter_expr(Article::REVIEW_NOTE.is_null())
             .count_on(&mut db)
             .await?,
         2
@@ -432,7 +432,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert_eq!(
         visible
             .clone()
-            .filter(!Article::REVIEW_NOTE.eq(Some("x".into())))
+            .filter_expr(!Article::REVIEW_NOTE.eq(Some("x".into())))
             .count_on(&mut db)
             .await?,
         0
@@ -440,13 +440,13 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert!(
         !visible
             .clone()
-            .filter(Article::TITLE.contains("draft"))
+            .filter_expr(Article::TITLE.contains("draft"))
             .exists_on(&mut db)
             .await?
     );
     for invalid in [Article::TITLE.contains("a\0b"), Article::TITLE.eq("a\0b")] {
         assert!(matches!(
-            visible.clone().filter(invalid).count_on(&mut db).await,
+            visible.clone().filter_expr(invalid).count_on(&mut db).await,
             Err(Error::Invalid("title"))
         ));
     }

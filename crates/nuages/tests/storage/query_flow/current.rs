@@ -54,7 +54,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 "first"
             );
             assert_eq!(visible.first().await?.unwrap().id, first.id);
-            let absent = Offer::select::<OfferCard>().filter_with(|o| o.stock.gt(50));
+            let absent = Offer::select::<OfferCard>().filter(|o| o.stock.gt(50));
             assert!(matches!(absent.get(first.id).await, Err(Error::NotFound)));
             atomic(async {
                 offer("second").await?;

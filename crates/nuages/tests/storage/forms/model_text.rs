@@ -241,8 +241,8 @@ async fn stored_values_and_exact_lookups_agree_before_and_after_a_resource_is_mo
     assert_eq!(row.code.0, "AA1");
     assert_eq!(row.alternate.unwrap().0, "BB1");
     let query = Item::filter(|c| c.code.eq(Sku("  aa1".into())))
-        .filter(Item::CODE.is_in([Sku("Aa1".into())]))
-        .filter(Filter::eq(Item::ALTERNATE.field(), json!("  bB1 "))?);
+        .filter_expr(Item::CODE.is_in([Sku("Aa1".into())]))
+        .filter_expr(Filter::eq(Item::ALTERNATE.field(), json!("  bB1 "))?);
     assert_eq!(tx.count(&query).await?, 1);
     let invalid = Item::filter(|c| c.code.eq(Sku("a/b".into())));
     assert!(tx.preview_all(&invalid).is_err());

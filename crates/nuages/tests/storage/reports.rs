@@ -172,7 +172,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let team = tx.insert(vec![Team::CODE.set("A".into())]).await?.id;
     let other = tx.insert(vec![Team::CODE.set("B".into())]).await?.id;
     let visible = Query::new(Talk::VISIBLE.eq(true));
-    let any_talk = Team::query().filter(visible.subquery::<Team>().exists());
+    let any_talk = Team::query().filter_expr(visible.subquery::<Team>().exists());
     assert!(matches!(tx.preview_all(&any_talk), Err(Error::Forbidden)));
     assert!(matches!(tx.preview_all(&visible), Err(Error::Forbidden)));
     assert!(matches!(
@@ -230,7 +230,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         .await?;
     }
     let events = Event::query()
-        .filter(Event::PUBLISHED.eq(true))
+        .filter_expr(Event::PUBLISHED.eq(true))
         .order_by(Event::TITLE.asc());
     previews(&mut tx, &events, engine, jazz).await?;
     explain::exercise(&mut tx, &events, engine).await?;
@@ -282,7 +282,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         (Ranking::Rank, [1, 1, 3]),
         (Ranking::DenseRank, [1, 1, 2]),
     ] {
-        let by_price = expensive.clone().filter(Talk::EVENT.belongs_to(jazz));
+        let by_price = expensive.clone().filter_expr(Talk::EVENT.belongs_to(jazz));
         let rows = tx
             .ranked_page(
                 by_price

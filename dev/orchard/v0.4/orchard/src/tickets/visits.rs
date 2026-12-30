@@ -27,7 +27,7 @@ struct Day {
 // counts tickets, then pages distinct dates rather than individual tickets.
 async fn schedule(tickets: impl ReadScope<Ticket>, page: u32) -> Result<Schedule> {
     let groups = tickets
-        .filter_with(|t| t.status.eq("open") & t.follow_up.is_not_null())
+        .filter(|t| t.status.eq("open") & t.follow_up.is_not_null())
         .grouped_page_with(page, |t| {
             (
                 t.follow_up,

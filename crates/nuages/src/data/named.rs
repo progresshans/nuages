@@ -268,6 +268,14 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         M::exclude(predicate).select()
     }
 
+    /// Refine using an existing typed product of column comparisons.
+    fn filter_expr(condition: impl Into<Filter<M>>) -> Selected<M,Self> {
+        M::filter_expr(condition).select()
+    }
+    fn exclude_expr(condition: impl Into<Filter<M>>) -> Selected<M,Self> {
+        M::exclude_expr(condition).select()
+    }
+
     fn order_by(order: impl OrderTerms<Order<M>>) -> Selected<M, Self> {
         M::order_by(order).select()
     }

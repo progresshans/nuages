@@ -28,7 +28,7 @@ struct Day {
 async fn schedule(tickets: impl ReadScope<Ticket>, page: u32) -> Result<Schedule> {
     let groups = tickets
         .open_repairs()
-        .filter_with(|t| t.follow_up.is_not_null())
+        .filter(|t| t.follow_up.is_not_null())
         .grouped_page_with(page, |t| {
             (
                 t.follow_up,

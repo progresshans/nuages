@@ -108,7 +108,7 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
             assert!(tx.is_read_only());
             let c = Code::cols();
             let query = Code::query()
-                .filter(c.code.eq("SKU-A"))
+                .filter_expr(c.code.eq("SKU-A"))
                 .order_by(c.id.asc());
             let preview = tx.preview_all(&query)?;
             assert!(!preview.sql.contains('*') && !preview.sql.contains("amount"));

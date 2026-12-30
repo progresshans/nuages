@@ -262,7 +262,7 @@ fn directory_query(
     let mut talks = by_price(event);
     if let Some(track) = track {
         track_filter(track)?;
-        talks = talks.filter(Talk::TRACK.eq(track));
+        talks = talks.filter_expr(Talk::TRACK.eq(track));
     }
     if let Some(admitted) = admitted {
         // Count each talk once regardless of the number of scanned badges.
@@ -272,7 +272,7 @@ fn directory_query(
             .related(Admission::TALK)?
             .where_outer(Admission::EVENT, Compare::Eq, Talk::EVENT)?
             .exists();
-        talks = talks.filter(if admitted { scanned } else { !scanned });
+        talks = talks.filter_expr(if admitted { scanned } else { !scanned });
     }
     Ok(talks)
 }

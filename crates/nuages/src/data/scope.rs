@@ -18,11 +18,11 @@ use super::{Filter, Model, Order, OrderTerms, Query};
 /// #[queryset(Product)]
 /// impl ProductQueries {
 ///     pub fn available(self) -> Self {
-///         self.filter_with(|p| p.active & p.stock.gt(0))
+///         self.filter(|p| p.active & p.stock.gt(0))
 ///     }
 ///
 ///     pub fn scarce(self, maximum: i64) -> Self {
-///         self.available().filter_with(|p| p.stock.lte(maximum))
+///         self.available().filter(|p| p.stock.lte(maximum))
 ///     }
 /// }
 ///
@@ -56,7 +56,7 @@ use super::{Filter, Model, Order, OrderTerms, Query};
 /// struct Item { id: Key<Self>, count: i64, select: bool }
 ///
 /// fn count<Q: QueryScope<Item>>(items: Q, minimum: i64) -> Q {
-///     items.filter(Item::COUNT.gte(minimum))
+///     items.filter_expr(Item::COUNT.gte(minimum))
 /// }
 ///
 /// #[queryset(Item)]
@@ -100,7 +100,7 @@ pub trait Source<M> {}
 pub trait QueryScope<M: Model>: Source<M> + Sized {
     /// Add a condition to the existing scope.
     #[must_use]
-    fn filter(self, condition: impl Into<Filter<M>>) -> Self;
+    fn filter_expr(self, condition: impl Into<Filter<M>>) -> Self;
 
     /// Replace explicit sort keys, keeping the source's predicates.
     #[must_use]
@@ -121,8 +121,8 @@ pub trait QueryScope<M: Model>: Source<M> + Sized {
 // another source. The receiver retains its resource, actor and connection.
 macro_rules! scope_methods {
     ($model:ident) => {
-        fn filter(self, condition: impl Into<$crate::data::Filter<$model>>) -> Self {
-            Self::filter(self, condition)
+        fn filter_expr(self, condition: impl Into<$crate::data::Filter<$model>>) -> Self {
+            Self::filter_expr(self, condition)
         }
         fn order_by(
             self,
