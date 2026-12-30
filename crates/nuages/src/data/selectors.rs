@@ -197,4 +197,58 @@ macro_rules! aggregate_selector {
         }
     };
 }
-pub(crate) use {aggregate_selector, column_selectors, order_methods, sort_selectors};
+// Model and single-source result starters always build the same unbound
+// plan. Batch lookup and cursors keep their distinct projection bounds.
+macro_rules! direct_reads {
+    ($model:ty => $plan:ty) => {
+        /// Start a bounded query, including a direct await with no lookahead.
+        fn limit(count: u32) -> $crate::data::BoundedRows<$model, $plan> {
+            Self::query().limit(count)
+        }
+
+        /// Skip rows in the same deterministic order used by this result.
+        fn offset(count: u32) -> $crate::data::BoundedRows<$model, $plan> {
+            Self::query().offset(count)
+        }
+
+        /// Read a single result by primary key.
+        fn get(
+            id: <$model as $crate::data::Model>::Id,
+        ) -> impl Future<Output = $crate::Result<Self>> + Send {
+            async move { Self::query().get(id).await }
+        }
+
+        /// Require exactly one match, distinguishing absence from duplicates.
+        fn one() -> impl Future<Output = $crate::Result<Self>> + Send {
+            async { Self::query().one().await }
+        }
+
+        fn first() -> impl Future<Output = $crate::Result<Option<Self>>> + Send {
+            async { Self::query().first().await }
+        }
+
+        fn count() -> impl Future<Output = $crate::Result<i64>> + Send {
+            async { Self::query().count().await }
+        }
+
+        fn exists() -> impl Future<Output = $crate::Result<bool>> + Send {
+            async { Self::query().exists().await }
+        }
+
+        /// Collect every match. Prefer a range or a page for large tables.
+        fn all() -> impl Future<Output = $crate::Result<Vec<Self>>> + Send {
+            async { Self::query().all().await }
+        }
+
+        /// Read a one-based page, fetching one extra row to detect a next page.
+        fn page(
+            page: (u32, u32),
+        ) -> impl Future<Output = $crate::Result<$crate::data::Page<Self>>> + Send {
+            async move { Self::query().page(page).await }
+        }
+    };
+}
+
+pub(crate) use {
+    aggregate_selector, column_selectors, direct_reads, order_methods, sort_selectors,
+};

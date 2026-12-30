@@ -46,6 +46,19 @@ async fn page_inputs() -> Result<()> {
         .await?
         .map(|row| row.id);
     assert_eq!(first, cards);
+    let limited = assert_queries(1, Offer::limit(2)).await?;
+    assert_eq!(
+        limited.iter().map(|o| o.id).collect::<Vec<_>>(),
+        first.items
+    );
+    let card = assert_queries(1, OfferCard::offset(1).limit(1)).await?;
+    assert_eq!(card[0].id, first.items[1]);
+    assert_eq!(Offer::offset(1).limit(1).await?[0].id, card[0].id);
+    assert_eq!(OfferCard::limit(1).await?[0].id, first.items[0]);
+    assert!(matches!(Offer::one().await, Err(Error::MultipleObjects)));
+    assert_eq!(&Offer::keys().await?[..2], first.items.as_slice());
+    assert_eq!(Offer::aggregate(|o| o.id.count()).await?, 3);
+    assert_eq!(Offer::aggregate_expr(Offer::ID.count()).await?, 3);
     assert!(first.has_next);
     let models = Offer::cursor_page(&key, (None, 2)).await?.map(|row| row.id);
     let views = OfferCard::cursor_page(&key, (None, 2))
