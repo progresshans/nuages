@@ -3,7 +3,7 @@
 //! filled for the entire selected slice before any row reaches the caller.
 use super::super::{Membership, batch_width, eager::JoinVia, reference};
 use super::{
-    Auto, Batch, Expansion, Layout, LoadModel, LoadedRow, Missing, check_target,
+    Auto, Batch, Expansion, Layout, LoadModel, Missing, check_target,
     plan::{Key as PathKey, child},
     record,
     selection::{Filtered, Many, One, Original},
@@ -170,7 +170,14 @@ async fn targets<T: LoadModel, S: Layout<T>>(
     let joined = record::<T, S>(query, 0)?;
     let dialect = tx.connection_mut().dialect();
     let statement = |tx: &mut Transaction| {
-        let mut sql = joined.select_sql(tx, "")?;
+        // A named child need not include its primary key. Keep a private
+        // alias for grouping within this one scoped batch.
+        let key = if S::NEEDS_KEY_ALIAS {
+            "q0.id AS \"$load_key\", "
+        } else {
+            ""
+        };
+        let mut sql = joined.select_sql(tx, key)?;
         prepared.predicates(&mut sql, dialect)?;
         Ok::<_, Error>(sql)
     };
@@ -183,8 +190,12 @@ async fn targets<T: LoadModel, S: Layout<T>>(
         let ids: Vec<_> = batch.iter().map(|key| key.object_id()).collect();
         super::super::super::through::restrict_keys(&mut sql, dialect, field, &ids);
         drafts.extend(
-            sql.collect_rows(tx.connection_mut(), |row| (joined.decode)(&Row(row)))
-                .await?,
+            sql.collect_rows(tx.connection_mut(), |row| {
+                let row = Row(row);
+                let draft = (joined.decode)(&row)?;
+                Ok((S::key(&draft, &row)?, draft))
+            })
+            .await?,
         );
         if batches.peek().is_none() {
             break;
@@ -192,14 +203,11 @@ async fn targets<T: LoadModel, S: Layout<T>>(
         sql = statement(tx)?;
     }
     if S::BATCH && !drafts.is_empty() {
-        S::expand(tx, query, drafts.iter_mut().collect()).await?;
+        S::expand(tx, query, drafts.iter_mut().map(|(_, row)| row).collect()).await?;
     }
     drafts
         .into_iter()
-        .map(|draft| {
-            let record = S::finish(draft)?;
-            Ok((record.model().id(), Arc::new(record)))
-        })
+        .map(|(key, draft)| Ok((key, Arc::new(S::finish(draft)?))))
         .collect()
 }
 

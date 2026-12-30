@@ -60,7 +60,7 @@ pub(super) fn expand(
             #name: <#ty as #rt::Store>::read(__row, #rt::load::alias(__aliases)?)?
         }
     });
-    let empty = slots.iter().map(|_| quote!(#load::Missing));
+    let empty: Vec<_> = slots.iter().map(|_| quote!(#load::Missing)).collect();
     let joined = names
         .iter()
         .fold(quote!(__model), |prior, name| quote!((#prior, #name)));
@@ -78,6 +78,7 @@ pub(super) fn expand(
             fn into_model(self) -> #model { self.#record }
         }
         #(#places)*
+        impl #load::Empty for #row<#(#empty),*> {}
         impl #load::LoadModel for #model {
             type Empty = #row<#(#empty),*>;
             fn __decode_loaded(
@@ -90,9 +91,14 @@ pub(super) fn expand(
         impl<#(#parameters: #load::Slot<#model, #slot_ids>),*> #load::Layout<#model>
             for #row #generics
         {
+            type Input = #load::Full;
             type Draft = #row<#(#parameters::Draft),*>;
             type Row = #row<#(#parameters::Output),*>;
             const BATCH: bool = false #(|| #parameters::BATCH)*;
+            const NEEDS_KEY_ALIAS: bool = false;
+            fn key(__draft: &Self::Draft, _: &#rt::Row) -> #rt::Result<<#model as #rt::Model>::Id> {
+                Ok(<#model as #rt::Model>::id(&__draft.#record))
+            }
             fn check(__source: &#rt::QuerySet<#model>, __tx: &mut #rt::Transaction) -> #rt::Result<()> {
                 #(#parameters::check(__source, __tx)?;)*
                 Ok(())

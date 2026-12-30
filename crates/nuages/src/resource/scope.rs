@@ -4,9 +4,9 @@ use super::{Objects, Policy, ResourceQuery};
 use crate::{
     Result,
     data::{
-        BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
-        Groups, HasColumns, KeyedPage, Measures, Model, Page, ProjectionWindow, QueryScope,
-        QuerySource, Relation, Selected, Selection, Store,
+        BoundedRows, Bounds, ChildPreview, Column, CursorKey, CursorPage, Filter, FlatProjection,
+        FromQuery, Groups, HasColumns, KeyedPage, Measures, Model, Page, ProjectionWindow,
+        QueryScope, QuerySource, Relation, Selected, Selection, Store,
     },
 };
 use serde_json::Value;
@@ -210,12 +210,13 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         after: Option<&str>,
     ) -> impl Future<Output = Result<CursorPage<Value>>> + Send;
 
-    /// Read the first projected page per visible nested parent.
+    /// Read the first projected page per visible nested parent. Pass a
+    /// size or a named [crate::data::ReadSchema::preview].
     fn prefetch<T: Model>(
         &mut self,
         via: Column<M, impl Relation<T> + Store + 'static>,
         parents: &[T::Id],
-        size: u32,
+        preview: impl Into<ChildPreview<M>> + Send,
     ) -> impl Future<Output = Result<HashMap<T::Id, Page<Value>>>> + Send;
 
     /// Reduce visible child rows per parent on this source's connection.
@@ -583,9 +584,9 @@ macro_rules! source {
                 &mut self,
                 via: Column<M, impl Relation<T> + Store + 'static>,
                 parents: &[T::Id],
-                size: u32,
+                preview: impl Into<ChildPreview<M>> + Send,
             ) -> Result<HashMap<T::Id, Page<Value>>> {
-                $source::prefetch::<T>(self, via, parents, size).await
+                $source::prefetch::<T>(self, via, parents, preview).await
             }
             async fn aggregate_for<T: Model, A: Measures<M>>(
                 &mut self,

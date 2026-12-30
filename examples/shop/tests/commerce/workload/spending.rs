@@ -61,7 +61,7 @@ async fn by_order(ctx: Context) -> Result<Response> {
             20,
         )
         .await?;
-    let catalog = Query::new(Filter::all()).order_by(|row| row.id.asc());
+    let catalog = Product::order_by(|p| p.id.asc());
     let lines = Query::new(Filter::all());
     let mut items = Vec::new();
     for row in ranked.items {

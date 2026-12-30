@@ -199,7 +199,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 available.get(first.id).await,
                 Err(Error::NotFound)
             ));
-            let first_page = Offer::order_by_expr(Offer::CODE.asc())
+            let first_page = Offer::order_by(|o| o.code.asc())
                 .cursor_page(&CursorKey::new([9; 32]), (None, 1))
                 .await?;
             assert!(first_page.next.is_some());
