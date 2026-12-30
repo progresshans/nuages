@@ -32,15 +32,17 @@ pub(super) async fn exercise(tx: &mut Transaction, visible: &Query<Talk>) -> Res
     );
 
     // A projection inherits explicit keys, not the source's implicit ID.
-    let by_rating = visible.clone().order_by(|c| c.rating);
+    let by_rating = visible.clone().order_by(|c| (c.rating, c.title.asc()));
     let titles = by_rating.project(Talk::TITLE);
-    assert_eq!(
+    assert_eq!(titles.all(tx).await?, ["Swing", "Waltz", "Quartet", "Late"]);
+    // A replacement on a projection can only reference selected outputs.
+    // Apply source-only keys to the model before narrowing the selection.
+    assert!(matches!(
         titles
-            .order_by_expr((Talk::RATING.desc(), Talk::TITLE.asc()))
-            .all(tx)
-            .await?,
-        ["Swing", "Waltz", "Quartet", "Late"]
-    );
+            .order_by(|t| (t.rating, t.title.asc()))
+            .preview_stream(tx),
+        Err(Error::Invalid(_))
+    ));
     assert_eq!(
         titles.order_by(|c| c.title.asc()).all(tx).await?,
         ["Late", "Quartet", "Swing", "Waltz"]
