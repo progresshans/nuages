@@ -1171,7 +1171,7 @@ let page = tracks.page(&mut tx, 1, 20).await?;
 
 두 `project`의 결과가 같은 Rust 타입이면 모델이 달라도 결합할 수 있다. `union`은 합집합, `union_all`은 중복을 보존한 결합, `intersection`은 교집합, `difference`는 왼쪽에서 오른쪽의 값을 뺀 차집합이다. `a.union(b).intersection(c)`는 `(a ∪ b) ∩ c` 순서로 계산한다. 각 입력의 권한·범위·필터를 따로 확인한다.
 
-입력별 정렬은 결합 결과에 전달되지 않는다. 결합 후 첫 조회의 열 또는 이름을 붙인 계산식으로 순서를 지정한다. 동점은 남은 결과 열로 정한다. 중복 여부는 선택한 결과 열만으로 판단한다. `limit`은 전체 결과에 적용하고 `count`와 `exists`에도 반영한다. `page`, `stream`, `preview_stream`을 지원한다. JSON 문서 전체는 결합할 수 없다. [중복·NULL·여러 모델 검사](../crates/nuages/tests/storage/seek/projected/sets.rs)
+입력별 정렬은 결합 결과에 전달되지 않는다. 결합 후 첫 조회의 열 또는 이름을 붙인 계산식으로 순서를 지정한다. `count`와 `exists`도 같은 선택 열과 정렬 키를 검사하며 SQL에서 결과를 정렬하지는 않는다. 동점은 남은 결과 열로 정한다. 중복 여부는 선택한 결과 열만으로 판단한다. `limit`은 전체 결과에 적용하고 `count`와 `exists`에도 반영한다. `page`, `stream`, `preview_stream`을 지원한다. JSON 문서 전체는 결합할 수 없다. [중복·NULL·여러 모델 검사](../crates/nuages/tests/storage/seek/projected/sets.rs)
 
 #### 선택 열 스트리밍과 커서
 
