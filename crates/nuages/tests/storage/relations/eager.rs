@@ -67,6 +67,8 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
         .await?;
     }
 
+    let pair = Employee::filter(|e| e.supervisor.name.eq("Alice") & e.backup.name.eq("Bob"));
+    assert_eq!(tx.keys(&pair).await?, [d]);
     let staff = Employee::query();
     let team = staff
         .refine(Employee::SUPERVISOR.is_not_null())

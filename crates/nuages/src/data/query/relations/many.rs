@@ -38,8 +38,8 @@ type Reference<M> = <<M as Model>::Id as RecordKey<M>>::Reference;
 /// }
 /// ```
 pub struct ManyToMany<P: Model, L: Model, T: Model> {
-    from: Column<L, Reference<P>>,
-    to: Column<L, Reference<T>>,
+    pub(in crate::data::query) from: Column<L, Reference<P>>,
+    pub(in crate::data::query) to: Column<L, Reference<T>>,
 }
 
 impl<P: Model, L: Model, T: Model> Copy for ManyToMany<P, L, T> {}

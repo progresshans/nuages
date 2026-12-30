@@ -13,7 +13,7 @@ use syn::{
 
 // A type parameter can shadow an application type even when it was
 // introduced by a macro. Account for aliases and nested type arguments.
-fn value_parameter(types: TokenStream) -> Ident {
+pub(super) fn value_parameter(types: TokenStream) -> Ident {
     fn contains(types: TokenStream, name: &Ident) -> bool {
         types.into_iter().any(|token| match token {
             TokenTree::Ident(ident) => ident.unraw() == *name,

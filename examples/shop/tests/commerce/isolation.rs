@@ -17,7 +17,7 @@ pub(super) async fn check(
         Err(Error::Forbidden)
     ));
     assert!(matches!(tx.all(&all).await, Err(Error::Forbidden)));
-    let with_products = Query::new(Filter::related(Product::ORGANIZATION, Filter::all()));
+    let with_products = Organization::filter(|o| o.products.exists());
     assert!(matches!(
         tx.count(&with_products).await,
         Err(Error::Forbidden)
@@ -48,6 +48,20 @@ pub(super) async fn check(
 
     let mut tx = fixture.tx(app).await?;
     assert!(matches!(tx.scope(foreign_org), Err(Error::Forbidden)));
+    // The path uses the same typed links as catalog editing and projection.
+    // Each step is scoped, including the link and tag with a repeated name.
+    let stationery = Product::filter(|p| {
+        p.category.organization.slug.eq("demo")
+            & p.tags.name.eq("Stationery")
+            & p.tags.count().gte(2)
+    });
+    assert_eq!(
+        assert_queries(1, tx.keys(&stationery)).await?,
+        [fixture.notebook]
+    );
+    let sellers =
+        Organization::filter(|o| o.products.any(|p| p.category.is_null() & p.tags.exists()));
+    assert_eq!(assert_queries(1, tx.keys(&sellers)).await?, [fixture.org]);
     let broad = Query::new(Product::ID.eq(outside.id).or(Filter::all()));
     assert_eq!(tx.count(&broad).await?, 2);
     assert!(matches!(

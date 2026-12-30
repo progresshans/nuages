@@ -3,7 +3,8 @@
 use nuages::prelude::*;
 
 #[derive(Model)]
-#[model(name = "shop.Organization", table = "shop_organization")]
+#[model(name = "shop.Organization", table = "shop_organization",
+        has_many(products = Product::ORGANIZATION))]
 pub struct Organization {
     pub id: Key<Organization>,
     #[column(unique, max_len = 128)]
@@ -53,7 +54,8 @@ pub struct Tag {
 
 #[derive(Model)]
 #[model(name = "shop.Product", table = "shop_product", scope = organization,
-        unique(organization, code), index(organization, category))]
+        unique(organization, code), index(organization, category),
+        many_to_many(tags = Tag, through = Product::TAGS))]
 pub struct Product {
     pub id: Key<Product>,
     #[column(on_delete = Restrict)]
