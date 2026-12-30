@@ -93,6 +93,7 @@ impl Compare {
         }
     }
 }
+#[derive(PartialEq, Eq)]
 pub(super) enum Operand {
     Value(Scalar),
     Column(&'static super::Field),

@@ -5,11 +5,17 @@ use super::selection::{End, Pick};
 use crate::{
     Error, Result,
     data::{
-        BatchResult, BoundedRows, Bounds, Model, QuerySet, Selected,
+        BatchResult, BoundedRows, Bounds, Filter, Model, QuerySet, Selected,
         paths::{Collection, Declared, FieldPath, Path, Reference, Slot as FieldSlot},
+        query::Expr,
     },
 };
-use std::{any::Any, collections::BTreeMap, marker::PhantomData, sync::Arc};
+use std::{
+    any::{Any, TypeId},
+    collections::BTreeMap,
+    marker::PhantomData,
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum Key {
@@ -61,6 +67,7 @@ pub(super) fn child<M: Model, T: Model>(parent: &QuerySet<M>, key: Key) -> Resul
             ChildQuery {
                 query: source.query.clone(),
                 bounds: source.bounds,
+                projection: source.projection,
             }
         }
         None => T::query().into(),
@@ -73,22 +80,54 @@ pub(super) fn child<M: Model, T: Model>(parent: &QuerySet<M>, key: Key) -> Resul
 pub struct ChildQuery<T: Model> {
     pub(super) query: QuerySet<T>,
     pub(super) bounds: Bounds,
+    projection: Option<TypeId>,
+}
+
+// Compare the data actually captured by local predicates. Never compare
+// generated SQL or discard the other arm of a boolean expression: even
+// a constant-false branch can contain a protected field or relationship.
+fn same_predicate(left: &Arc<Expr>, right: &Arc<Expr>) -> bool {
+    if Arc::ptr_eq(left, right) {
+        return true;
+    }
+    match (left.as_ref(), right.as_ref()) {
+        (Expr::Constant(a), Expr::Constant(b)) => a == b,
+        (Expr::Eq(a, x), Expr::Eq(b, y)) => a == b && x == y,
+        (Expr::In(a, x), Expr::In(b, y)) => a == b && x == y,
+        (Expr::Contains(a, x), Expr::Contains(b, y))
+        | (Expr::IContains(a, x), Expr::IContains(b, y)) => a == b && x == y,
+        (Expr::Compare(a, op, x), Expr::Compare(b, other, y)) => a == b && op == other && x == y,
+        (Expr::And(a, x), Expr::And(b, y)) | (Expr::Or(a, x), Expr::Or(b, y)) => {
+            same_predicate(a, b) && same_predicate(x, y)
+        }
+        (Expr::Not(a), Expr::Not(b)) | (Expr::Exclude(a), Expr::Exclude(b)) => same_predicate(a, b),
+        // Computed expressions and related subqueries can own additional
+        // validation callbacks. Reuse only the same shared node for these.
+        _ => false,
+    }
+}
+
+fn same_filters<T>(a: &[Filter<T>], b: &[Filter<T>]) -> bool {
+    fn terms<M>(filters: &[Filter<M>]) -> impl Iterator<Item = &Arc<Expr>> {
+        filters
+            .iter()
+            .map(|filter| &filter.0)
+            .filter(|expr| !matches!(expr.as_ref(), Expr::Constant(true)))
+    }
+    let mut rhs = terms(b);
+    terms(a).all(|term| rhs.next().is_some_and(|other| same_predicate(term, other)))
+        && rhs.next().is_none()
 }
 
 impl<T: Model> ChildQuery<T> {
-    // Independently built predicates may have different captures and
-    // values. Only a clone of the same scope and filters can be reused.
     fn same(&self, other: &Self) -> bool {
         let (a, b) = (&self.query.source, &other.query.source);
-        self.bounds.limit == other.bounds.limit
-            && self.bounds.offset == other.bounds.offset
+        self.projection == other.projection
+            && self.bounds.limit == other.bounds.limit
+            && self.bounds.offset.unwrap_or_default() == other.bounds.offset.unwrap_or_default()
             && a.organization == b.organization
-            && Arc::ptr_eq(&a.scope.0, &b.scope.0)
-            && a.filters.len() == b.filters.len()
-            && a.filters
-                .iter()
-                .zip(&b.filters)
-                .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0))
+            && same_predicate(&a.scope.0, &b.scope.0)
+            && same_filters(&a.filters, &b.filters)
             && a.order.len() == b.order.len()
             && a.order.iter().zip(&b.order).all(|(a, b)| {
                 a.field() == b.field()
@@ -104,6 +143,7 @@ impl<T: Model> From<QuerySet<T>> for ChildQuery<T> {
         Self {
             query,
             bounds: Bounds::default(),
+            projection: None,
         }
     }
 }
@@ -133,7 +173,10 @@ impl<T: Model> Single<T> for QuerySet<T> {}
 impl<T: Model, V: BatchResult<T> + Sync> Target<T> for Selected<T, V> {
     type Tail = Pick<V>;
     fn child_query(self) -> ChildQuery<T> {
-        self.source.into()
+        ChildQuery {
+            projection: Some(TypeId::of::<V>()),
+            ..ChildQuery::from(self.source)
+        }
     }
 }
 impl<T: Model, V: BatchResult<T> + Sync> Single<T> for Selected<T, V> {}
@@ -142,8 +185,8 @@ impl<T: Model, Q: Single<T>> Target<T> for BoundedRows<T, Q> {
     type Tail = Q::Tail;
     fn child_query(self) -> ChildQuery<T> {
         ChildQuery {
-            query: self.query.child_query().query,
             bounds: self.bounds,
+            ..self.query.child_query()
         }
     }
 }
