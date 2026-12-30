@@ -40,7 +40,7 @@ async fn one_application_connection_for_typed_crud_and_rollback() -> Result<()> 
     project.migration_command("apply").await?;
     let app = project.start().await?;
     assert!(matches!(duplicate(&app).await, Err(Error::Duplicate)));
-    let all = Query::<Tag>::new(Filter::all()).order_by(Tag::ID.desc());
+    let all = Query::<Tag>::new(Filter::all()).order_by_expr(Tag::ID.desc());
     let mut tx = app.transaction().await?;
     assert!(!tx.exists(&all).await?);
     let tag = tx

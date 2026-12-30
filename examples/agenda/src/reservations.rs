@@ -93,7 +93,7 @@ pub(super) fn resource() -> Resource<Reservation> {
         .api("/api/reservations/")
         .filter_by(Reservation::CONFIRMED)
         .search(Reservation::SEAT)
-        .order_by(Reservation::BOOKED_AT.desc())
+        .order_by(|row| row.booked_at)
         .action(CONFIRM, "confirm", |_| {
             Ok(vec![Reservation::CONFIRMED.set(true)])
         })

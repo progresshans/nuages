@@ -227,11 +227,8 @@ impl<M: Model, V, Q: QueryScope<M>> QueryScope<M> for Selected<M, V, Q> {
     fn filter_expr(self, condition: impl Into<Filter<M>>) -> Self {
         Self::new(self.source.filter_expr(condition))
     }
-    fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-        Self::new(self.source.order_by(order))
-    }
-    fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-        Self::new(self.source.then_by(order))
+    fn order_by_expr(self, order: impl OrderTerms<Order<M>>) -> Self {
+        Self::new(self.source.order_by_expr(order))
     }
     fn clear_ordering(self) -> Self {
         Self::new(self.source.clear_ordering())

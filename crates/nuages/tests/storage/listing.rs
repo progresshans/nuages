@@ -105,7 +105,7 @@ where
             .api("/offers/")
             .read_only()
             .narrow(|_| Offer::ARCHIVED.eq(false))
-            .order_by(Offer::TITLE.asc())
+            .order_by_expr(Offer::TITLE.asc())
             .page_size(20)
             .search(Offer::TITLE)
             .filter_by(Offer::ENABLED),
@@ -127,7 +127,7 @@ where
             .read_only()
             .narrow(|_| Offer::ARCHIVED.eq(false))
             .narrow(|_| Offer::TITLE.lt("prod-0008"))
-            .order_by(Offer::TITLE.asc())
+            .order_by_expr(Offer::TITLE.asc())
             .page_size(5)
             .search(Offer::TITLE)
             .search(Offer::MEMO)
@@ -265,7 +265,7 @@ pub(super) async fn exercise(app: &Application) -> Result<(Value, Value)> {
     ));
     assert!(matches!(
         tx.resource::<Offer>(name)?
-            .order_by(Offer::NOTE.desc().nulls_first())
+            .order_by_expr(Offer::NOTE.desc().nulls_first())
             .page(1)
             .await,
         Err(Error::Forbidden)
@@ -394,7 +394,7 @@ async fn affected_columns(app: &Application) -> Result<()> {
             Err(Error::Invalid(_))
         ));
         assert!(matches!(
-            last.order_by(Offer::MEMO.asc())
+            last.order_by_expr(Offer::MEMO.asc())
                 .aggregate(Offer::ID.count())
                 .await,
             Err(Error::Invalid(_))

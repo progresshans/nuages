@@ -164,6 +164,15 @@ where
     }
 }
 
+impl<M: Model, T, const I: usize> FieldPath<Root<M>, T, I> {
+    pub fn asc(self) -> super::Order<M> {
+        self.0.asc()
+    }
+    pub fn desc(self) -> super::Order<M> {
+        self.0.desc()
+    }
+}
+
 impl<P: Path, T: Store, const I: usize> FieldPath<P, T, I> {
     pub fn eq(self, value: impl super::QueryLiteral<T>) -> Filter<P::Root> {
         wrap::<P>(self.0.eq(value))

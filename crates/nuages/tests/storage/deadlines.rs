@@ -28,7 +28,7 @@ struct Item {
 }
 
 fn items() -> Query<Item> {
-    Query::new(Filter::all()).order_by(Item::NUMBER.desc())
+    Query::new(Filter::all()).order_by_expr(Item::NUMBER.desc())
 }
 
 pub(super) fn register(app: App) -> App {

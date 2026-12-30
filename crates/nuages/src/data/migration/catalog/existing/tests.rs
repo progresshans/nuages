@@ -116,7 +116,7 @@ pub(in crate::data::migration::catalog) async fn exercise(
     let first = existing
         .read(async |tx| {
             assert!(tx.is_read_only());
-            let books = LegacyBook::query().asc(|b| b.id);
+            let books = LegacyBook::query().order_by(|b| b.id.asc());
             let publishers = LegacyPublisher::query();
             let publisher = tx.one(&LegacyPublisher::filter(|p| p.code.eq("A"))).await?;
             let rows = books

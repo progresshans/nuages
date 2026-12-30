@@ -122,7 +122,7 @@ fn report(engine: &str, mode: OnConflict, outcome: &Outcome, samples: &[Sample])
 }
 
 pub(super) async fn compare(app: &Application, f: &Fixture, engine: &str) -> Result<()> {
-    let products = Product::query().order_by(Product::ID.asc());
+    let products = Product::query().order_by(|row| row.id.asc());
     let mut tx = f.tx(app).await?;
     let original = tx.all(&products).await?;
     assert_eq!(original.len(), PRODUCTS);
@@ -213,7 +213,7 @@ async fn check_other_key(app: &Application, f: &Fixture, engine: &str) -> Result
     };
     let first = tx.insert(row(1, 11, 5)).await?;
     let second = tx.insert(row(2, 22, 6)).await?;
-    let items = ImportItem::query().order_by(ImportItem::CODE.asc());
+    let items = ImportItem::query().order_by(|row| row.code.asc());
     let preserved = |rows: &[ImportItem]| {
         rows.len() >= 2
             && rows.iter().zip([&first, &second]).all(|(a, b)| {

@@ -18,15 +18,15 @@ fn listed() -> Query<Speaker> {
 }
 
 fn guests() -> Query<Speaker> {
-    listed().asc(|s| s.name)
+    listed().order_by(|s| s.name.asc())
 }
 
 fn lineup() -> Query<Appearance> {
-    Appearance::filter(|a| a.active).asc(|a| a.slot)
+    Appearance::filter(|a| a.active).order_by(|a| a.slot.asc())
 }
 
 fn valid() -> Query<Ticket> {
-    Ticket::filter(|t| t.valid).desc(|t| t.seat)
+    Ticket::filter(|t| t.valid).order_by(|t| t.seat)
 }
 
 projection! {
@@ -112,8 +112,7 @@ pub(super) async fn selected(
     })
     .select::<Program>()
     .open_shows()
-    .asc(|s| s.priority)
-    .then_desc(|s| s.id);
+    .order_by(|s| (s.priority.asc(), s.id));
     let (ambiguous, stats) = measure_queries(programs.one()).await;
     assert!(matches!(ambiguous, Err(Error::MultipleObjects)));
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
@@ -288,7 +287,7 @@ pub(super) async fn program(
 async fn nested(tx: &mut Transaction, ids: [Key<Show>; 4]) -> Result<()> {
     // Ticket -> Show -> Speaker. An absent parent, a filtered speaker and
     // a visible speaker with a null name are three distinct shapes.
-    let tickets = Ticket::order_by(Ticket::SEAT.asc());
+    let tickets = Ticket::order_by_expr(Ticket::SEAT.asc());
     let (page, stats) = measure_queries(tickets.page_as::<Pass>(tx, 1, 6)).await;
     let rows = page?.items;
     assert_eq!((stats.statements, stats.rows_returned), (1, 6));

@@ -217,7 +217,7 @@ pub trait FromQuery<M: Model>: Send + Sized + 'static {
 /// projection!(Card for Item { title });
 /// # async fn example(id: Key<Item>) -> Result<()> {
 /// let item = Card::get(id).await?;
-/// let cards = Card::filter(|i| i.stock.gt(0)).asc(|i| i.title).all().await?;
+/// let cards = Card::filter(|i| i.stock.gt(0)).order_by(|i| i.title.asc()).all().await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -276,8 +276,15 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         M::exclude_expr(condition).select()
     }
 
-    fn order_by(order: impl OrderTerms<Order<M>>) -> Selected<M, Self> {
-        M::order_by(order).select()
+    fn order_by<K>(keys: impl FnOnce(&<M as HasColumns>::Filters) -> K) -> Selected<M, Self>
+    where
+        M: HasColumns,
+        K: OrderTerms<Order<M>>,
+    {
+        M::order_by(keys).select()
+    }
+    fn order_by_expr(order: impl OrderTerms<Order<M>>) -> Selected<M, Self> {
+        M::order_by_expr(order).select()
     }
 
     fn get(id: M::Id) -> impl Future<Output = Result<Self>> + Send {

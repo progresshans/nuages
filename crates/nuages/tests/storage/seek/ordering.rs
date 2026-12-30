@@ -5,9 +5,7 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     // A repeated first value spans several continuations. Compare every
     // position with the unsliced SQL order, including the nullable suffix.
     for order in [Entry::LABEL.asc(), Entry::LABEL.desc()] {
-        let query = Entry::query()
-            .order_by(order)
-            .then_by(Entry::WEIGHT.desc().nulls_first());
+        let query = Entry::query().order_by_expr((order, Entry::WEIGHT.desc().nulls_first()));
         let expected = tx.keys(&query).await?;
         let mut actual = Vec::new();
         let mut after = None;
@@ -27,12 +25,11 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     }
     let entries = Query::new(Entry::GROUP.eq(1));
     let weight = Entry::WEIGHT.desc().nulls_first();
-    let first = entries.clone().order_by(weight).then_asc(|e| e.label);
+    let first = entries.clone().order_by_expr((weight, Entry::LABEL.asc()));
     let last = entries
         .clone()
-        .desc(|e| e.id)
-        .order_by(weight.nulls_last())
-        .then_asc(|e| e.label);
+        .order_by(|e| e.id)
+        .order_by_expr((weight.nulls_last(), Entry::LABEL.asc()));
     let rows = tx.all(&first).await?;
     assert_eq!(
         rows.iter().map(|row| row.weight).collect::<Vec<_>>(),
@@ -54,7 +51,7 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     }
 
     let expected = [None, Some(3), Some(1)];
-    let direct = entries.clone().desc(|e| e.id).order_by(weight);
+    let direct = entries.clone().order_by(|e| e.id).order_by_expr(weight);
     let distinct = direct
         .project(Entry::WEIGHT)
         .distinct()
@@ -66,13 +63,13 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     let projection = entries
         .project(score.clone())
         .distinct()
-        .order_by(score.asc().nulls_first())
+        .order_by_expr(score.asc().nulls_first())
         .page(tx, 1, 3)
         .await?;
     assert_eq!(projection.items, [None, Some(1), Some(3)]);
     let groups = entries
         .group_by(score.clone())
-        .order_by(score.desc().nulls_first());
+        .order_by_expr(score.desc().nulls_first());
     assert_eq!(
         tx.grouped(groups, Entry::ID.count()).await?,
         [(None, 2), (Some(3), 1), (Some(1), 3)]
@@ -83,14 +80,14 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     let maximum = Entry::WEIGHT.max().filter(Entry::WEIGHT.gte(1));
     let groups = entries
         .group_by(Entry::WEIGHT)
-        .order_by(maximum.desc().nulls_first());
+        .order_by_expr(maximum.desc().nulls_first());
     assert_eq!(
         tx.grouped(groups, maximum).await?,
         [(None, None), (Some(3), Some(3)), (Some(1), Some(1))]
     );
     let groups = entries
         .group_by((Entry::WEIGHT, Entry::LABEL))
-        .order_by(weight)
+        .order_by_expr(weight)
         .top_per(Entry::WEIGHT, 1);
     let winners = tx.grouped(groups, Entry::ID.count()).await?;
     assert_eq!(

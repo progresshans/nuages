@@ -581,7 +581,7 @@ async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_s
     assert_eq!(history[1].version, Some(2));
     let mut tx = site.transaction().await?;
     let rows = tx
-        .all(&Query::new(Filter::all()).order_by(Draft::ID.asc()))
+        .all(&Query::new(Filter::all()).order_by_expr(Draft::ID.asc()))
         .await?;
     assert_eq!(
         rows.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(),

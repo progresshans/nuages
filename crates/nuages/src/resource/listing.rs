@@ -433,14 +433,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             order
         };
         let access = M::fields(actor);
-        let mut query = Query::new(self.visibility(actor)?);
+        let query = Query::new(self.visibility(actor)?);
         for &term in order {
             if !access.permits(term.field()) {
                 return Err(Error::Forbidden);
             }
-            query = query.then_by(term);
         }
-        query.for_organization(actor.and_then(Actor::selected_organization))
+        query
+            .order_by_expr(order)
+            .for_organization(actor.and_then(Actor::selected_organization))
     }
 
     pub(super) fn filtered<'a>(

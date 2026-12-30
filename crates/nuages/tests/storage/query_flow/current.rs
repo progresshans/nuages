@@ -36,7 +36,7 @@ async fn interrupted() -> Result<()> {
 }
 
 pub(super) async fn exercise(app: &Application) -> Result<()> {
-    let available = Offer::filter(|o| o.stock.gt(0)).desc(|o| o.code);
+    let available = Offer::filter(|o| o.stock.gt(0)).order_by(|o| o.code);
     assert!(matches!(available.count().await, Err(Error::Schema(_))));
     let id = app
         .scope(async {
@@ -139,7 +139,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 available.get(first.id).await,
                 Err(Error::NotFound)
             ));
-            let first_page = Offer::order_by(Offer::CODE.asc())
+            let first_page = Offer::order_by_expr(Offer::CODE.asc())
                 .cursor_page(&CursorKey::new([9; 32]), None, 1)
                 .await?;
             assert!(first_page.next.is_some());

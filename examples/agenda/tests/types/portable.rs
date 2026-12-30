@@ -187,7 +187,7 @@ async fn fees(app: &Application, client: &mut Client, event: &str) -> Result<()>
         .collect::<Result<Vec<_>>>()?;
     tx.insert_many(entries).await?;
     let rows = tx
-        .all(&Query::new(Filter::all()).order_by(Charge::AMOUNT.asc()))
+        .all(&Query::new(Filter::all()).order_by(|row| row.amount.asc()))
         .await?;
     let charges: Vec<_> = rows.into_iter().map(|charge| charge.amount).collect();
     assert_eq!(charges.len(), 4);
@@ -237,7 +237,7 @@ async fn documents(app: &Application, c: &mut Client, detail: &str) -> Result<()
             .await
             .is_err()
     );
-    assert!(tx.all(&by_id.order_by(Packet::NOTE.asc())).await.is_err());
+    assert!(tx.all(&by_id.order_by(|row| row.note.asc())).await.is_err());
     tx.update(
         &Query::new(Filter::all()),
         saved.id,

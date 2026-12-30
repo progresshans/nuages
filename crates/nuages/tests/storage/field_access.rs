@@ -164,7 +164,7 @@ async fn search_and_boolean_filters_never_match_a_hidden_value_even_at_page_boun
         .api("/api/stories/")
         .search(Story::TITLE)
         .filter_by(Story::FEATURED)
-        .order_by(Story::ID.asc())
+        .order_by_expr(Story::ID.asc())
         .page_size(1)
         .with_schema(Schema::new().field(Story::FEATURED, FieldOptions::new().alias("front")));
     let app = App::new("News")

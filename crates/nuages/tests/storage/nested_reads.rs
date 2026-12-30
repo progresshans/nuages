@@ -468,7 +468,9 @@ fn check_spec(paths: &Value) {
 
 async fn previews(app: &Application, data: &Directory) -> Result<()> {
     let mut tx = app.snapshot().await?;
-    let mut notes = tx.resource::<Note>(Note::NAME)?.order_by(Note::ID.desc());
+    let mut notes = tx
+        .resource::<Note>(Note::NAME)?
+        .order_by_expr(Note::ID.desc());
     PREVIEW_READS.store(0, Ordering::Relaxed);
     assert!(notes.prefetch(Note::TALK, &[], 1).await?.is_empty());
     assert_eq!(PREVIEW_READS.load(Ordering::Relaxed), 0);
@@ -532,7 +534,7 @@ async fn previews(app: &Application, data: &Directory) -> Result<()> {
     assert!(omitted[&data.speaker].items.is_empty());
     let mut talks = staff
         .resource::<Talk>("directory.Program")?
-        .order_by(Talk::ID.desc());
+        .order_by_expr(Talk::ID.desc());
     let mut ids = data.hidden.to_vec();
     ids.push(data.speaker);
     PREVIEW_READS.store(0, Ordering::Relaxed);

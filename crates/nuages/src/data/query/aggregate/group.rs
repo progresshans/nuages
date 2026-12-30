@@ -238,7 +238,7 @@ impl<M: Model, K: Projected<M>, Q, A> Groups<M, K, Q, A> {
     }
 
     crate::data::order_methods!(MeasureOrder<M>);
-    crate::data::sort_selectors!(pub for M => Self);
+    crate::data::sort_selectors!(pub for M => Self,MeasureOrder<M>);
 
     /// Cap the entire result before taking pages, including across partitions.
     pub fn limit(mut self, limit: u32) -> Self {

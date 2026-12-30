@@ -53,7 +53,7 @@ pub(super) fn mount(app: App) -> App {
             }
         })
         .with_schema(Schema::new().field(Publisher::NAME, FieldOptions::new().trim()))
-        .order_by(Publisher::NAME.asc());
+        .order_by(|row| row.name.asc());
 
     #[cfg(feature = "html")]
     let publishers = publishers.admin(

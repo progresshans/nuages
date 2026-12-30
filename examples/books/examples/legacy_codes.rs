@@ -18,7 +18,7 @@ async fn codes(project: &Project, number: u32) -> Result<Page<Value>> {
         .read(async |tx| {
             let columns = Edition::cols();
             let rows = Edition::query()
-                .order_by(columns.id.asc())
+                .order_by_expr(columns.id.asc())
                 .project((columns.id, columns.code))
                 .page(tx, number, 20)
                 .await?;

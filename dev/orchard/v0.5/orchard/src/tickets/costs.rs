@@ -42,7 +42,7 @@ pub(super) fn install(app: App) -> App {
     let costs = COSTS
         .builder()
         .read_as::<Register>()
-        .order_by(Ticket::ID.desc())
+        .order_by(|row| row.id)
         .page_size(5)
         .admin(
             Admin::at("/admin/repair-costs/")

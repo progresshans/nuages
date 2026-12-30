@@ -231,13 +231,13 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     }
     let events = Event::query()
         .filter_expr(Event::PUBLISHED.eq(true))
-        .order_by(Event::TITLE.asc());
+        .order_by_expr(Event::TITLE.asc());
     previews(&mut tx, &events, engine, jazz).await?;
     explain::exercise(&mut tx, &events, engine).await?;
     projections::exercise(&mut tx, &visible).await?;
     let second_event = row_bounds(&mut tx, &events, jazz).await?;
     let checked = Query::new(Attendance::CHECKED_IN.eq(true));
-    let expensive = visible.clone().order_by(Talk::PRICE.desc());
+    let expensive = visible.clone().order_by_expr(Talk::PRICE.desc());
     subqueries::reads(&mut tx, &events, &expensive, &checked, jazz, blues).await?;
     windows::exercise(&mut tx, &expensive, jazz, blues).await?;
     let metrics = (

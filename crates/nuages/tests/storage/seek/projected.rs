@@ -50,7 +50,7 @@ pub(super) async fn check(
     let distinct = all
         .project(e.weight)
         .distinct()
-        .order_by(e.weight.desc().nulls_first())
+        .order_by_expr(e.weight.desc().nulls_first())
         .limit(2);
     let mut weights = Vec::new();
     assert_eq!(

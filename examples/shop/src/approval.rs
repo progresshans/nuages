@@ -140,7 +140,7 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
     let groups = approved
         .group_by((p.currency, p.buyer))
         .annotate((p.id.count(), total))
-        .order_by(total.desc())
+        .order_by_expr(total.desc())
         .top_per(p.currency, 10);
     let rows = cmd.run(groups.all()).await?;
     let items = rows
@@ -159,7 +159,7 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
 
 pub async fn pending(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Queue> {
     let reviewer = Reviewer::check(&mut cmd, org).await?;
-    let query = Query::new(Purchase::APPROVED_BY.is_null()).order_by(Purchase::ID.asc());
+    let query = Query::new(Purchase::APPROVED_BY.is_null()).order_by(|row| row.id.asc());
     let pending_count = dto::Count::new(cmd.count(&query).await?)?;
     let rows = cmd.page(&query, page, PAGE_SIZE).await?;
     let items = rows

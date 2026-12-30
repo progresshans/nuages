@@ -128,8 +128,8 @@ fn name_error(ident: &Ident) -> Option<Error> {
     let owner = match name.as_str() {
         "query" | "cols" | "create" | "get_or_create" | "update_or_create" | "field"
         | "assignment" | "id" | "revision" | "value" => "Model",
-        "filter" | "filter_expr" | "exclude" | "exclude_expr" | "order_by" | "then_by"
-        | "clear_ordering" | "asc" | "desc" | "then_asc" | "then_desc" => "QueryScope",
+        "filter" | "filter_expr" | "exclude" | "exclude_expr" | "order_by" | "order_by_expr"
+        | "clear_ordering" => "QueryScope",
         "refine" | "get" | "one" | "first" | "all" | "count" | "exists" | "keys" | "page"
         | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "project"
         | "project_with" | "aggregate" | "group_by" | "subquery" | "related" | "referenced_by"

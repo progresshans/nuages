@@ -70,7 +70,7 @@ pub(super) async fn callbacks(app: &Application) -> Result<()> {
         ));
         assert!(matches!(
             offers
-                .order_by(Offer::ID.asc())
+                .order_by_expr(Offer::ID.asc())
                 .cursor_page(&key, Some(token))
                 .await,
             Err(Error::Invalid("cursor"))
@@ -82,12 +82,14 @@ pub(super) async fn callbacks(app: &Application) -> Result<()> {
     let mut other = tx
         .resource::<Offer>("catalog.offers")?
         .filter_expr(Offer::MEMO.eq("review"))
-        .order_by(Offer::ID.desc());
+        .order_by_expr(Offer::ID.desc());
     let (result, stats) = measure_queries(other.cursor_page(&key, Some(token))).await;
     assert!(matches!(result, Err(Error::Invalid("cursor"))));
     assert_eq!(stats.statements, 0);
     for order in [Offer::MEMO.desc(), Offer::NOTE.asc()] {
-        let mut sorted = tx.resource::<Offer>("catalog.feedback")?.order_by(order);
+        let mut sorted = tx
+            .resource::<Offer>("catalog.feedback")?
+            .order_by_expr(order);
         let (result, stats) = measure_queries(sorted.cursor_page(&key, None)).await;
         assert!(matches!(result, Err(Error::Invalid(_) | Error::Forbidden)));
         assert_eq!(stats.statements, 0);

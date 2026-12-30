@@ -251,7 +251,7 @@ impl From<ListRow> for Listing {
 }
 
 fn by_price(event: Key<Event>) -> Query<Talk> {
-    Query::new(Talk::EVENT.belongs_to(event)).order_by(Talk::PRICE_USD.desc())
+    Query::new(Talk::EVENT.belongs_to(event)).order_by(|row| row.price_usd)
 }
 
 fn directory_query(

@@ -193,7 +193,7 @@ async fn order_and_replay_by_basket_size() -> Result<()> {
     project.migration_command("apply").await?;
     let app = project.start().await?;
     let f = Fixture::seed(&app, password).await?;
-    let products = Query::new(Filter::all()).order_by(Product::ID.asc());
+    let products = Query::new(Filter::all()).order_by(|row| row.id.asc());
     let original = catalog(&app, &f, &products).await?;
     let mut buyer = login(&app, "buyer", password).await?;
     buyer.csrf().await?;

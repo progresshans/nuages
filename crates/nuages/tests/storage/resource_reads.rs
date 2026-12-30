@@ -123,8 +123,7 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
     let selection = view
         .objects()
         .filter(|i| i.listed)
-        .asc(|i| i.stock)
-        .then_desc(|i| i.title);
+        .order_by(|i| (i.stock.asc(), i.title));
     // A SQL aggregate or typed projection must not skip the dynamic mask.
     assert!(matches!(
         stock_total(selection.refine(Filter::all())).await,
@@ -151,15 +150,13 @@ async fn typed_reads(tx: &mut Transaction, ids: &[Key<Item>]) -> Result<()> {
     let item = Item::cols();
     let old = Item::query()
         .filter_expr(Item::LISTED.eq(true) & Item::STOCK.gt(0))
-        .order_by(Item::STOCK.asc())
-        .then_by(Item::ID.desc());
+        .order_by_expr((Item::STOCK.asc(), Item::ID.desc()));
     let named = Item::query()
         .filter_expr(item.listed & item.stock.gt(0))
-        .order_by((item.stock.asc(), item.id.desc()));
+        .order_by_expr((item.stock.asc(), item.id.desc()));
     let minimum = 0;
-    let short = Item::filter(|i| i.listed & i.stock.gt(minimum))
-        .asc(|i| i.stock)
-        .then_desc(|i| i.id);
+    let short =
+        Item::filter(|i| i.listed & i.stock.gt(minimum)).order_by(|i| (i.stock.asc(), i.id));
     let preview = tx.preview_all(&old)?;
     assert_eq!(preview, tx.preview_all(&named)?);
     assert_eq!(preview, tx.preview_all(&short)?);
@@ -168,7 +165,7 @@ async fn typed_reads(tx: &mut Transaction, ids: &[Key<Item>]) -> Result<()> {
     }
     let reset = short.clone().clear_ordering();
     assert_eq!(tx.keys(&reset).await?, [ids[0], ids[1]]);
-    let ordered = short.order_by(item.id.asc());
+    let ordered = short.order_by_expr(item.id.asc());
     assert_eq!(tx.keys(&ordered).await?, [ids[0], ids[1]]);
 
     // Combining a closure with an existing predicate must preserve that predicate.
@@ -346,7 +343,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     // output columns are omitted from the second one.
     let mut range = tx
         .resource::<Item>(items)?
-        .order_by(Item::TITLE.asc())
+        .order_by_expr(Item::TITLE.asc())
         .limit(1)
         .offset(1);
     let (selected, stats) = nuages::data::measure_queries(range.all()).await;
@@ -414,8 +411,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     ROW_CHECKS.store(0, Ordering::Relaxed);
     assert!(
         tx.resource::<Item>(items)?
-            .order_by(Item::STOCK.asc())
-            .then_by(Item::TITLE.asc())
+            .order_by_expr((Item::STOCK.asc(), Item::TITLE.asc()))
             .exists()
             .await?
     );
@@ -423,8 +419,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     let mut ordered = tx
         .resource::<Item>(items)?
         .filter(|i| i.stock.gt(0))
-        .asc(|i| i.stock)
-        .then_desc(|i| i.title);
+        .order_by(|i| (i.stock.asc(), i.title));
     assert_eq!(
         masked_page(ordered.refine(Filter::all()), 1)
             .await?
@@ -449,8 +444,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert!(ordered.page(2).await?.items.is_empty());
     assert!(matches!(
         tx.resource::<Item>(items)?
-            .order_by(Item::ID.asc())
-            .then_by(Item::TITLE.desc())
+            .order_by_expr((Item::ID.asc(), Item::TITLE.desc()))
             .page(1)
             .await,
         Err(Error::Invalid(_))
@@ -465,14 +459,14 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     ));
     assert!(matches!(
         tx.resource::<Item>(cards)?
-            .order_by(Item::STOCK.asc())
+            .order_by_expr(Item::STOCK.asc())
             .exists()
             .await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
         tx.resource::<Item>(cards)?
-            .order_by(Item::STOCK.asc())
+            .order_by_expr(Item::STOCK.asc())
             .first()
             .await,
         Err(Error::Forbidden)
@@ -565,7 +559,7 @@ async fn admin_only_reports_do_not_grant_anonymous_access() -> Result<()> {
     ));
     assert!(matches!(
         cmd.resource::<Item>(Item::NAME)?
-            .order_by(Item::TARGET.asc())
+            .order_by_expr(Item::TARGET.asc())
             .page(1)
             .await,
         Err(Error::Forbidden)

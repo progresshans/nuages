@@ -158,7 +158,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
         .api("/entries/")
         .page_size(2)
         .nested(Entry::LABEL, label().narrow(|_| Label::TITLE.ne("staff")))
-        .order_by(Entry::TITLE.asc());
+        .order_by_expr(Entry::TITLE.asc());
     let guarded = Resource::<Entry>::new()
         .name("leaf.guarded")
         .read_only()
@@ -168,7 +168,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
             Entry::LABEL,
             label().narrow(|_| Filter::related(LabelGrant::LABEL, Filter::all())),
         )
-        .order_by(Entry::TITLE.asc());
+        .order_by_expr(Entry::TITLE.asc());
     let app = App::new("Labels")
         .model::<LabelGrant>()
         .mount(entries)

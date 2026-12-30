@@ -551,7 +551,7 @@ pub trait Model: Entity + Sized {
     /// struct Product { id: Key<Self>, is_active: bool, stock: i64, price: i64 }
     /// let minimum = 0;
     /// let query = Product::filter(|p| p.is_active & p.stock.gt(minimum))
-    ///     .desc(|p| p.price);
+    ///     .order_by(|p| p.price);
     /// ```
     ///
     /// A condition must belong to the queried model.
@@ -595,8 +595,16 @@ pub trait Model: Entity + Sized {
 
     /// Start with an explicit ordering, replacing any previous ordering
     /// when the same method is called again on the query.
-    fn order_by(order: impl OrderTerms<Order<Self>>) -> Query<Self> {
-        Self::query().order_by(order)
+    fn order_by<K>(keys: impl FnOnce(&<Self as HasColumns>::Filters) -> K) -> Query<Self>
+    where
+        Self: HasColumns,
+        K: OrderTerms<Order<Self>>,
+    {
+        Self::query().order_by(keys)
+    }
+    /// Start with a prepared key or tuple of keys.
+    fn order_by_expr(order: impl OrderTerms<Order<Self>>) -> Query<Self> {
+        Self::query().order_by_expr(order)
     }
 
     /// Update one matching row, checking the revision for versioned models.

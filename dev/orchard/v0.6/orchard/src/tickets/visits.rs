@@ -58,7 +58,7 @@ pub(super) fn install(app: App) -> App {
         .read_as::<Visit>()
         .api("/api/repair-visits/")
         .filter_by(Ticket::FOLLOW_UP)
-        .order_by(Ticket::ID.desc())
+        .order_by(|row| row.id)
         .admin(
             Admin::at("/admin/repair-visits/")
                 .label("Requested visits")
