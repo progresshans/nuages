@@ -132,11 +132,11 @@ fn name_error(ident: &Ident) -> Option<Error> {
         | "clear_ordering" => "QueryScope",
         "refine" | "get" | "one" | "first" | "all" | "count" | "exists" | "keys" | "page"
         | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "project"
-        | "project_with" | "aggregate" | "group_by" | "subquery" | "related" | "referenced_by"
-        | "related_count" | "related_first" | "related_measure" | "update" | "delete" => "Query",
+        | "project_with" | "aggregate" | "aggregate_expr" | "group_by" | "subquery" | "related"
+        | "referenced_by" | "related_count" | "related_first" | "related_measure" | "update"
+        | "delete" => "Query",
         "get_many" | "load_page" | "prefetch" | "project_page" | "project_page_with"
-        | "aggregate_for" | "aggregate_with" | "grouped" | "grouped_with" | "grouped_page"
-        | "grouped_page_with" => "ReadScope",
+        | "aggregate_for" | "grouped" | "grouped_page" => "ReadScope",
         "narrow" | "for_parent" => "Objects",
         "in_organization" | "stream" => "ResourceQuery",
         "clone" => "Clone",
@@ -206,6 +206,8 @@ mod tests {
             "one",
             "page",
             "get_many",
+            "aggregate",
+            "aggregate_expr",
             "select",
             "order_by",
             "refine",

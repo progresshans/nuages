@@ -108,9 +108,12 @@ impl ItemQueries {
 // Do not select a fresh resource here. The caller may have narrowed the
 // fields or rows, or already opened an authenticated snapshot.
 async fn totals_for(source: impl ReadScope<Item>) -> Result<Vec<(String, (i64, Option<i64>))>> {
+    let c = Item::cols();
     source
         .stocked()
-        .grouped_with(|c| (c.category, (c.id.count(), c.units.sum())))
+        .group_by(c.category)
+        .annotate((c.id.count(), c.units.sum()))
+        .all()
         .await
 }
 
@@ -138,7 +141,7 @@ async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(S
 }
 
 async fn report(view: ListView<Item>) -> Result<Response> {
-    let mut items = view.objects().stocked();
+    let items = view.objects().stocked();
     let page = view.page()?;
     let named = visible_page(items.refine(Filter::all()), page).await?;
     assert_eq!(
@@ -155,18 +158,20 @@ async fn report(view: ListView<Item>) -> Result<Response> {
         [("A".into(), 3)]
     );
     assert_eq!(
-        items
-            .aggregate_with(|c| (c.id.count(), c.units.sum()))
-            .await?,
+        items.aggregate(|c| (c.id.count(), c.units.sum())).await?,
         (4, Some(16))
     );
     assert_eq!(
         assert_queries(1, totals_for(view.objects())).await?,
         totals()
     );
+    let c = Item::cols();
     assert_eq!(
         items
-            .grouped_page_with(page, |c| (c.category, (c.id.count(), c.units.sum())))
+            .refine(Filter::all())
+            .group_by(c.category)
+            .annotate((c.id.count(), c.units.sum()))
+            .page(page)
             .await?
             .items,
         [("B".into(), (2, Some(11)))]
@@ -436,7 +441,7 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     assert_eq!(items.count().await?, 4);
     assert_eq!(
         items
-            .aggregate((
+            .aggregate(|c| (
                 c.units.min(),
                 c.units.max(),
                 c.reserve.sum(),
@@ -447,12 +452,12 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     );
     assert_eq!(
         items
-            .aggregate(c.units.sum().filter(c.category.eq("B")))
+            .aggregate(|c| c.units.sum().filter(c.category.eq("B")))
             .await?,
         Some(11)
     );
     let mut empty = items.refine(c.units.gt(7));
-    assert_eq!(empty.aggregate(metrics).await?, (0, None));
+    assert_eq!(empty.aggregate_expr(metrics).await?, (0, None));
     assert!(empty.grouped(c.category, metrics).await?.is_empty());
     let first = items.grouped_page(c.category, metrics, 1).await?;
     let second = items.grouped_page(c.category, metrics, 2).await?;
@@ -572,7 +577,7 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.aggregate(c.price.sum()).await,
+            items.aggregate(|c| c.price.sum()).await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
@@ -580,7 +585,9 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.aggregate(c.id.count().filter(c.price.gt(0))).await,
+            items
+                .aggregate(|c| c.id.count().filter(c.price.gt(0)))
+                .await,
             Err(Error::Forbidden)
         ));
         // The hidden value only appears in a later function argument.
@@ -588,21 +595,21 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
         db_aggregate! { FirstNote(String) -> Option<String> { sql_name = "min" } }
         assert!(matches!(
             items
-                .aggregate(Unless::call(c.units, c.price).count())
+                .aggregate(|c| Unless::call(c.units, c.price).count())
                 .await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.aggregate(FirstNote::call(c.note)).await,
+            items.aggregate(|c| FirstNote::call(c.note)).await,
             Err(Error::Forbidden)
         ));
         let conditional = ValueExpr::when(c.price.gt(0), c.units.expr(), ValueExpr::literal(0));
         assert!(matches!(
-            items.aggregate(conditional.sum()).await,
+            items.aggregate_expr(conditional.sum()).await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.aggregate(c.live.count()).await,
+            items.aggregate(|c| c.live.count()).await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
@@ -610,12 +617,12 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
             Err(Error::Forbidden)
         ));
         assert!(matches!(
-            items.aggregate(c.note.count()).await,
+            items.aggregate(|c| c.note.count()).await,
             Err(Error::Forbidden)
         ));
         assert!(matches!(
             items
-                .aggregate(c.id.count().filter(c.note.eq("public")))
+                .aggregate(|c| c.id.count().filter(c.note.eq("public")))
                 .await,
             Err(Error::Forbidden)
         ));

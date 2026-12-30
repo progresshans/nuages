@@ -100,7 +100,7 @@ fn notice_module() -> AppModule {
 /// flag is visible on both the staff screen and the command's resource.
 pub async fn counts(mut notices: impl ReadScope<Notice>) -> Result<(i64, i64, i64)> {
     let (total, published) = notices
-        .aggregate_with(|n| {
+        .aggregate(|n| {
             (
                 n.published.count(),
                 n.published.count().filter(n.published.eq(true)),

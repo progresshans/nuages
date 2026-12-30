@@ -55,7 +55,7 @@ fn part(raw: &str) -> Result<String> {
 
 async fn summary(part: Part, replayed: bool) -> Result<Value> {
     let (count, reserved) = Reservation::filter(|r| r.part.belongs_to(part.id))
-        .aggregate((Reservation::ID.count(), Reservation::QUANTITY.sum()))
+        .aggregate(|r| (r.id.count(), r.quantity.sum()))
         .await?;
     Ok(json!({
         "code": part.code,

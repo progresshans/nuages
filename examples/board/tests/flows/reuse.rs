@@ -120,7 +120,7 @@ async fn named_reports(
         Err(Error::Forbidden)
     ));
     assert!(matches!(
-        assert_queries(0, stories.aggregate_with(|a| a.author.count())).await,
+        assert_queries(0, stories.aggregate(|a| a.author.count())).await,
         Err(Error::Forbidden)
     ));
     let by_reporter = Article::AUTHOR.belongs_to(reporter).expr().coalesce(false);
@@ -134,7 +134,7 @@ async fn named_reports(
     // NULL is a non-match for exclude, while the published row's hidden
     // input must still be removed before counting or looking up a key.
     let mut unmarked = stories.exclude(|a| a.review_note.eq(Some("other".into())));
-    assert_eq!(unmarked.aggregate(Article::ID.count()).await?, 1);
+    assert_eq!(unmarked.aggregate(|a| a.id.count()).await?, 1);
     assert_eq!(unmarked.one().await?["id"], json!(draft));
     let rows = unmarked.select::<Headline>().get_many(&ids).await?;
     assert_eq!(rows[0].as_ref().unwrap().caption, "Sky draft");

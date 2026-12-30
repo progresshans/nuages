@@ -857,7 +857,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     // foreign key even if the underlying column is model-readable.
     let mut cmd = app.command(me).await?;
     let mut features = HEADLINES.read(&mut cmd)?.in_organization(a);
-    assert_eq!(features.aggregate(Feature::ID.count()).await?, 1);
+    assert_eq!(features.aggregate(|f| f.id.count()).await?, 1);
     let first = local_feature["id"].as_str().unwrap().parse()?;
     let other = remote_feature["id"].as_str().unwrap().parse()?;
     let rows = features.get_many(&[first, other, first]).await?;
@@ -872,7 +872,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         HEADLINES
             .read(&mut cmd)?
             .in_organization(b)
-            .aggregate(Feature::ID.count())
+            .aggregate(|f| f.id.count())
             .await,
         Err(Error::Forbidden)
     ));
@@ -974,7 +974,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         HEADLINES
             .read(&mut cmd)?
             .in_organization(a)
-            .aggregate(Feature::ID.count())
+            .aggregate(|f| f.id.count())
             .await,
         Err(Error::NotFound)
     ));

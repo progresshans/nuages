@@ -14,7 +14,7 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
     };
     // A model selector never supplies the missing organization itself.
     assert!(matches!(
-        assert_queries(0, app.scope(talks.aggregate_with(|t| t.id.count()))).await,
+        assert_queries(0, app.scope(talks.aggregate(|t| t.id.count()))).await,
         Err(Error::Forbidden)
     ));
     let mut tx = app.snapshot().await?;
@@ -34,7 +34,7 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
     );
     tx.run(async {
         let calls = std::cell::Cell::new(0);
-        let total = talks.aggregate_with(|t| {
+        let total = talks.aggregate(|t| {
             calls.set(calls.get() + 1);
             (
                 t.id.count(),
@@ -45,11 +45,13 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
         assert_eq!(calls.get(), 1);
         assert_eq!(assert_queries(1, total).await?, totals);
         assert_eq!(calls.get(), 1);
-        let by_rating = talks.grouped_with(|t| (t.rating, metrics()));
-        assert_eq!(assert_queries(1, by_rating).await?, groups);
-        let first = talks
-            .grouped_page_with(1, 2, |t| (t.rating, metrics()))
-            .await?;
+        assert_eq!(
+            assert_queries(1, talks.aggregate_expr(metrics())).await?,
+            totals
+        );
+        let by_rating = talks.group_by(t.rating).annotate(metrics());
+        assert_eq!(assert_queries(1, by_rating.all()).await?, groups);
+        let first = by_rating.page(1, 2).await?;
         let last = talks.grouped_page(t.rating, metrics(), 2, 2).await?;
         assert_eq!(first.items, groups[..2]);
         assert_eq!(last.items, groups[2..]);
@@ -61,23 +63,23 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
         assert_eq!(assert_queries(1, page).await?, expected);
         assert_eq!(talks.project_page(columns(), 1, 2).await?, expected);
         let computed = talks
-            .grouped_with(|t| (t.rating.expr().coalesce(0), t.id.count()))
+            .group_by(t.rating.expr().coalesce(0))
+            .annotate(t.id.count())
+            .all()
             .await?;
         assert_eq!(computed, [(0, 1), (4, 1), (5, 2)]);
         let empty = talks
             .refine(Filter::none())
-            .aggregate_with(|t| (t.id.count(), t.rating.sum()))
+            .aggregate(|t| (t.id.count(), t.rating.sum()))
             .await?;
         assert_eq!(empty, (0, None));
         assert_queries(0, async {
             assert!(matches!(
-                talks
-                    .aggregate_with(|t| t.id.count().filter(t.cost.gt(0)))
-                    .await,
+                talks.aggregate(|t| t.id.count().filter(t.cost.gt(0))).await,
                 Err(Error::Forbidden)
             ));
             assert!(matches!(
-                talks.grouped_with(|t| (t.cost, t.id.count())).await,
+                talks.group_by(t.cost).annotate(t.id.count()).all().await,
                 Err(Error::Forbidden)
             ));
             assert!(matches!(
@@ -90,7 +92,9 @@ pub(super) async fn current(app: &Application, team: Key<Team>) -> Result<()> {
             ));
             assert!(matches!(
                 talks
-                    .grouped_page_with(1, 0, |t| (t.rating, t.id.count()))
+                    .group_by(t.rating)
+                    .annotate(t.id.count())
+                    .page(1, 0)
                     .await,
                 Err(Error::Invalid("page"))
             ));
