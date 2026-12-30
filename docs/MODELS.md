@@ -1,5 +1,7 @@
 # Nuages 모델·ORM·스키마·폼
 
+[공개 QuerySet 재설계 목표와 예시](QUERYSET.md) · [진행 단계](ROADMAP.md#지금) · [이전 안내](UPGRADING.md)
+
 Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 `Article.title`의 타입과 길이를 한 번만 선언한다. ORM과 마이그레이션은 열 정의를, 폼과 JSON은 입력 검증 규칙을, 관리자는 제목 레이블을 같은 선언에서 얻는다. 저장할 수 있는 값, 클라이언트가 제출할 수 있는 값, 현재 사용자가 볼 수 있는 값은 구분한다.
 
 **현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 중간 모델을 통한 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
