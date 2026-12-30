@@ -536,8 +536,13 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         number: u32,
         size: u32,
     ) -> Result<Page<S::Output>> {
-        self.window_on(self.query, conn, ProjectionWindow::page(number, size))
-            .await
+        self.window_on(
+            self.query,
+            conn,
+            ProjectionWindow::page(number, size),
+            false,
+        )
+        .await
     }
 
     #[doc(hidden)]
@@ -547,7 +552,8 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         window: ProjectionWindow,
     ) -> Result<Page<S::Output>> {
         let query = tx.prepare(self.query)?;
-        self.window_on(&query, tx.connection_mut(), window).await
+        self.window_on(&query, tx.connection_mut(), window, false)
+            .await
     }
 
     pub(crate) async fn window_on(
@@ -555,27 +561,64 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         query: &Query<M>,
         conn: &mut db::Conn,
         window: ProjectionWindow,
+        distinct: bool,
     ) -> Result<Page<S::Output>> {
         let dialect = conn.dialect();
+        let options = Options {
+            distinct,
+            ..Options::default()
+        };
         match window.0 {
             ProjectionSpan::Page(number, size) => {
-                self.plan_on(
-                    query,
-                    dialect,
-                    &Options::default(),
-                    Some(paging(number, size)?),
-                )?
-                .page::<M, S>(conn, number, size)
-                .await
+                self.plan_on(query, dialect, &options, Some(paging(number, size)?))?
+                    .page::<M, S>(conn, number, size)
+                    .await
             }
             ProjectionSpan::Rows(bounds) => {
-                let mut out = self.plan_on(query, dialect, &Options::default(), None)?;
+                let mut out = self.plan_on(query, dialect, &options, None)?;
                 bounds.apply(&mut out.sql, dialect);
                 out.check_binds()?;
                 let items = out.collect::<M, S>(conn).await?;
                 Ok(Page::exact_range(items))
             }
         }
+    }
+
+    /// Count the projected tuples, including NULLs. A presence probe caps
+    /// the inner result at one row. No result values cross the connection.
+    pub(crate) async fn cardinality_on(
+        &self,
+        conn: &mut db::Conn,
+        distinct: bool,
+        probe: bool,
+    ) -> Result<i64> {
+        let sql = db::query(if distinct {
+            "SELECT COUNT(*) FROM (SELECT DISTINCT "
+        } else {
+            "SELECT COUNT(*) FROM (SELECT "
+        });
+        let mut out = Outputs::write_columns::<M, _>(&self.selection, conn.dialect(), sql)?;
+        out.source(self.query)?;
+        if probe {
+            out.sql.push(" LIMIT 1");
+        }
+        out.sql.push(") AS projected_rows");
+        out.check_binds()?;
+        // Validate the same order as all() without making the database
+        // sort an unpaged count, or adding hidden columns to DISTINCT.
+        if distinct {
+            out.selected_order(
+                Some(self.query),
+                &Options {
+                    distinct,
+                    ..Options::default()
+                },
+            )?;
+        } else {
+            self.query
+                .order_terms(&mut db::query(""), conn.dialect(), 0)?;
+        }
+        Ok(out.sql.scalar::<i64>().fetch_one(conn).await?)
     }
 
     pub(crate) async fn stream_on<F: Future<Output = Result<()>>>(

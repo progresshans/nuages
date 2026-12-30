@@ -24,6 +24,7 @@ mod tests;
 mod text_rule;
 mod transaction;
 mod types;
+mod values;
 
 mod selectors;
 mod sql;
@@ -71,6 +72,7 @@ pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 #[doc(hidden)]
 pub use query::SqlFunction;
+pub use query::load::{Loaded, LoadedRow};
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, ComputedMeasure, Correlated, CursorKey,
     CursorPage, Filter, Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure,
@@ -81,7 +83,7 @@ pub use query::{
 pub use query::{BatchProjection, JsonLookup};
 pub(crate) use query::{BoundMeasures, JoinedLeaf, ListWindow, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
-pub use query::{ScalarSubquery, Subquery, paths};
+pub use query::{ScalarSubquery, Subquery, load, paths};
 #[doc(hidden)]
 pub use rows::ProjectionWindow;
 pub use rows::{BoundedRows, ModelRows};
@@ -90,6 +92,7 @@ pub use scope::{QueryScope, QuerySet};
 pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};
+pub use values::ValueRows;
 
 #[doc(hidden)]
 pub use serde_json::Value as Json;
@@ -541,6 +544,28 @@ pub trait Model: Entity + Sized {
         Query::new(Filter::all())
     }
 
+    /// Join to-one references and batch collections on the parent result.
+    fn with<P>(
+        paths: impl FnOnce(&<Self as HasColumns>::Filters) -> P,
+    ) -> Selected<Self, Loaded<Self, P::Output>>
+    where
+        Self: load::LoadModel,
+        P: load::Request<Self, <Self as load::LoadModel>::Empty, load::Auto>,
+    {
+        Self::query().with(paths)
+    }
+
+    /// Batch the chosen relationships, including single references.
+    fn prefetch<P>(
+        paths: impl FnOnce(&<Self as HasColumns>::Filters) -> P,
+    ) -> Selected<Self, Loaded<Self, P::Output>>
+    where
+        Self: load::LoadModel,
+        P: load::Request<Self, <Self as load::LoadModel>::Empty, load::Batch>,
+    {
+        Self::query().prefetch(paths)
+    }
+
     /// Start a model query with typed column names. The closure runs once,
     /// while building the query. Use [Query::filter] on an existing scope.
     ///
@@ -657,6 +682,14 @@ pub trait Model: Entity + Sized {
     /// Select a named projection, including explicitly requested relations.
     fn select<V: FromQuery<Self>>() -> Selected<Self, V> {
         Self::query().select()
+    }
+
+    /// Start a read of a scalar, expression or tuple of values.
+    fn values<S: Projected<Self>>(select: impl FnOnce(&Self::Columns) -> S) -> ValueRows<Self, S>
+    where
+        Self: HasColumns,
+    {
+        Self::query().values(select)
     }
 
     /// Insert using the same assignment checks as [Transaction::insert].

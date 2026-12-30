@@ -12,6 +12,9 @@ use crate::{
 use serde_json::Value;
 use std::collections::HashMap;
 
+mod values;
+pub(super) use values::ValueWindow;
+
 /// Numbered reads on registered resources accept a one-based page number
 /// or a `(number, size)` pair. The resource's page size is both the default
 /// and the maximum. An invalid size fails instead of truncating results.
@@ -47,7 +50,11 @@ impl PageRequest {
 }
 
 mod sealed {
-    use crate::data::{FlatProjection, FromQuery, Model};
+    use super::ValueWindow;
+    use crate::{
+        Result,
+        data::{FlatProjection, FromQuery, Model, Page, Selection},
+    };
     // Preserve the borrow of the request or the active transaction. No
     // request-bound future is promoted to 'static for IntoFuture.
     pub trait Source {
@@ -63,6 +70,27 @@ mod sealed {
             limit: Option<u32>,
             offset: Option<u32>,
         ) -> Self::RangeFuture<V>;
+        fn collect_values<S: Selection<Self::Entity> + 'static>(
+            self,
+            columns: S,
+            distinct: bool,
+            window: ValueWindow,
+        ) -> Self::RangeFuture<S::Output>;
+
+        fn value_page<S: Selection<Self::Entity>>(
+            &mut self,
+            columns: S,
+            distinct: bool,
+            window: ValueWindow,
+        ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
+
+        fn value_cardinality<S: Selection<Self::Entity>>(
+            &mut self,
+            columns: S,
+            distinct: bool,
+            probe: bool,
+        ) -> impl Future<Output = Result<i64>> + Send;
+
         fn read_range(
             &mut self,
             limit: Option<u32>,
@@ -205,6 +233,18 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         columns: S,
         number: impl Into<PageRequest> + Send,
     ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
+
+    /// Select visible scalar columns without leaving the request or
+    /// transaction. Fetch a page or a range within the resource's limit.
+    fn values<S: Selection<M>>(
+        self,
+        select: impl FnOnce(&M::Columns) -> S,
+    ) -> crate::data::ValueRows<M, S, Self>
+    where
+        M: HasColumns,
+    {
+        crate::data::ValueRows::from_columns(self, select(M::cols()))
+    }
 
     /// Select a fixed, visible result while preserving this source's authorization,
     /// parent scope, organization, and ordering. Continue with a named filter,
@@ -461,6 +501,32 @@ macro_rules! source {
                         .await?
                         .items)
                 })
+            }
+            fn collect_values<S: Selection<M> + 'static>(
+                mut self,
+                columns: S,
+                distinct: bool,
+                window: ValueWindow,
+            ) -> Self::RangeFuture<S::Output> {
+                Box::pin(async move { Ok(self.value_page(columns, distinct, window).await?.items) })
+            }
+
+            async fn value_page<S: Selection<M>>(
+                &mut self,
+                columns: S,
+                distinct: bool,
+                window: ValueWindow,
+            ) -> Result<Page<S::Output>> {
+                $source::project_values(self, columns, distinct, window).await
+            }
+
+            async fn value_cardinality<S: Selection<M>>(
+                &mut self,
+                columns: S,
+                distinct: bool,
+                probe: bool,
+            ) -> Result<i64> {
+                $source::project_cardinality(self, columns, distinct, probe).await
             }
             async fn read_range(
                 &mut self,

@@ -1,0 +1,168 @@
+//! Owned scalar and tuple selections. The source retains its own
+//! authorization and connection. A result shape never grants write access.
+use super::{
+    BoundedRows, Bounds, Filter, HasColumns, Model, Order, OrderTerms, Page, Projected,
+    ProjectionWindow, Query, QueryScope, QuerySet, QuerySource, Result, current::access,
+};
+use crate::db::TxMode::Snapshot;
+use std::{future::IntoFuture, pin::Pin};
+
+/// A typed, reusable selection of values. A single column returns its
+/// scalar type and a tuple preserves the requested order and nullability.
+/// Use [crate::ReadScope::values] on an authorized resource.
+///
+/// ```no_run
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product { id: Key<Self>, name: String, price: i64 }
+/// # async fn example() -> Result<()> {
+/// let prices: Vec<i64> = Product::values(|p| p.price).distinct().all().await?;
+/// let items = Product::filter(|p| p.price.gt(0)).values(|p| (p.id, p.name));
+/// let page = items.page((1, 20)).await?;
+/// let first_ten: Vec<(Key<Product>, String)> = items.limit(10).await?;
+/// # Ok(())
+/// # }
+/// ```
+pub type ValueRows<M, S, Q = Query<M>> = QuerySet<M, ValueSource<Q, S>, ValueOutput>;
+
+#[doc(hidden)]
+pub struct ValueOutput;
+
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct ValueSource<Q, S> {
+    pub(crate) query: Q,
+    pub(crate) columns: S,
+    pub(crate) distinct: bool,
+}
+
+impl<M, S: Clone, Q: Clone> Clone for ValueRows<M, S, Q> {
+    fn clone(&self) -> Self {
+        Self::from_source(self.source.clone())
+    }
+}
+
+impl<M: Model> Query<M> {
+    /// Select a column, a typed expression or a tuple on this query.
+    /// The selector runs once at construction, without performing I/O.
+    pub fn values<S: Projected<M>>(self, select: impl FnOnce(&M::Columns) -> S) -> ValueRows<M, S>
+    where
+        M: HasColumns,
+    {
+        ValueRows::from_columns(self, select(M::cols()))
+    }
+}
+
+impl<M, S, Q> ValueRows<M, S, Q> {
+    pub(crate) fn from_columns(query: Q, columns: S) -> Self {
+        Self::from_source(ValueSource {
+            query,
+            columns,
+            distinct: false,
+        })
+    }
+
+    /// Deduplicate only the selected values before paging or slicing.
+    /// Explicit ordering must use columns in the selected tuple.
+    pub fn distinct(mut self) -> Self {
+        self.source.distinct = true;
+        self
+    }
+
+    pub fn limit(self, count: u32) -> BoundedRows<M, Self> {
+        BoundedRows::new(self).limit(count)
+    }
+
+    pub fn offset(self, count: u32) -> BoundedRows<M, Self> {
+        BoundedRows::new(self).offset(count)
+    }
+}
+
+impl<M: Model, S, Q: QueryScope<M>> QuerySource<M> for ValueRows<M, S, Q> {}
+
+impl<M: Model, S, Q: QueryScope<M>> QueryScope<M> for ValueRows<M, S, Q> {
+    fn filter_expr(mut self, condition: impl Into<Filter<M>>) -> Self {
+        self.source.query = self.source.query.filter_expr(condition);
+        self
+    }
+
+    fn order_by(mut self, order: impl OrderTerms<Order<M>>) -> Self {
+        self.source.query = self.source.query.order_by(order);
+        self
+    }
+
+    fn then_by(mut self, order: impl OrderTerms<Order<M>>) -> Self {
+        self.source.query = self.source.query.then_by(order);
+        self
+    }
+
+    fn clear_ordering(mut self) -> Self {
+        self.source.query = self.source.query.clear_ordering();
+        self
+    }
+}
+
+impl<M: Model, S: Projected<M> + Clone> ValueRows<M, S> {
+    async fn window(&self, window: ProjectionWindow) -> Result<Page<S::Output>> {
+        access(Snapshot, async |tx| {
+            let query = tx.prepare(&self.source.query)?;
+            query
+                .project(self.source.columns.clone())
+                .window_on(&query, tx.connection_mut(), window, self.source.distinct)
+                .await
+        })
+        .await
+    }
+
+    /// Collect all values without a page-size cap. Limit large reads.
+    pub async fn all(&self) -> Result<Vec<S::Output>> {
+        Ok(self
+            .window(ProjectionWindow::rows(Bounds::default()))
+            .await?
+            .items)
+    }
+
+    pub async fn page(&self, (number, size): (u32, u32)) -> Result<Page<S::Output>> {
+        self.window(ProjectionWindow::page(number, size)).await
+    }
+
+    async fn cardinality(&self, probe: bool) -> Result<i64> {
+        access(Snapshot, async |tx| {
+            let query = tx.prepare(&self.source.query)?;
+            query
+                .project(self.source.columns.clone())
+                .cardinality_on(tx.connection_mut(), self.source.distinct, probe)
+                .await
+        })
+        .await
+    }
+
+    /// Count result rows, including a NULL tuple once under DISTINCT.
+    pub async fn count(&self) -> Result<i64> {
+        self.cardinality(false).await
+    }
+
+    pub async fn exists(&self) -> Result<bool> {
+        Ok(self.cardinality(true).await? != 0)
+    }
+}
+
+impl<M: Model, S: Projected<M> + Clone> BoundedRows<M, ValueRows<M, S>> {
+    pub async fn all(&self) -> Result<Vec<S::Output>> {
+        Ok(self
+            .query
+            .window(ProjectionWindow::rows(self.bounds))
+            .await?
+            .items)
+    }
+}
+
+impl<M: Model, S: Projected<M> + Clone + 'static> IntoFuture for BoundedRows<M, ValueRows<M, S>> {
+    type Output = Result<Vec<S::Output>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.all().await })
+    }
+}

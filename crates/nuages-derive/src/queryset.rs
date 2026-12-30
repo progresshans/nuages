@@ -126,15 +126,15 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
 fn name_error(ident: &Ident) -> Option<Error> {
     let name = ident.unraw().to_string();
     let owner = match name.as_str() {
-        "query" | "cols" | "create" | "get_or_create" | "update_or_create" | "field"
+        "query" | "cols" | "with" | "create" | "get_or_create" | "update_or_create" | "field"
         | "assignment" | "id" | "revision" | "value" => "Model",
         "filter" | "filter_expr" | "exclude" | "exclude_expr" | "order_by" | "order_by_expr"
         | "clear_ordering" => "QueryScope",
         "refine" | "get" | "one" | "first" | "all" | "count" | "exists" | "keys" | "page"
-        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "project"
-        | "project_with" | "aggregate" | "aggregate_expr" | "group_by" | "subquery" | "related"
-        | "referenced_by" | "related_count" | "related_first" | "related_measure" | "update"
-        | "delete" => "Query",
+        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "values" | "distinct"
+        | "project" | "project_with" | "aggregate" | "aggregate_expr" | "group_by" | "subquery"
+        | "related" | "referenced_by" | "related_count" | "related_first" | "related_measure"
+        | "update" | "delete" => "Query",
         "get_many" | "load_page" | "prefetch" | "project_page" | "project_page_with"
         | "aggregate_for" | "grouped" | "grouped_page" => "ReadScope",
         "narrow" | "for_parent" => "Objects",

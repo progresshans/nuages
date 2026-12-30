@@ -18,6 +18,7 @@ pub use aggregate::{
     Average, ComputedMeasure, Grouped, Groups, Having, Measure, MeasureOrder, Measures, Summable,
 };
 mod relations;
+pub use relations::load;
 pub use relations::{BatchProjection, Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use relations::{JoinedQuery, KeyedPage, ManyToMany, Projection, RelatedPage, Selection};
 mod columns;
