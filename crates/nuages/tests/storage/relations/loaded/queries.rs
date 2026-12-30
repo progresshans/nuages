@@ -1,0 +1,75 @@
+use super::*;
+
+pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
+    let [first, second, third, _] = schedule.ids;
+    let valid = Ticket::filter(|t| t.valid).desc(|t| t.seat);
+    let previews =
+        Show::prefetch(|s| s.tickets.query(valid.clone().limit(1))).with(|s| s.tickets.team);
+    let (rows, stats) = measure_queries(previews.all()).await;
+    let rows = rows?;
+    // Each parent has its own first valid ticket. The remaining tickets were
+    // excluded by the database, not discarded after decoding the batch.
+    assert_eq!((stats.statements, stats.rows_returned), (2, 7));
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].id, first);
+    assert_eq!(rows[0].tickets[0].seat, 3);
+    assert_eq!(rows[0].tickets[0].team.id, schedule.team);
+    assert_eq!(rows[1].id, second);
+    assert_eq!(rows[1].tickets[0].seat, 4);
+    assert!(rows[2].tickets.is_empty());
+    assert_eq!(rows[3].tickets[0].seat, 6);
+
+    let after = Show::with(|s| s.tickets.query(valid.clone().offset(1).limit(1)));
+    let (rows, stats) = measure_queries(after.all()).await;
+    let rows = rows?;
+    assert_eq!((stats.statements, stats.rows_returned), (2, 5));
+    assert_eq!(rows[0].tickets[0].seat, 1);
+    assert!(rows[1..].iter().all(|s| s.tickets.is_empty()));
+
+    // A repeated copy of the same child plan is harmless. Different
+    // predicates must not silently replace the original or mutate a clone.
+    let same = previews
+        .clone()
+        .with(|s| s.tickets.query(valid.clone().limit(1)));
+    assert_eq!(assert_queries(2, same.get(first)).await?.tickets[0].seat, 3);
+    let incompatible = previews
+        .clone()
+        .prefetch(|s| s.tickets.query(valid.limit(2)));
+    assert!(matches!(
+        assert_queries(0, incompatible.get(third)).await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(previews.get(first).await?.tickets.len(), 1);
+
+    let none = Show::with(|s| s.tickets.query(Ticket::query().limit(0)));
+    let row = assert_queries(1, none.get(first)).await?;
+    assert!(row.tickets.is_empty());
+
+    // A configured single reference can disappear even when its stored
+    // non-null FK still exists. Its filter belongs inside ON or the batch.
+    let other = Team::filter(|team| team.name.eq("B"));
+    let hidden = Show::with(|s| s.team.query(other.clone()));
+    let row = assert_queries(1, hidden.get(first)).await?;
+    assert_eq!(row.model().team.id(), schedule.team);
+    assert!(row.team.is_none());
+    let hidden = Show::prefetch(|s| s.team.query(other));
+    let rows = assert_queries(2, hidden.all()).await?;
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|s| s.team.is_none()));
+
+    // The parent query still selects the complete team, while its nested
+    // collection sees only the configured child and that child's own slice.
+    let tickets = Ticket::filter(|t| t.valid).asc(|t| t.seat).limit(1);
+    let filtered = Team::with(|t| t.shows.query(Show::filter(|s| s.id.eq(first))))
+        .prefetch(|t| t.shows.tickets.query(tickets));
+    let team = assert_queries(3, filtered.get(schedule.team)).await?;
+    assert_eq!(team.shows.len(), 1);
+    assert_eq!(team.shows[0].tickets[0].seat, 1);
+    let denied = Ticket::filter(|t| t.show.lead.reviews.exists());
+    let probe = Show::with(|s| s.tickets.query(denied.limit(0)));
+    assert!(matches!(
+        assert_queries(0, probe.get(third)).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}

@@ -1,16 +1,21 @@
 //! Fold a path back toward its root, replacing only the requested slots.
 //! The same prefix has exactly one slot, even across tuples and chained
 //! calls. Prefetch wins over a join in either order.
-use super::{Layout, LoadModel, Missing};
+use super::{
+    Layout, LoadModel, Missing,
+    plan::{Configured, Key, Plan},
+};
 use crate::data::{
     Model,
     paths::{Collection, FieldPath, Path, Reference, Root},
 };
-use std::marker::PhantomData;
+use std::{marker::PhantomData, sync::Arc};
 
 pub struct Auto;
 pub struct Batch;
-pub struct One<R, Mode, S>(PhantomData<fn() -> (R, Mode, S)>);
+pub struct Original;
+pub struct Filtered;
+pub struct One<R, Mode, S, Policy>(PhantomData<fn() -> (R, Mode, S, Policy)>);
 pub struct Many<T, S>(PhantomData<fn() -> (T, S)>);
 
 pub trait Combine<Mode> {
@@ -24,6 +29,16 @@ impl Combine<Batch> for Auto {
 }
 impl<Mode> Combine<Mode> for Batch {
     type Strategy = Batch;
+}
+
+impl Combine<Original> for Original {
+    type Strategy = Original;
+}
+impl Combine<Filtered> for Original {
+    type Strategy = Filtered;
+}
+impl<Policy> Combine<Policy> for Filtered {
+    type Strategy = Filtered;
 }
 
 // Numbering is local to a model. Field and collection indices can overlap.
@@ -55,17 +70,17 @@ pub trait Merge<Old, Rest> {
     type Result;
 }
 
-impl<R: Reference, Mode, Rest> Merge<Missing, Rest> for One<R, Mode, ()>
+impl<R: Reference, Mode, Rest, Policy> Merge<Missing, Rest> for One<R, Mode, (), Policy>
 where
     R::Target: LoadModel,
     Rest: Add<<R::Target as LoadModel>::Empty>,
 {
-    type Result = One<R, Mode, Rest::Result>;
+    type Result = One<R, Mode, Rest::Result, Policy>;
 }
-impl<R, OldMode: Combine<Mode>, Mode, S, Rest: Add<S>> Merge<One<R, OldMode, S>, Rest>
-    for One<R, Mode, ()>
+impl<R, OldMode: Combine<Mode>, Mode, S, Rest: Add<S>, OldPolicy: Combine<Policy>, Policy>
+    Merge<One<R, OldMode, S, OldPolicy>, Rest> for One<R, Mode, (), Policy>
 {
-    type Result = One<R, OldMode::Strategy, Rest::Result>;
+    type Result = One<R, OldMode::Strategy, Rest::Result, OldPolicy::Strategy>;
 }
 impl<T: LoadModel, Rest: Add<T::Empty>> Merge<Missing, Rest> for Many<T, ()> {
     type Result = Many<T, Rest::Result>;
@@ -80,17 +95,39 @@ pub trait Route<Mode, Rest> {
 impl<M, Mode, Rest> Route<Mode, Rest> for Root<M> {
     type Changes = Rest;
 }
-impl<P: Path, R: Reference, Mode, Rest, const I: usize> Route<Mode, Rest> for FieldPath<P, R, I>
+impl<P: Path, R: Reference, Mode, Policy, Rest, const I: usize> Route<(Mode, Policy), Rest>
+    for FieldPath<P, R, I>
 where
-    P: Route<Auto, Step<Forward<I>, One<R, Mode, ()>, Rest>>,
+    P: Route<(Auto, Original), Step<Forward<I>, One<R, Mode, (), Policy>, Rest>>,
 {
     type Changes = P::Changes;
 }
 impl<P, T, Mode, Rest, const I: usize> Route<Mode, Rest> for Collection<P, T, I>
 where
-    P: Route<Auto, Step<Reverse<I>, Many<T, ()>, Rest>>,
+    P: Route<(Auto, Original), Step<Reverse<I>, Many<T, ()>, Rest>>,
 {
     type Changes = P::Changes;
+}
+
+// Apply the very same slot indices used for the output type to the
+// optional runtime settings. Only configured paths allocate plan nodes.
+trait Destination {
+    fn leaf(plan: &mut Plan) -> &mut Plan;
+}
+impl Destination for End {
+    fn leaf(plan: &mut Plan) -> &mut Plan {
+        plan
+    }
+}
+impl<const I: usize, Kind, Rest: Destination> Destination for Step<Forward<I>, Kind, Rest> {
+    fn leaf(plan: &mut Plan) -> &mut Plan {
+        Rest::leaf(plan.push(Key::Field(I)))
+    }
+}
+impl<const I: usize, Kind, Rest: Destination> Destination for Step<Reverse<I>, Kind, Rest> {
+    fn leaf(plan: &mut Plan) -> &mut Plan {
+        Rest::leaf(plan.push(Key::Collection(I)))
+    }
 }
 
 #[diagnostic::on_unimplemented(
@@ -99,18 +136,37 @@ where
 )]
 pub trait Request<M: Model, S, Mode> {
     type Output: Layout<M>;
+    #[doc(hidden)]
+    fn register(self, plans: &mut Option<Arc<Plan>>);
 }
 impl<P, M: Model, S, Mode> Request<M, S, Mode> for P
 where
-    P: Path<Root = M> + Route<Mode, End>,
+    P: Path<Root = M> + Route<(Mode, Original), End>,
     P::Changes: Add<S>,
     <P::Changes as Add<S>>::Result: Layout<M>,
 {
     type Output = <P::Changes as Add<S>>::Result;
+
+    fn register(self, _: &mut Option<Arc<Plan>>) {}
+}
+impl<P, M: Model, S, Mode> Request<M, S, Mode> for Configured<P>
+where
+    P: Path<Root = M> + Route<(Mode, Filtered), End>,
+    P::Changes: Add<S> + Destination,
+    <P::Changes as Add<S>>::Result: Layout<M>,
+{
+    type Output = <P::Changes as Add<S>>::Result;
+    fn register(self, plans: &mut Option<Arc<Plan>>) {
+        let root = Arc::make_mut(plans.get_or_insert_with(Arc::default));
+        P::Changes::leaf(root).set(self.child)
+    }
 }
 
 impl<M: Model, S, Mode, P: Request<M, S, Mode>> Request<M, S, Mode> for (P,) {
     type Output = P::Output;
+    fn register(self, plans: &mut Option<Arc<Plan>>) {
+        self.0.register(plans)
+    }
 }
 macro_rules! tuple {
     ($head:ident, $($rest:ident),+) => {
@@ -120,6 +176,12 @@ macro_rules! tuple {
             ($($rest,)+): Request<M, $head::Output, Mode>,
         {
             type Output = <($($rest,)+) as Request<M, $head::Output, Mode>>::Output;
+            #[allow(non_snake_case)]
+            fn register(self, plans: &mut Option<Arc<Plan>>) {
+                let ($head, $($rest,)+) = self;
+                $head.register(plans);
+                <($($rest,)+) as Request<M, $head::Output, Mode>>::register(($($rest,)+), plans);
+            }
         }
     };
 }
