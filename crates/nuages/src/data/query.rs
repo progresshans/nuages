@@ -198,6 +198,36 @@ impl<M: Model> Assignment<M> {
         ))
     }
 
+    /// Return the wire representation of a typed, literal edit. Actions
+    /// re-enter the resource binder so aliases, choices, field policies,
+    /// custom writers and required controls cannot be bypassed.
+    pub(crate) fn edit_value(self) -> Result<(&'static Field, Json)> {
+        let field = registered::<M>(self.0)?;
+        let value = match (field.kind, self.1.literal()?) {
+            (_, Scalar::Null) if field.nullable => Json::Null,
+            (Kind::Text | Kind::UuidRef, Scalar::Text(v)) => Json::String(v.clone()),
+            (Kind::Integer | Kind::Ref, Scalar::Integer(v)) => v.json(),
+            (Kind::Bool, Scalar::Bool(v)) => v.json(),
+            (Kind::Date, Scalar::Integer(v)) => super::Date::from_raw(*v)?.json(),
+            (Kind::LocalTime, Scalar::Integer(v)) => super::LocalTime::from_raw(*v)?.json(),
+            (Kind::UtcDateTime, Scalar::Integer(v)) => super::UtcDateTime::from_raw(*v)?.json(),
+            (Kind::Decimal { scale, .. }, Scalar::Integer(v)) => {
+                Json::String(super::decimal::Scaled(*v, scale).to_string())
+            }
+            (Kind::Document, Scalar::Text(v)) => {
+                let value = v.parse::<super::JsonDocument>()?.into_value();
+                if field.nullable {
+                    super::JsonDocument::wrap(value)
+                } else {
+                    value
+                }
+            }
+            (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
+            _ => return Err(Error::Invalid("admin literal")),
+        };
+        Ok((field, value))
+    }
+
     pub fn field(&self) -> &'static Field {
         self.0
     }

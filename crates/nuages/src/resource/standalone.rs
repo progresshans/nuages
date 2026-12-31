@@ -14,7 +14,10 @@ use crate::{
 pub(super) use references::Reference;
 use std::{any::TypeId, marker::PhantomData};
 
+type TaskRow = Box<dyn std::any::Any + Send>;
+
 pub(super) struct Owner {
+    pub task_row: fn(TaskRow) -> Result<TaskRow>,
     pub model: std::any::TypeId,
     pub references: Vec<Reference>,
     pub register: fn(&mut Registry) -> Result<()>,
@@ -133,6 +136,7 @@ struct Options {
     history_names: bool,
     page_size: Option<u32>,
     pages: Vec<screens::Page>,
+    callbacks: Vec<super::functions::Callback>,
 }
 
 struct Entry {
@@ -282,6 +286,23 @@ impl<M> AdminRegistration<'_, M> {
 }
 
 impl<M, K> AdminRegistration<'_, M, K> {
+    /// Register an asynchronous, staff-only action on selected list rows.
+    /// A writable action requires the normal permission to edit every row.
+    pub fn action<F, Fut>(self, slug: &'static str, handler: F) -> Self
+    where
+        M: Model,
+        F: Fn(super::AdminSelection<M>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<super::AdminResult>> + Send + 'static,
+    {
+        self.action_with(super::AdminAction::new(slug, handler))
+    }
+
+    /// Register a configured action with optional additional restrictions.
+    pub fn action_with(self, action: super::AdminAction<M>) -> Self {
+        self.options.callbacks.push(action.callback);
+        self
+    }
+
     pub fn at(self, path: &str) -> Self {
         self.options.base = Some(path.to_owned());
         self
@@ -385,6 +406,7 @@ impl Options {
             fields(&mut self.sortable)?,
         );
         admin.size = self.page_size;
+        admin.callbacks = std::mem::take(&mut self.callbacks);
         for key in self.order.drain(..) {
             field_for::<M, E>(key.field())?;
             admin.order.push(key.for_editor::<E>()?);
@@ -473,6 +495,12 @@ where
         }
         let mut resource = resource.admin(admin);
         resource.standalone = Some(Owner {
+            task_row: |row| {
+                let row = row
+                    .downcast::<StaffRow<M>>()
+                    .map_err(|_| Error::Forbidden)?;
+                Ok(Box::new(row.0))
+            },
             model: TypeId::of::<M>(),
             references: options.references.into_iter().collect::<Result<_>>()?,
             register: Registry::standalone_admin::<M>,

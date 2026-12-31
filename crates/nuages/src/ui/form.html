@@ -88,6 +88,9 @@
     </div>
   </form>
   {% endif %}
+  {% if admin and kind == 'change' and staff_buttons %}
+  <div class="actions">{{ ui.record_actions(key, revision, staff_buttons) }}</div>
+  {% endif %}
   {% if kind == 'login' and social_providers and not user %}
   <div class="social-logins" role="group" aria-labelledby="social-logins">
     <p id="social-logins" class="help">{{ t("social_start" if social_providers|selectattr("signup") else "social_logins") }}</p>

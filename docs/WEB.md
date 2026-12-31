@@ -8,6 +8,7 @@
 |---|---|
 | 기본 직원 CRUD와 변경 이력, 목록 열·검색·필터·정렬, 입력 설정, 관계 이름 표시, 목록 편집, 조회 화면·내려받기 | `admin.register::<Product>()`에서 필요한 옵션을 연결한다. [Books 저자 교정](../examples/books/src/admin.rs) · [Agenda 입장 내역](../examples/agenda/src/talks.rs) |
 | 기존 접근 정책·감사·조직 범위를 공유하는 목록·편집기 | [같은 리소스 핸들](ADMIN.md#기존-리소스의-권한으로-관리하기)을 `admin.resource(BOOKS)`로 등록한다. |
+| 선택한 행에 함수 한 번 실행, 확인과 추가 입력, 선택 내보내기 | [관리자 액션](ADMIN.md#선택한-행에-일반-함수-실행하기)을 등록한다. |
 | 관계 선택기, 계산 열, 인라인 편집, 승인·일괄 처리나 업무 서비스 호출 | `Resource`에 `Admin`과 업무 정책을 연결한다. 기존 `App::mount`로 보호한 모델도 이 방식을 사용한다. [Agenda 발표 심사](../examples/agenda/src/presentations.rs) |
 
 독립 편집기는 조회 권한에 필요한 추가·수정·삭제 권한을 조합한다. [직원별 권한 화면](SECURITY.md#직원별-권한을-지정하는-방법)에서 개인 권한을 바꿀 수 있다. 그룹 권한과 소속은 `Auth::set_permission`과 `Auth::set_membership`으로 관리한다. 편집기의 `.group(...)`은 메뉴 제목만 지정한다.
@@ -164,6 +165,7 @@ const FIELD_MASKS: &'static [FieldMask<Self>] = &[
 | `/admin/articles/add/`, `/admin/articles/{id}/change/` | GET, POST | 관리 폼 |
 | `/admin/articles/{id}/publish/` | POST | 승인 명령 후 목록으로 이동 |
 | `/admin/articles/publish-selected/` | POST | 일괄 승인 선택 시 항목별 결과를 알리고 303 이동 |
+| `/admin/articles/actions/export/`, `/admin/articles/{id}/actions/export/` | POST | 직원에게 보이는 글의 제목과 게시 여부를 JSON으로 내려받기 |
 | `/api/session/` | GET | 현재 사용자와 브라우저용 CSRF 정보 |
 | `/api/auth/signup/`, `/api/auth/login/`, `/api/auth/logout/` | POST | 가입 201, 로그인 200, 본문 없이 요청한 로그아웃 204 |
 | `/api/auth/password/reset/`, `/api/auth/password/confirm/` | POST | 복구 요청·확인 성공 시 204 |
