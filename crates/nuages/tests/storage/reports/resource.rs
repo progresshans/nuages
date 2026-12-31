@@ -68,12 +68,7 @@ async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Pa
     let (result, sql) = measure_queries(items.branch().select::<Hidden>().page(number)).await;
     assert!(matches!(result, Err(Error::Forbidden)));
     assert_eq!(sql.statements, 0);
-    let typed = items
-        .branch()
-        .select::<Entry>()
-        .stocked()
-        .page(number)
-        .await?;
+    let typed = items.branch().entries().stocked().page(number).await?;
     assert_eq!(typed, page);
     let mut range = items.branch().select::<Entry>().offset(number - 1).limit(1);
     let (values, stats) = measure_queries(range.all()).await;
@@ -92,7 +87,7 @@ async fn lookup(mut items: impl ReadScope<Item>, id: Key<Item>) -> Result<()> {
     let mut branch = items.refine(Item::ID.eq(id));
     let single = branch.one().await?;
     assert_eq!(single, branch.get(id).await?);
-    let mut fixed = branch.select::<Entry>();
+    let mut fixed = branch.entries();
     let batch = fixed.get_many(&[id, id]).await?;
     assert_eq!(batch[0], Some(fixed.one().await?));
     assert_eq!(batch[0], batch[1]);
@@ -107,6 +102,28 @@ impl ItemQueries {
 
     fn stocked_in(self, category: &str) -> Self {
         self.stocked().filter(|c| c.category.eq(category))
+    }
+
+    fn entries(self) -> Selected<Item, Entry> {
+        self.select::<Entry>()
+    }
+
+    async fn fewest(self) -> Result<Option<Item>> {
+        self.order_by(|i| i.units.asc()).first().await
+    }
+
+    #[aggregate]
+    async fn total_in(self, category: &str) -> Result<i64> {
+        Ok(self
+            .stocked_in(category)
+            .aggregate(|i| i.units.sum())
+            .await?
+            .unwrap_or(0))
+    }
+
+    #[aggregate]
+    async fn total_price(self) -> Result<Option<i64>> {
+        self.aggregate(|i| i.price.sum()).await
     }
 }
 
@@ -148,6 +165,7 @@ async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(S
 async fn report(view: ListView<Item>) -> Result<Response> {
     values::visible(view.objects()).await?;
     let items = view.objects().stocked();
+    assert_eq!(assert_queries(1, items.branch().total_in("A")).await?, 5);
     let page = view.page()?;
     let named = visible_page(items.branch(), page).await?;
     assert_eq!(
@@ -291,6 +309,19 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
 }
 
 async fn view_starters(ids: &[Key<Item>]) -> Result<()> {
+    // Storage sees the unlisted entry, a scoped extension does not.
+    assert_eq!(assert_queries(1, Item::total_in("A")).await?, 15);
+    assert_eq!(Item::filter(|i| i.live).total_in("A").await?, 5);
+    assert_eq!(Item::total_price().await?, Some(594));
+    assert_eq!(Item::fewest().await?.unwrap().id, ids[3]);
+    assert_eq!(Item::stocked_in("B").fewest().await?.unwrap().id, ids[5]);
+    assert!(Item::stocked_in("missing").fewest().await?.is_none());
+    let cards = assert_queries(0, async { Item::entries().stocked_in("B") }).await;
+    assert_eq!(cards.count().await?, 2);
+    assert_eq!(
+        Item::stocked_in("B").entries().get(ids[4]).await?.units,
+        "7"
+    );
     // The view may omit the primary key and the columns used by a predicate.
     assert_eq!(assert_queries(1, Entry::count()).await?, ids.len() as i64);
     assert!(assert_queries(1, Entry::exists()).await?);
@@ -371,6 +402,16 @@ async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
     assert!(matches!(raw, Err(Error::Forbidden)));
     assert_eq!(stats.statements, 0);
     assert_eq!(STOCK.read(tx)?.stocked_in("A").count().await?, 2);
+    assert_eq!(assert_queries(1, STOCK.read(tx)?.total_in("A")).await?, 5);
+    assert_eq!(STOCK.read(tx)?.stocked_in("B").total_in("A").await?, 0);
+    assert!(matches!(
+        assert_queries(0, STOCK.read(tx)?.total_price()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, tx.resource::<Item>("stock.labels")?.entries().page(1)).await,
+        Err(Error::Forbidden)
+    ));
     let (groups, stats) = measure_queries(totals_for(STOCK.read(tx)?)).await;
     assert_eq!(groups?, totals());
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));

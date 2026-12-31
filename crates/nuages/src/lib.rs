@@ -95,7 +95,7 @@ pub mod prelude {
         DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
     };
     pub use crate::data::{Deferred, FetchMode, QueryScope, QuerySet, queryset};
-    pub use crate::data::{FromQuery, Lookup, ModelField, QueryView, projection};
+    pub use crate::data::{FromQuery, Lookup, ModelField, QueryView, Selected, projection};
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,
