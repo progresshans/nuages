@@ -52,7 +52,7 @@ pub(super) async fn exercise(
     let mut tx = app.transaction().await?;
     let org = tx
         .insert(vec![
-            Organization::SLUG.set("regional".into()),
+            Organization::SLUG.set("regional".parse()?),
             Organization::NAME.set("Regional".into()),
         ])
         .await?

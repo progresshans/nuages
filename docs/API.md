@@ -36,7 +36,7 @@ let stories = Resource::<Story>::new()
 | 필요한 동작 | 먼저 쓸 API | 사용 예 |
 | --- | --- | --- |
 | 모델을 업무 코드에서만 사용한다 | `App::model::<Product>()`를 등록하고 `Product::get(id)`, `Product::get(&ids)`로 조회한다. | [Shop의 상품 조회](../examples/shop/src/catalog.rs) |
-| 기존 모델에 직원 편집기를 붙인다 | `App::admin`에 넘긴 함수에서 `site.register::<Book>();`을 호출하고 직원에게 모델 권한을 부여한다. | [직원 편집기](ADMIN.md#한-줄로-직원용-편집기-등록) |
+| 기존 모델에 직원 편집기를 붙인다 | `App::admin`에 넘긴 함수에서 `admin.register::<Book>();`을 호출하고 직원에게 모델 권한을 부여한다. | [직원 편집기](ADMIN.md#한-줄로-직원용-편집기-등록) |
 | 기존 모델 조회를 유지하며 API를 추가한다 | `App::resource`로 사용자 정책과 입출력 범위를 등록한다. 일반 ORM은 서버의 신뢰된 업무 코드에서만 쓴다. | [일반 저장 조회와 API의 공존](ADMIN.md#모델을-유지하면서-http-경로-추가) |
 | 일반 저장 접근을 막고 같은 정책으로 편집한다 | `#[derive(Model)]`과 `#[schema(fields(...))]`로 저장 타입과 입출력 범위를 정하고, `App::mount`로 `Resource`를 등록한다. | [게시글과 승인 권한](#3-일반-모델과-게시글) |
 | 같은 데이터에서 읽기 전용 목록을 만든다 | 응답만 선언하면 `schema!`, Rust 구조체도 공유하면 [`projection!`](#리소스와-응답이-열을-공유할-때)로 고르고 `.read_as::<Card>()`를 적용한다. 행 조건은 `.narrow(...)`로 더한다. | [게시한 글의 카드](#스키마가-더-필요할-때) |
@@ -887,12 +887,14 @@ async fn schedule(mut rows: impl ReadScope<Event>, page: u32) -> Result<Page<Pro
 ```rust
 let active = Product::filter(|p| p.is_active);
 let price = active.clone().values(|p| p.price).get(id).await?;
+let per_item = active.clone().values(|p| p.price).get(&ids).await?;
 let prices = active.order_by(|p| (p.price, p.id.asc()))
     .values(|p| (p.id, p.price)).limit(20).await?;
 ```
 
 - `get(id)`는 앞선 조건 안에서 찾는다. `first()`의 바깥 Option은 행의 유무다. 선택한 값이 NULL이면 `Some(None)`이고 행을 찾지 못하면 `None`이다. `one()`은 결과 없음과 복수를 별도로 보고한다.
-- `distinct()`를 사용하면 실제로 선택한 값의 조합을 기준으로 개수를 센다. 숨은 키로 중복을 나누지 않는다. 이 형태에는 번호 페이지를 쓴다.
+- [`get(&ids)`](MODELS.md#여러-키를-한-번에-조회하기)는 조건과 일치하는 값을 입력 순서대로 반환한다. 같은 키의 중복과 누락된 위치를 보존한다. `distinct()`도 키마다 적용한다.
+- 목록에서는 `distinct()`로 실제로 선택한 값의 조합을 기준으로 개수를 센다. 숨은 키로 중복을 나누지 않는다. 이 형태에는 번호 페이지를 쓴다.
 - 리소스에서 시작하면 `view.objects().values(|p| (p.id, p.title))`처럼 공개한 로컬 열을 선택한다. 키가 숨겨진 조회에서 `get`을 통해 해당 키를 검사할 수 없다. 행에 따라 필드가 생략되는 화면은 원래 동적 결과의 `page`를 유지한다.
 - 직접 저장 조회에서는 `values(|p| p.category.name)`처럼 단일 관계를 따라갈 수 있다. 선택 관계 또는 선택 열을 하나라도 통과하면 결과는 한 겹의 Option이다. 부모 관계의 누락과 대상 열의 NULL을 구분하려면 대상 자체를 [중첩 결과](RELATION_PATHS.md)로 선언한다.
 

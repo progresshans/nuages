@@ -8,7 +8,7 @@ use nuages::prelude::*;
 pub struct Organization {
     pub id: Key<Organization>,
     #[column(unique, max_len = 128)]
-    pub slug: String,
+    pub slug: Slug,
     pub name: String,
 }
 

@@ -643,6 +643,14 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     assert_eq!(wide[0], batch[1]);
     assert_eq!(wide[0], wide[2001]);
     assert!(wide[1..2001].iter().all(Option::is_none));
+    let (values, stats) =
+        measure_queries(items.branch().values(|i| (i.id, i.units)).get(&many)).await;
+    let values = values?;
+    assert!((2..=4).contains(&stats.statements));
+    assert_eq!(stats.rows_returned, 1);
+    assert_eq!(values[0], Some((ids[0], 2)));
+    assert_eq!(values[0], values[2001]);
+    assert!(values[1..2001].iter().all(Option::is_none));
     let (wide, stats) = measure_queries(items.select::<Entry>().get_many(&many)).await;
     let wide = wide?;
     assert!((2..=4).contains(&stats.statements));

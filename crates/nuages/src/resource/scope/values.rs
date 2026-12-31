@@ -6,7 +6,7 @@ use crate::{
     Result,
     data::{
         BoundedRows, Bounds, CursorKey, CursorPage, Filter, Model, Page, ProjectionWindow,
-        QueryScope, Selection, ValueRows,
+        QueryScope, Selection, ValueRows, lookup,
     },
 };
 use std::future::IntoFuture;
@@ -61,9 +61,17 @@ impl<M: Model, S: Selection<M>, Q: ReadScope<M>> ValueRows<M, S, Q> {
         branch
     }
 
-    /// Narrow the same authorized source to a visible primary key. This
-    /// still checks the key when it is absent from the requested values.
-    pub async fn get(&mut self, id: M::Id) -> Result<S::Output> {
+    /// Read one key or a positional batch on the authorized source. Key
+    /// visibility is required even when the key is omitted from the result.
+    /// A batch keeps one slot per key, independently of the page size.
+    pub async fn get<K: lookup::Keys<M>>(
+        &mut self,
+        keys: K,
+    ) -> Result<lookup::Rows<M, K, S::Output>> {
+        lookup::read!(self, keys, M, S::Output)
+    }
+
+    async fn get_one(&mut self, id: M::Id) -> Result<S::Output> {
         let mut source = self
             .source
             .query
@@ -73,6 +81,18 @@ impl<M: Model, S: Selection<M>, Q: ReadScope<M>> ValueRows<M, S, Q> {
             .value_page(self.source.columns, self.source.distinct, ValueWindow::Key)
             .await?
             .exactly_one()
+    }
+
+    async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<S::Output>>> {
+        self.source
+            .query
+            .value_many(
+                self.source.columns,
+                self.source.distinct,
+                ids,
+                std::convert::identity,
+            )
+            .await
     }
 
     /// Read at most one visible result, preserving a selected NULL.

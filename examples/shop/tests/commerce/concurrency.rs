@@ -16,7 +16,7 @@ pub(super) async fn http_race(app: &Application) -> Result<()> {
     let mut tx = app.transaction().await?;
     let org = tx
         .insert(vec![
-            Organization::SLUG.set("last-item".into()),
+            Organization::SLUG.set("last-item".parse()?),
             Organization::NAME.set("Last Item".into()),
         ])
         .await?

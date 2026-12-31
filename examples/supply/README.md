@@ -106,7 +106,7 @@ Content-Type: application/json
 
 [스캐너](src/stock_check.rs)는 `QueryParam::key::<Product>("id").required().repeated()`로 입력을 선언한다. OpenAPI에 각 키를 문자열로 표시하며 `1`부터 `9223372036854775807`까지 선행 0이 없는 십진수만 받는다. 키가 없거나 하나라도 형식이 잘못되면 HTTP 400을 반환한다.
 
-같은 스냅샷에서 `STOCK.read(&mut report)?.select::<Scan>().get(ids)`를 실행한다. 재고 모델에 열이 추가돼도 응답은 `Scan`에 명시한 세 열을 유지한다. 누락된 키를 생략하거나 같은 상품을 하나의 위치로 합치지 않는다.
+같은 스냅샷에서 `STOCK.read(&mut report)?.values(|p| (p.id, p.sku, p.on_hand)).get(ids)`로 직원에게 허용된 세 열을 읽는다. 재고 수량은 응답 `Scan`에서 십진 문자열로 변환한다. 누락된 키를 생략하거나 같은 상품을 하나의 위치로 합치지 않는다.
 
 재고 전용 직원에게는 승인 대기 메뉴와 건수를 표시하지 않는다. 메뉴 주소로 직접 접근해도 HTTP 403이 반환된다. 상품 삭제와 직원 공지에는 각각 별도 권한이 필요하다. 직원에게 허용된 재고 열도 공개 카탈로그에는 추가되지 않는다.
 

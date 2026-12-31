@@ -3,6 +3,7 @@
 use super::{
     BoundedRows, Bounds, CursorKey, CursorPage, Filter, HasColumns, Model, Order, OrderTerms, Page,
     Projected, ProjectionWindow, QueryScope, QuerySet, QuerySource, Result, current::access,
+    lookup,
 };
 use crate::db::TxMode::Snapshot;
 use std::{future::IntoFuture, pin::Pin};
@@ -175,12 +176,35 @@ impl<M: Model, S: Projected<M>> ValueRows<M, S> {
         .await
     }
 
-    /// Select the values of one matching key, keeping the original filters.
-    pub async fn get(&self, id: M::Id) -> Result<S::Output> {
+    /// Select values for one key, or one position per supplied key. A batch
+    /// preserves input order and duplicates. A missing row yields `None`,
+    /// a matching row with a NULL result yields `Some(None)`. DISTINCT
+    /// operates per key, so equal values at different keys keep their slots.
+    pub async fn get<K: lookup::Keys<M>>(&self, keys: K) -> Result<lookup::Rows<M, K, S::Output>> {
+        lookup::read!(self, keys, M, S::Output)
+    }
+
+    async fn get_one(&self, id: M::Id) -> Result<S::Output> {
         let query = self.source.query.refine(Filter::<M>::by_id(id)?);
         self.window_for(&query, ProjectionWindow::page(1, 1))
             .await?
             .exactly_one()
+    }
+
+    async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<S::Output>>> {
+        access(Snapshot, async |tx| {
+            let query = tx.prepare(&self.source.query)?;
+            query
+                .storage_values(&self.source.columns, tx)
+                .get_many_on(
+                    tx.connection_mut(),
+                    ids,
+                    self.source.distinct,
+                    std::convert::identity,
+                )
+                .await
+        })
+        .await
     }
 
     /// The first result in query order. A selected NULL is Some(None).

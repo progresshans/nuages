@@ -354,6 +354,16 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     if field.kind == Kind::Text {
         use crate::data::TextFormat;
         match field.text_format {
+            Some(TextFormat::Uuid) => {
+                result["format"] = "uuid".into();
+                result["pattern"] =
+                    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$".into();
+            }
+            Some(TextFormat::IpAddr) => {
+                result["anyOf"] = json!([{"format":"ipv4"},{"format":"ipv6"},{"type":"null"}]);
+                result["x-canonical-ip"] = true.into();
+            }
+            Some(TextFormat::UnicodeSlug) => result["x-unicode-slug"] = true.into(),
             Some(TextFormat::Email) => result["format"] = "email".into(),
             Some(TextFormat::Slug) => result["pattern"] = SLUG_PATTERN.into(),
             Some(TextFormat::Url) => {

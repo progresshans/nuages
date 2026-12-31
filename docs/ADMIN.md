@@ -11,8 +11,8 @@
 use nuages::prelude::*;
 use super::models::Book;
 
-pub fn register(site: &mut AdminSite) {
-    site.register::<Book>();
+pub fn register(admin: &mut AdminSite) {
+    admin.register::<Book>();
 }
 ```
 
@@ -38,14 +38,38 @@ App::new("Library")
     .admin(library::admin::register)
 ```
 
-`library.Book`은 기본적으로 `/admin/library/book/`에서 편집한다. 등록 순서에 관계없이 모델은 한 번만 저장 이력에 들어간다. 공개 HTML과 JSON 경로는 생성하지 않는다. `App::admin_site`는 직원용 디렉터리와 권한 관리 화면의 주소를 설정한다. 모델별 편집 경로는 `.at(...)`으로 바꿀 수 있다.
+`library.Book`은 기본적으로 `/admin/library/book/`에서 편집한다. 등록 순서에 관계없이 모델은 한 번만 저장 이력에 들어간다. 공개 HTML과 JSON 경로는 생성하지 않는다. `App::admin_site`는 직원용 디렉터리와 권한 관리 화면의 주소를 설정한다. `app.admin_site("/staff/")`를 앞이나 뒤에 선언하면 기본 편집 경로도 `/staff/library/book/`으로 바뀐다. 특정 편집기의 `.at(...)`은 선언 순서에 관계없이 우선한다.
 
 기본 편집기는 모델의 외부 스키마를 바꾸지 않는다. 명시한 `#[schema(fields(...))]`가 있으면 해당 열의 읽기·입력 방향을 따른다. 스키마가 없으면 일반 값 열을 추론하며, 비공개 열·관계·JSON 문서는 자동 선택에서 빠진다. 키·버전·작업자 열은 일반 입력으로 받지 않는다. 새 일반 열은 자동 선택 대상이므로 민감 정보는 반드시 `#[column(private)]`로 표시한다. 필수 값을 안전하게 받을 수 없으면 자동 추가를 거부한다. 저장 모델의 원래 키, 타입, 제약, 기본값과 디코더를 재사용한다.
+
+### 기존 리소스의 권한으로 관리하기
+
+[Books 관리자](../examples/books/src/admin.rs)는 저자와 도서에 다른 권한을 적용한다. 저자는 `admin.register::<Author>()`로 등록한다. 도서는 사서 및 소유자 정책이 있는 [기존 리소스](../examples/books/src/book.rs)를 정확히 가리킨다.
+
+```rust
+const BOOKS: ResourceHandle<Book> = ResourceHandle::new("library.books");
+
+fn catalog(admin: &mut AdminSite) {
+    admin.resource(BOOKS)
+        .list(|b| (b.title, b.press, b.owner, b.is_public))
+        .search(|b| b.title)
+        .order_by(|b| b.title.asc())
+        .page_size(50);
+}
+
+let app = app.admin(catalog)
+    .mount(BOOKS.builder().default_api())
+    .admin_site("/staff/");
+```
+
+직원 화면은 `/staff/books/`에서 기존 리소스의 행·필드·조직·쓰기·감사 규칙을 유지한다. 직원용 검색·정렬·페이지 크기는 `/api/books/`에 영향을 주지 않는다. `admin.resource` 자체는 공개 API를 설치하지 않는다. 리소스 이름, 모델과 정책 타입이 모두 일치해야 한다. 같은 리소스에 `Admin`도 직접 붙이거나 핸들 대상을 등록하지 않으면 앱 구성 단계에서 오류를 낸다. 조회 핸들러 하나에만 허용한 리소스를 전체 목록으로 바꾸지 않는다.
+
+`.list`, `.search`, `.filter_by`, `.sortable`, `.order_by`, `.page_size`, `.list_edit`, `.page_for`, `.at`, `.read_only`는 양쪽 등록이 공유한다. 일반 편집기의 `.field`와 `.related`는 모델에서 추론한 화면을 조정한다. 보호된 화면의 입력 규칙과 관계 선택기는 기존 리소스에서 지정한다. [등록 순서와 정책 검사](../crates/nuages/tests/storage/admin/bindings.rs)
 
 ### 목록 조정
 
 ```rust
-site.register::<Book>()
+admin.register::<Book>()
     .at("/desk/books/")
     .label("도서")
     .group("도서관")
@@ -67,7 +91,7 @@ site.register::<Book>()
 버전 열이 있는 모델은 목록에서 여러 행을 함께 수정할 수 있다.
 
 ```rust
-site.register::<Item>()
+admin.register::<Item>()
     .list(|i| (i.title, i.stock))
     .order_by(|i| i.title.asc())
     .list_edit(|i| i.stock);
@@ -78,12 +102,12 @@ site.register::<Item>()
 ### 분류 이름으로 상품 검색
 
 ```rust
-site.register::<Product>()
+admin.register::<Product>()
     .at("/desk/")
     .list(|p| (p.id, p.title))
     .search(|p| p.title)
     .related(|p| p.category.name);
-site.register::<Category>().list(|c| c.name);
+admin.register::<Category>().list(|c| c.name);
 ```
 
 `related`는 목록과 상세에 분류 이름을 추가한다. `?q=Books`는 제목 또는 분류 이름에서 문자열을 찾고 `?category=Books`는 분류 이름 전체를 비교한다. `?sort=category`와 `?sort=-category`는 이름으로 정렬한다. SQL에서 조건과 순서를 적용하고 페이지가 결정된 뒤 그 페이지의 고유 분류 키를 묶어 표시할 이름을 읽는다. 분류가 없는 상품도 목록에 남는다.
@@ -117,7 +141,7 @@ auth.set_model_permissions::<Book>(
 [Books 저자 편집기](../examples/books/src/admin.rs)는 직원용 목록에서 ID와 이름만 선택한다. 이름을 고칠 수 있는 직원은 같은 목록을 한 페이지씩 내려받을 수 있다.
 
 ```rust
-site.register::<Author>()
+admin.register::<Author>()
     .list(|a| (a.id, a.name))
     .page_for("bylines", "저자 목록", |a| a.can_model::<Author>(Permission::Change),
         |_, rows| Response::json_attachment("bylines.json", rows));

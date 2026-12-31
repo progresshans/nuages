@@ -97,7 +97,7 @@ pub(super) async fn previous(
     let mut tx = app.transaction().await?;
     let org = tx
         .insert(vec![
-            Organization::SLUG.set("previous".into()),
+            Organization::SLUG.set("previous".parse()?),
             Organization::NAME.set("Previous".into()),
         ])
         .await?

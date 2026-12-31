@@ -333,6 +333,7 @@ impl App {
         root: PathBuf,
         deploy: bool,
     ) -> std::result::Result<Project, (Error, Vec<Check>)> {
+        self = self.bind_resources();
         let mut issues = std::mem::take(&mut self.diagnostics);
         issues.retain(|issue| deploy || !issue.deploy_only);
         if deploy {
