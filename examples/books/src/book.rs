@@ -30,6 +30,8 @@ pub(super) struct Book {
     press: Option<Ref<Publisher>>,
 }
 
+pub(super) const BOOKS: ResourceHandle<Book> = ResourceHandle::new("library.books");
+
 pub(super) fn librarian(user: &Actor) -> bool {
     user.is_staff() && user.can("library.manage")
 }
@@ -42,8 +44,8 @@ impl Book {
         id: Key<Self>,
         extra: Filter<Self>,
     ) -> Result<()> {
-        if cmd
-            .resource::<Self>("library.books")?
+        if BOOKS
+            .read(cmd)?
             .filter_expr(Self::ID.eq(id).and(extra))
             .exists()
             .await?
@@ -103,8 +105,8 @@ async fn mine(ctx: ListView<Book>) -> Result<Response> {
 
 pub(crate) fn mount(app: App) -> App {
     let b = Book::cols();
-    let books = Resource::<Book>::new()
-        .name("library.books")
+    let books = BOOKS
+        .builder()
         .default_api()
         .nested_with_picker(b.press, press::card(), Publisher::NAME)
         .view(Route::list("library.mine", "/api/my-books/", mine))
@@ -113,19 +115,12 @@ pub(crate) fn mount(app: App) -> App {
         .order_by_expr(b.id.desc());
 
     #[cfg(feature = "html")]
-    let books = books
-        .default_pages()
-        .detail_template("library/detail.html")
-        .admin(
-            Admin::default()
-                .column(b.title)
-                .column(b.press)
-                .column(b.owner)
-                .column(b.is_public),
-        );
+    let books = books.default_pages().detail_template("library/detail.html");
 
     #[cfg(feature = "html")]
-    let app = app.template("library/detail.html", include_str!("detail.html"));
+    let app = app
+        .template("library/detail.html", include_str!("detail.html"))
+        .admin(super::admin::catalog);
 
     app.mount(books)
 }

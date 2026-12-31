@@ -259,7 +259,7 @@ pub(super) fn register(app: App) -> App {
     let resource = resource
         .pages("/places/{org}/stories/")
         .admin(
-            Admin::at("/review/{org}/stories/")
+            Admin::default()
                 .history_with_names()
                 .column(Story::TITLE)
                 .column(Story::MEMO)

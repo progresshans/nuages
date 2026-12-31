@@ -186,7 +186,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 // New forms use the child resource's order, unlike draft
                 // redisplay which follows the submitted identities above.
                 let mut inputs = crate::resource::listing::Inputs::default();
-                r.default_order_inputs(&mut inputs);
+                r.default_order_inputs(false, &mut inputs);
                 let page = if let Some(rule) = inputs.row_rule::<M, Site>() {
                     let base = M::fields(Some(&actor));
                     let window = crate::data::ListWindow::page(1, limit as u32)?;

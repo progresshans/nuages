@@ -22,7 +22,7 @@ mod typed;
 /// neither an actor nor a query. Each read resolves the actual mount
 /// in the caller's application and checks its model and policy type.
 pub struct ResourceHandle<M, Site = ()> {
-    name: &'static str,
+    pub(super) name: &'static str,
     marker: PhantomData<fn() -> (M, Site)>,
 }
 
@@ -258,6 +258,10 @@ pub(super) struct Selection<'a, M, Site> {
 }
 
 impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
+    fn page_size(&self) -> u32 {
+        self.resource.list_size(self.columns.is_some())
+    }
+
     pub(super) fn new(
         resource: &'a Resource<M, Site>,
         actor: Option<&'a Actor>,
@@ -278,10 +282,14 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         let query = if order.is_empty() && matches!(mode, ReadMode::Keys) {
             resource.key_query(actor)?
         } else {
-            if order.is_empty() {
-                resource.default_order_inputs(&mut inputs);
-            }
-            resource.query_with_order(actor, order)?
+            let terms = if order.is_empty() {
+                let staff = columns.is_some();
+                resource.default_order_inputs(staff, &mut inputs);
+                resource.list_order(staff)
+            } else {
+                order
+            };
+            resource.query_with_order(actor, terms)?
         };
         let mut query = query.filter_expr(filter.clone());
         inputs.require::<M, Site>(&mut query, fields);
@@ -423,13 +431,13 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         db: &mut Conn,
         bounds: crate::data::Bounds,
     ) -> Result<Vec<Value>> {
-        let size = bounds.resource_limit(self.resource.size)?;
+        let size = bounds.resource_limit(self.page_size())?;
         let window = crate::data::ListWindow::exact(size, bounds.offset.unwrap_or(0));
         Ok(self.visible_window(db, window).await?.items)
     }
 
     pub(super) async fn page(&self, db: &mut Conn, request: PageRequest) -> Result<Page<Value>> {
-        self.visible_window(db, request.window(self.resource.size)?)
+        self.visible_window(db, request.window(self.page_size())?)
             .await
     }
 
