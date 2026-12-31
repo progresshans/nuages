@@ -7,6 +7,20 @@ struct Manual {
     id: Key<Self>,
     title: String,
     version: Revision,
+    #[file(max_bytes = 1024, label = "Source file", read = public_slot)]
+    source: File<Self>,
+    #[cfg(feature = "images")]
+    #[image]
+    cover: Image<Self>,
+}
+
+// Keep the slot itself unrestricted to exercise the staff route's gate.
+// Both virtual references must name the same stored row on every check.
+fn public_slot(row: &Manual, _: Option<&Actor>) -> bool {
+    assert_eq!(row.source.owner(), row.id);
+    #[cfg(feature = "images")]
+    assert_eq!(row.cover.owner(), row.id);
+    true
 }
 
 impl Policy for Manual {
@@ -65,18 +79,16 @@ fn linked(html: &str, attr: &str, prefix: &str) -> String {
 }
 
 pub(super) async fn exercise() -> Result<()> {
-    let resource = Resource::<Manual>::new()
-        .name("desk.manuals")
-        .admin(Admin::at("/staff/manuals/"))
-        .attachment(Attachment::new("source", 1, 1024, |_, _| true).label("Source file"));
-    #[cfg(feature = "images")]
-    let resource = resource.cover(ImageOptions::default());
+    const MANUALS: ResourceHandle<Manual> = ResourceHandle::new("desk.manuals");
     let app = App::new("Manuals")
         .origin(ORIGIN)
         .accounts(Accounts::username())
         .admin_site("/staff/")
+        .admin(|admin| {
+            admin.resource(MANUALS);
+        })
         .file_storage(FileStorage::local())
-        .mount(resource)
+        .mount(MANUALS.builder().model_media())
         .test()
         .await?;
     let mut editor = app
