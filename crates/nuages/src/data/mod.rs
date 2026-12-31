@@ -33,6 +33,8 @@ mod tests;
 mod text_rule;
 mod transaction;
 mod types;
+mod validation;
+pub use validation::{FieldValidator, ValidatedValue};
 mod values;
 mod writes;
 pub use writes::ForUpdate;
@@ -285,6 +287,9 @@ pub struct Field {
     /// Set by the ORM clock. This does not install a database default.
     pub timestamp: Option<AutoTimestamp>,
     pub label: &'static str,
+    pub help: Option<&'static str>,
+    pub blank: Option<bool>,
+    pub error_messages: &'static [(&'static str, &'static str)],
     pub multiline: bool,
     pub readable: bool,
     pub create: bool,
@@ -393,6 +398,9 @@ impl Field {
             from_actor: false,
             timestamp: None,
             label: name,
+            help: None,
+            blank: None,
+            error_messages: &[],
             multiline: false,
             readable: false,
             create: false,
@@ -435,6 +443,22 @@ impl Field {
         if let (Some(low), Some(high)) = (self.min, self.max) {
             assert!(low <= high, "empty integer range");
         }
+    }
+
+    /// Whether the empty string can be submitted. SQL nullability and
+    /// omission on a partial update are independent of this preference.
+    pub fn allows_blank(&self) -> bool {
+        self.kind == Kind::Text && self.blank.unwrap_or(self.nullable)
+    }
+    pub(crate) fn input_error(&self, mut error: FieldError) -> FieldError {
+        if let Some((_, message)) = self
+            .error_messages
+            .iter()
+            .find(|(code, _)| *code == error.code)
+        {
+            error.params["message"] = (*message).into();
+        }
+        error
     }
 
     /// Whether omitting this writable field would leave no value to store.
@@ -655,6 +679,10 @@ pub trait Model: Entity + Sized {
     const COLUMN_READERS: &'static [ColumnReader] = &[];
     /// Runtime-only rules. Stored schemas describe physical values and
     /// never serialize a callback or a Rust type name.
+    #[doc(hidden)]
+    fn validator(_name: &str) -> Option<FieldValidator> {
+        None
+    }
     #[doc(hidden)]
     fn text_rule(_name: &str) -> Option<TextRule> {
         None

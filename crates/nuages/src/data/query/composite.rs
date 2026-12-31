@@ -34,6 +34,8 @@ pub trait CompositeModel: Send + Sync + Sized + 'static {
     #[doc(hidden)]
     fn text_rule(field: &str) -> Option<TextRule>;
     #[doc(hidden)]
+    fn validator(field: &str) -> Option<crate::data::FieldValidator>;
+    #[doc(hidden)]
     fn checks() -> Vec<CheckExpr> {
         Vec::new()
     }
@@ -157,7 +159,7 @@ fn bind_row<M: CompositeModel>(
         if i > 0 {
             sql.push(", ");
         }
-        validate_literal(field, value, M::text_rule(field.name))?;
+        validate_literal(field, value, M::text_rule(field.name), None)?;
         bind(sql, dialect, field, value)?;
     }
     sql.push(")");

@@ -58,6 +58,7 @@ async fn warehouse_bins_keep_their_local_numbers_across_commands() -> Result<()>
             .status
             .success()
     );
+    assert!(!run(&["shelf.rename", "West", "1", "   "])?.status.success());
     let west = run(&["shelf.get", "West", "1"])?;
     assert!(west.status.success());
     assert_eq!(

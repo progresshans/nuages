@@ -13,8 +13,16 @@ struct Shelf {
     warehouse: String,
     #[column(min = 1)]
     bin: i32,
-    #[column(max_len = 80)]
+    #[column(max_len = 80, validate = readable_label)]
     label: String,
+}
+
+fn readable_label(label: &str) -> std::result::Result<(), &'static str> {
+    if label.trim().is_empty() {
+        Err("empty_label")
+    } else {
+        Ok(())
+    }
 }
 
 fn key(args: &[&str]) -> Result<(String, i32)> {

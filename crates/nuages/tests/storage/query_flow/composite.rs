@@ -3,6 +3,24 @@
 use nuages::{data::measure_queries, prelude::*};
 
 #[derive(Model)]
+#[model(name = "rack.Warehouse", table = "rack_warehouse")]
+struct Warehouse {
+    #[column(native)]
+    id: UuidKey<Self>,
+    name: String,
+}
+
+#[derive(Model)]
+#[model(name = "rack.Bin", table = "rack_bin", primary_key(warehouse, number))]
+struct Bin {
+    #[column(native, on_delete = Restrict)]
+    warehouse: UuidRef<Warehouse>,
+    number: i64,
+    #[column(default = "empty")]
+    label: String,
+}
+
+#[derive(Model)]
 #[model(name = "rack.Slot", table = "rack_slot", primary_key(zone, number))]
 struct Before {
     #[column(min = 1, db_column = "slot_no")]
@@ -52,6 +70,7 @@ fn do_not_implicitly_replace_an_existing_primary_key() -> Result<()> {
 }
 
 pub(super) fn register(app: App, current: bool) -> App {
+    let app = app.model::<Warehouse>().composite::<Bin>();
     if current {
         app.composite::<Slot>()
     } else {
@@ -73,6 +92,24 @@ pub(super) async fn seed(app: &Application) -> Result<()> {
 }
 
 pub(super) async fn exercise(app: &Application) -> Result<()> {
+    app.scope(async {
+        let owner = Warehouse::create([Warehouse::NAME.set("North".into())]).await?;
+        assert_eq!(owner.name, "North");
+        let warehouse = UuidRef::new(owner.id);
+        let bin = Bin::create([Bin::WAREHOUSE.set(warehouse), Bin::NUMBER.set(8)]).await?;
+        assert_eq!(bin.label, "empty");
+        assert_eq!(Bin::get((warehouse, 8)).await?.pk(), bin.pk());
+        assert!(matches!(
+            Bin::create([
+                Bin::WAREHOUSE.set(UuidRef::new(UuidKey::new_v4()?)),
+                Bin::NUMBER.set(9),
+            ])
+            .await,
+            Err(Error::Constraint)
+        ));
+        Ok(())
+    })
+    .await?;
     app.scope(async {
         let a = ("A".to_owned(), 1i64);
         let b = ("B".to_owned(), 1i64);

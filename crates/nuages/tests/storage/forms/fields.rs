@@ -1,6 +1,144 @@
 use nuages::prelude::*;
 use serde_json::{Value, json};
 
+fn consent(value: &bool) -> std::result::Result<(), &'static str> {
+    if *value { Ok(()) } else { Err("must_agree") }
+}
+
+#[derive(Model)]
+#[model(name = "desk.Consent", table = "form_consent")]
+#[schema(fields(id, agreed, phrase(write_only)))]
+struct Consent {
+    id: Key<Self>,
+    #[column(validate=consent)]
+    agreed: bool,
+    #[column(help = "At least two words")]
+    phrase: String,
+}
+impl Policy for Consent {
+    const STAFF_PERMISSIONS: bool = true;
+}
+
+#[test]
+fn synthetic_controls_and_transport_overrides_keep_the_field_contract() -> Result<()> {
+    let check = Form::new().field(Input::for_value(Consent::AGREED));
+    for result in [
+        check.encoded(b""),
+        check.encoded(b"agreed=0"),
+        check.json(br#"{"agreed":false}"#),
+    ] {
+        let Err(Error::Validation(errors)) = result else {
+            panic!("unchecked consent accepted");
+        };
+        assert_eq!(errors[0].code, "must_agree");
+    }
+    assert!(check.encoded(b"agreed=on")?.boolean("agreed")?);
+    for input in [
+        Input::for_create(Settings::NOTE).empty_as_null(),
+        Input::for_create(Settings::NOTE).trim().empty_as_null(),
+    ] {
+        let f = Form::new().field(input);
+        assert_eq!(f.json(br#"{"note":""}"#)?.get("note"), Some(&Value::Null));
+        let shape = f.schema()?;
+        let note = &shape["properties"]["note"];
+        assert!(note.get("minLength").is_none() && note.pointer("/else/minLength").is_none());
+    }
+    let root = tempfile::tempdir()?;
+    let project = App::new("Desk")
+        .accounts(Accounts::username())
+        .mount(Resource::<Consent>::new().api("/consent/"))
+        .project(root.path())?;
+    let api = project.describe();
+    let field = &api["paths"]["/consent/"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        ["properties"]["phrase"];
+    assert_eq!(field["description"], "At least two words");
+    assert_eq!(field["writeOnly"], true);
+    Ok(())
+}
+
+fn pairs(value: &u16) -> std::result::Result<(), &'static str> {
+    if value % 2 == 0 { Ok(()) } else { Err("pairs") }
+}
+
+#[derive(Model)]
+#[model(name = "desk.Settings", table = "form_settings")]
+#[schema(fields(id, caption, note, seats, internal))]
+struct Settings {
+    id: Key<Self>,
+    #[column(blank, help = "Optional short label")]
+    caption: String,
+    #[column(blank = false)]
+    note: Option<String>,
+    #[column(validate=pairs, error_messages(pairs="Choose an even number"))]
+    seats: u16,
+    #[column(editable = false, default = "system")]
+    internal: String,
+}
+impl Policy for Settings {
+    const STAFF_PERMISSIONS: bool = true;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn field_rules_follow_form_resource_and_direct_writes() -> Result<()> {
+    let form = Form::for_model::<Settings>().fields(|s| (s.caption, s.note, s.seats));
+    let spec = form.schema()?;
+    let fields = &spec["properties"];
+    assert_eq!(fields["caption"]["description"], "Optional short label");
+    assert!(fields["caption"].get("minLength").is_none());
+    assert_eq!(fields["note"]["minLength"], 1);
+    let body = json!({"caption":"","note":null,"seats":4});
+    assert!(form.json(br#"{"caption":"","note":"","seats":4}"#).is_err());
+    for bad in [
+        form.encoded(b"caption=&seats=3"),
+        form.json(br#"{"caption":"","seats":3}"#),
+    ] {
+        let Err(Error::Validation(errors)) = bad else {
+            panic!("expected pairs")
+        };
+        assert_eq!(errors[0].code, "pairs");
+        assert_eq!(errors[0].params["message"], "Choose an even number");
+    }
+    let data = form.json(&serde_json::to_vec(&body)?)?;
+    let app = App::new("Desk")
+        .accounts(Accounts::username())
+        .model::<Settings>()
+        .resource(
+            Resource::<Settings>::new()
+                .name("desk.settings")
+                .api("/settings/"),
+        )
+        .test()
+        .await?;
+    let row = app
+        .scope(Settings::create(data.create_assignments::<Settings>()?))
+        .await?;
+    assert_eq!(row.internal, "system");
+    assert!(
+        app.scope(Settings::update(row.id, None, [Settings::SEATS.set(1)]))
+            .await
+            .is_err()
+    );
+    let mut client = app.staff::<Settings>("editor", &Permission::ALL).await?;
+    client
+        .post_json("/settings/", body)
+        .await?
+        .expect_status(201);
+    client
+        .post_json("/settings/", json!({"caption":"","seats":1}))
+        .await?
+        .expect_status(422);
+    client
+        .post_json(
+            "/settings/",
+            json!({"caption":"","seats":4,"internal":"forged"}),
+        )
+        .await?
+        .expect_status(403);
+    app.close().await?;
+    Ok(())
+}
+
 #[derive(Model)]
 #[model(name = "desk.Profile", table = "form_profile")]
 #[schema(fields(

@@ -222,6 +222,7 @@ struct Definition {
     conditional: Vec<(&'static [&'static str], CheckExpr)>,
     checks: Vec<CheckExpr>,
     text_rule: fn(&str) -> Option<crate::data::TextRule>,
+    validator: fn(&str) -> Option<crate::data::FieldValidator>,
 }
 
 impl Table {
@@ -255,6 +256,7 @@ impl Table {
             conditional: M::conditional_unique(),
             checks: M::checks(),
             text_rule: M::text_rule,
+            validator: M::validator,
         })
     }
 
@@ -275,6 +277,7 @@ impl Table {
             conditional: Vec::new(),
             checks: M::checks(),
             text_rule: M::text_rule,
+            validator: M::validator,
         })
     }
 
@@ -366,6 +369,13 @@ impl Table {
             )));
         }
         for field in fields {
+            if let Some(value) = field.default_value() {
+                field
+                    .check_input(&value, (model.validator)(field.name))
+                    .map_err(|err| {
+                        Error::Schema(format!("{name}.{} default fails {}", field.name, err.code))
+                    })?;
+            }
             if let Some(crate::data::TextFormat::Choices(choices)) = field.text_format
                 && (field.multiline
                     || choices

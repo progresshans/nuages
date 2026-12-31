@@ -1221,6 +1221,7 @@ fn validate_literal(
     field: &Field,
     value: &Scalar,
     text_rule: Option<super::TextRule>,
+    validator: Option<super::FieldValidator>,
 ) -> Result<()> {
     match (field.kind, value) {
         (_, Scalar::Null) if field.nullable => (),
@@ -1250,6 +1251,13 @@ fn validate_literal(
         (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
         _ => return Err(Error::Invalid(field.name)),
     }
+    if let Some(validate) = validator {
+        validate(value).map_err(|code| {
+            Error::Validation(vec![
+                field.input_error(crate::FieldError::new(field.name, code)),
+            ])
+        })?;
+    }
     Ok(())
 }
 
@@ -1273,12 +1281,20 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             }
             // An arbitrary SQL expression cannot run a Rust value codec.
             // Reject before changing any rows, including bulk updates.
+            if M::validator(field.name).is_some() {
+                return Err(Error::Invalid("expression for a validated field"));
+            }
             if M::text_rule(field.name).is_some() {
                 return Err(Error::Invalid("expression for a custom text field"));
             }
             continue;
         };
-        validate_literal(field, value, M::text_rule(field.name))?;
+        validate_literal(
+            field,
+            value,
+            M::text_rule(field.name),
+            M::validator(field.name),
+        )?;
     }
     for Assignment(field, node, _) in values {
         if !matches!(node, Node::Literal(_)) {

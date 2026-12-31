@@ -37,6 +37,24 @@ fn draft() -> Value {
 }
 
 #[test]
+fn field_messages_survive_only_on_public_inline_controls_and_translations_win() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut data = draft();
+    let errors = &mut data["inlines"][0]["rows"][0]["errors"];
+    errors[0]["params"] = json!({"message":"Use pairs <only>"});
+    errors[2]["params"]["message"] = "private-note".into();
+    let page = renderer.render("form.html", &data)?;
+    assert!(page.matches("Use pairs &lt;only&gt;").count() >= 2);
+    assert!(!page.contains("private-"));
+    let error = json!({"urls":{},"lang":"en","status":422,"code":"validation_failed",
+        "errors":[{"path":["title"],"code":"pairs","message":"Translated explanation",
+        "params":{"message":"Default explanation"}}]});
+    let html = renderer.render("error.html", &error)?;
+    assert!(html.contains("Translated explanation") && !html.contains("Default explanation"));
+    Ok(())
+}
+
+#[test]
 fn child_controls_preserve_local_values_identity_and_error_destinations() -> Result<()> {
     let context = draft();
     let html = Renderer::new(&BTreeMap::new())?.render("form.html", &context)?;

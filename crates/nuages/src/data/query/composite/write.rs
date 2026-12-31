@@ -32,7 +32,12 @@ fn mutation<M: CompositeModel>(
                 "composite writes require literal assignments",
             ));
         };
-        validate_literal(field, value, M::text_rule(field.name))?;
+        validate_literal(
+            field,
+            value,
+            M::text_rule(field.name),
+            M::validator(field.name),
+        )?;
         fields.push(*field);
         literals.push(value);
     }

@@ -303,10 +303,11 @@ impl Rules {
             .get(f.name)
             .map(|(_, r)| *r)
             .unwrap_or_default();
-        if (options.readable(f) || options.plain_entry(f))
-            && (options.writable(f, true) || options.writable(f, false))
-        {
-            options.control.inherit_choices(f);
+        if options.writable(f, true) || options.writable(f, false) {
+            options.control.help = options.control.help.or(f.help);
+            if options.readable(f) || options.plain_entry(f) {
+                options.control.inherit_choices(f);
+            }
         }
         options
     }
