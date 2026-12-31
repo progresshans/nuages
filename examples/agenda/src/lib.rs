@@ -18,6 +18,8 @@ pub use performances::Performance;
 pub use presentations::Presentation;
 pub use profile::{accounts, accounts_with_profile};
 pub use reservations::{Reservation, Ticket};
+#[cfg(feature = "html")]
+pub use talks::admission_desk;
 pub use talks::talk_directory;
 pub use workshops::issue_invite;
 

@@ -202,6 +202,25 @@ pub(super) fn register(app: App) -> App {
         )
 }
 
+/// Opt in to read-only reconciliation across events. This is separate from
+/// the staff role that operates the scanner. Never include a badge in an
+/// admin list, detail, search, or edit form.
+#[cfg(feature = "html")]
+pub fn admission_desk(site: &mut AdminSite) {
+    site.register::<Talk>()
+        .at("/admin/talks/")
+        .label("입장 대상 발표")
+        .list(|t| (t.id, t.title, t.track))
+        .search(|t| t.title)
+        .read_only();
+    site.register::<Admission>()
+        .at("/admin/admissions/")
+        .label("입장 내역")
+        .list(|a| (a.id, a.paid_usd))
+        .related(|a| a.talk.title)
+        .read_only();
+}
+
 /// Add the desk's forward-only talk list to an Agenda app. Use a separate,
 /// stable secret across replicas. The price and talk ID are visible in links.
 pub fn talk_directory(key: CursorKey) -> Route {
