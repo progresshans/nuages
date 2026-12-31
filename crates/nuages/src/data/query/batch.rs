@@ -39,6 +39,42 @@ impl<M: Model> QuerySet<M> {
         Ok(results.items)
     }
 
+    // Select the exact same storage columns as a model read. Staff actions
+    // keep the raw rows private so typed value reads can use the model
+    // codecs without another query, or re-encoding dates and decimals.
+    pub(crate) async fn action_rows(
+        &self,
+        conn: &mut Conn,
+        keys: Option<&[M::Id]>,
+        lock: bool,
+    ) -> Result<Vec<Row>> {
+        let dialect = conn.dialect();
+        let key = Column::<M, M::Id>::__new(M::field("id")?);
+        let ordered = self.clone().order_by_expr(key.asc());
+        let width = ordered.key_capacity(dialect, 0)?;
+        let mut rows = Vec::new();
+        let mut chunks = keys.map(|keys| keys.chunks(width));
+        loop {
+            let query;
+            let selected = if let Some(chunks) = &mut chunks {
+                let Some(group) = chunks.next() else { break };
+                query = ordered.refine(key.is_in(group.iter().copied()));
+                &query
+            } else {
+                &ordered
+            };
+            let mut sql = selected.rows(dialect, &[], None, None)?;
+            if lock {
+                sql.push(dialect.for_update());
+            }
+            rows.extend(sql.fetch_all(&mut *conn).await?.into_iter().map(Row));
+            if chunks.is_none() {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
     pub(in crate::data) async fn lock_many(
         &self,
         conn: &mut Conn,

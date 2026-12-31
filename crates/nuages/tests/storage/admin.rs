@@ -4,6 +4,7 @@ mod bindings;
 mod computed;
 mod editorial;
 mod fields;
+mod functions;
 mod pages;
 mod ranking;
 mod staff;
