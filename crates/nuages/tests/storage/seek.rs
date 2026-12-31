@@ -10,7 +10,7 @@ struct Team {
     label: String,
 }
 #[derive(Model)]
-#[model(name="seek.Entry",table="seek_entry",scope=team)]
+#[model(name="seek.Entry",table="seek_entry",scope=team, ordering = [weight, label.asc()])]
 struct Entry {
     id: UuidKey<Self>,
     #[column(on_delete=Restrict)]
@@ -49,11 +49,27 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         row(Some(3), "먼저"),
     ])
     .await?;
-    let feed = |k| {
-        QuerySet::new(Entry::GROUP.eq(k)).order_by_expr((Entry::WEIGHT.desc(), Entry::LABEL.asc()))
-    };
+    let feed = |k| QuerySet::new(Entry::GROUP.eq(k));
     let query = feed(1);
     let expected = tx.keys(&query).await?;
+    let explicit = feed(1).order_by_expr((Entry::WEIGHT.desc(), Entry::LABEL.asc()));
+    assert_eq!(expected, tx.keys(&explicit).await?);
+    let reset = feed(1).order_by(|e| e.id).clear_ordering();
+    assert_eq!(expected, tx.keys(&reset).await?);
+    let by_id = feed(1).order_by(|e| e.id);
+    let reset_selection = by_id.project(Entry::ID).clear_ordering();
+    assert_eq!(expected, reset_selection.all(&mut tx).await?);
+    // Default row ordering cannot change the DISTINCT grain.
+    let distinct = query.project(Entry::GROUP).distinct();
+    assert_eq!(distinct.all(&mut tx).await?, [1]);
+    // Lock acquisition always follows the key, never the display order.
+    let locked = tx.lock_many(&query, &expected).await?;
+    let mut key_order = expected.clone();
+    key_order.sort_unstable();
+    assert_eq!(
+        locked.iter().map(|row| row.id).collect::<Vec<_>>(),
+        key_order
+    );
     let partial = projected::check(&mut tx, &query, &key, &expected).await?;
     let mut ids = Vec::new();
     let mut cursor = None;

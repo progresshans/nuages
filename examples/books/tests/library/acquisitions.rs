@@ -69,6 +69,16 @@ pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> 
         .json()?;
     assert_eq!(updated["received_at"], "2024-02-29T16:01:00.000001Z");
     assert_eq!(updated["paid"], true);
+    let mut newer = data.clone();
+    newer["purchased_on"] = json!("2024-03-01");
+    let latest = staff
+        .post_json(PATH, newer)
+        .await?
+        .expect_status(201)
+        .json()?;
+    let ledger = staff.get(PATH).await?.expect_status(200).json()?;
+    assert_eq!(ledger["items"][0]["id"], latest["id"]);
+    assert_eq!(ledger["items"][1]["id"], updated["id"]);
     let manifest = json!({"copies":2,"codes":["BK-01","BK-02"],"comment":null});
     let shipment = staff
         .post_json(

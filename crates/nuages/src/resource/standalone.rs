@@ -6,8 +6,8 @@ use crate::{
     app::{Registration, Registry},
     auth::Actor,
     data::{
-        ColumnReader, Entity, Field, HasColumns, Json, Key, Kind, Model, RecordKey, Revision, Row,
-        Selection, TextRule, UuidKey,
+        ColumnReader, Entity, Field, HasColumns, Json, Key, Kind, Model, Order, OrderTerms,
+        RecordKey, Revision, Row, Selection, TextRule, UuidKey,
     },
 };
 use std::marker::PhantomData;
@@ -113,6 +113,7 @@ struct Options {
     search: Fields,
     filters: Fields,
     sortable: Fields,
+    order: Vec<Order<()>>,
     read_only: bool,
     history_names: bool,
     page_size: Option<u32>,
@@ -243,6 +244,14 @@ impl<M: Model + HasColumns> AdminRegistration<'_, M> {
         select(M::cols()).declared_fields(&mut self.options.sortable);
         self
     }
+
+    /// Replace the model order for this staff list only.
+    pub fn order_by<T: OrderTerms<Order<M>>>(self, select: impl FnOnce(&M::Columns) -> T) -> Self {
+        let mut terms = Vec::new();
+        select(M::cols()).append_to(&mut terms);
+        self.options.order = terms.into_iter().map(Order::erased).collect();
+        self
+    }
 }
 
 fn install<M: Model>(app: App, origin: Registration, options: Options) -> App
@@ -283,7 +292,31 @@ where
             fields(options.filters)?,
             fields(options.sortable)?,
         );
-        let mut resource = Resource::new().name(M::ADMIN_RESOURCE).admin(admin);
+        let order = if options.order.is_empty() {
+            M::DEFAULT_ORDER
+                .iter()
+                .copied()
+                .map(Order::erased)
+                .collect()
+        } else {
+            options.order
+        };
+        let mut resource = Resource::new().name(M::ADMIN_RESOURCE);
+        for key in order {
+            if M::field(key.field().name)? != key.field() {
+                return Err(Error::Invalid("admin order"));
+            }
+            let term = key.for_editor::<StaffRow<M>>()?;
+            if !admin.columns.is_empty() && !admin.columns.contains(&term.field()) {
+                return Err(Error::Schema(format!(
+                    "{}.{}: admin ordering requires a selected column",
+                    M::NAME,
+                    term.field().name
+                )));
+            }
+            resource.order.push(term);
+        }
+        let mut resource = resource.admin(admin);
         resource.standalone = Some(Owner {
             register: Registry::standalone_admin::<M>,
             #[cfg(feature = "cache")]

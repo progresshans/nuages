@@ -804,6 +804,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             admin.base = format!("/admin/{name}/");
         }
+        self.inherit_order()?;
         self.register_models(registry, false, None)?;
         // Choose the first application page before installing a nested
         // child's routes. A global login cannot select an organization.

@@ -5,7 +5,7 @@ use nuages::prelude::*;
 
 #[derive(Model)]
 #[model(name = "library.Acquisition", table = "library_acquisition",
-        audit = Required, index(book, purchased_on))]
+        audit = Required, index(book, purchased_on), ordering = [purchased_on])]
 #[schema(fields(
     id,
     book,
@@ -63,8 +63,7 @@ pub(super) fn register(app: App) -> App {
         .name("library.acquisitions")
         .api("/api/staff/acquisitions/")
         .nested(a.book, Resource::<Book>::new().read_as::<CatalogEntry>())
-        .filter_by(a.paid)
-        .order_by_expr(a.purchased_on.desc());
+        .filter_by(a.paid);
 
     #[cfg(feature = "html")]
     let purchases = purchases.admin(

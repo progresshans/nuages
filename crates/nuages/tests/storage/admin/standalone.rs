@@ -3,7 +3,7 @@ use super::start;
 use nuages::prelude::*;
 
 #[derive(Model)]
-#[model(name = "library.Title", table = "standalone_title")]
+#[model(name = "library.Title", table = "standalone_title", ordering = [text.asc()])]
 struct Title {
     id: Key<Self>,
     #[column(max_len = 32)]
@@ -96,6 +96,16 @@ async fn one_line_installs_staff_crud_and_history_without_changing_direct_access
     reader.post_form(delete, &[]).await?.expect_status(403);
     editor.post_form(delete, &[]).await?.expect_status(303);
     assert_eq!(app.scope(Title::count()).await?, 0);
+    for name in ["Alpha", "Beta"] {
+        app.scope(Title::create([Title::TEXT.set(name.to_owned())]))
+            .await?;
+    }
+    let sorted = reader
+        .get("/admin/library/title/")
+        .await?
+        .expect_status(200);
+    let html = sorted.text()?;
+    assert!(html.find("Alpha").unwrap() < html.find("Beta").unwrap());
     let log = app.audit_key::<Title>(Title::ADMIN_RESOURCE, key).await?;
     assert_eq!(
         log.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
@@ -111,7 +121,7 @@ async fn one_line_installs_staff_crud_and_history_without_changing_direct_access
 }
 
 #[derive(Model)]
-#[model(name = "shop.Goods", table = "standalone_goods")]
+#[model(name = "shop.Goods", table = "standalone_goods", ordering = [label])]
 #[schema(fields(id, label, version))]
 struct Goods {
     id: UuidKey<Self>,
@@ -138,6 +148,7 @@ fn goods(site: &mut AdminSite) {
     site.register::<Goods>()
         .at("/staff/goods/")
         .list(|g| (g.id, g.label))
+        .order_by(|g| g.label.asc())
         .search(|g| g.label)
         .sortable(|g| g.label)
         .page_size(5)
@@ -186,6 +197,14 @@ async fn public_policy_stays_separate_from_staff_and_preserves_uuid_and_version(
         .await?
         .expect_status(409);
     assert_eq!(app.scope(Goods::get(row.id)).await?.label, "New");
+    editor
+        .post_form("/staff/goods/add/", &[("label", "Zebra")])
+        .await?
+        .expect_status(303);
+    let sorted = editor.get("/staff/goods/").await?.expect_status(200);
+    let html = sorted.text()?;
+    assert!(html.find("New").unwrap() < html.find("Zebra").unwrap());
+    assert_eq!(app.scope(Goods::first()).await?.unwrap().label, "Zebra");
     assert_eq!(
         app.audit_key::<Goods>(Goods::ADMIN_RESOURCE, row.id)
             .await?

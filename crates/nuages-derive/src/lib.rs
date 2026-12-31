@@ -2,6 +2,7 @@
 mod check;
 mod load;
 mod named;
+mod ordering;
 mod paths;
 mod projection;
 mod queryset;
@@ -525,6 +526,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut scope: Option<Ident> = None;
     let mut unique = Vec::new();
     let mut indexes = Vec::new();
+    let mut ordering = Vec::new();
     let mut conditional = Vec::new();
     let mut rules = Vec::new();
     let mut paths = paths::Paths::default();
@@ -602,6 +604,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 match option_name(&meta, &mut seen)?.as_str() {
                     "name" => name = Some(meta.value()?.parse::<LitStr>()?),
                     "table" => table = Some(meta.value()?.parse::<LitStr>()?),
+                    "ordering" => ordering = ordering::parse(meta.value()?, fields)?,
                     "crate" => path = Some(meta.value()?.parse::<LitStr>()?.parse()?),
                     "scope" => {
                         let field: Ident = meta.value()?.parse()?;
@@ -618,7 +621,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                         audit = true;
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `index(...)`, `unique(...)`, `unique_if(...)`, `check(...)`, `has_many(...)` and `many_to_many(...)`"
+                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `ordering`, `index(...)`, `unique(...)`, `unique_if(...)`, `check(...)`, `has_many(...)` and `many_to_many(...)`"
                     ))),
                 }
                 Ok(())
@@ -916,6 +919,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
     let editor_fields = (!editor_fields.is_empty())
         .then(|| quote!(const ADMIN_FIELDS: &'static [#rt::Field] = &[#(#editor_fields),*];));
+    let default_order = ordering::expand(&rt, &ordering, &readable_types)?;
     let cells = readable_types.iter().map(|(ident, ty, _)| {
         quote!(stringify!(#ident) => Some((::core::any::TypeId::of::<#ty>(), |row| &row.#ident)))
     });
@@ -942,6 +946,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const SCOPE: Option<&'static str> = #scope;
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
+            #default_order
             #model_checks
             #partial_keys
             #account_reference
@@ -1039,6 +1044,7 @@ mod tests {
         for (attribute, typo) in [
             ("#[model(check(stock >= 0 && stcok < 99))]", "stcok"),
             ("#[model(index(STOCK))]", "STOCK"),
+            ("#[model(ordering = [stcok.desc()])]", "stcok"),
             ("#[model(unique(stok))]", "stok"),
             ("#[schema(read_all, exclude(stockk))]", "stockk"),
             ("#[schema(fields(id, stack))]", "stack"),
