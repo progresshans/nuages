@@ -221,14 +221,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .ok_or(Error::NotFound)
     }
 
-    fn file_version(&self, row: &M, actor: Option<&Actor>) -> Result<Revision> {
-        let fields = Self::access(actor, Some(row));
-        if !fields.permits(M::field("id")?)
-            || !fields.permits(Self::revision().ok_or(Error::Internal)?)
-        {
-            return Err(Error::NotFound);
+    pub(super) fn batch_visible(&self, row: &M, actor: &Actor, batch: &Batch) -> Result<bool> {
+        for file in &batch.records {
+            if !(self.slot(&file.slot)?.read)(row, Some(actor)) {
+                return Ok(false);
+            }
         }
-        row.revision().ok_or(Error::Internal)
+        Ok(true)
     }
 
     async fn selection(
@@ -262,7 +261,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .key_query(actor)?
             .get_on(tx.connection_mut(), id)
             .await?;
-        let revision = self.file_version(&row, actor)?;
+        let revision = self.media_revision(&row, actor)?;
         if let Some(name) = request.slot
             && !(self.slot(name)?.read)(&row, actor)
         {
@@ -386,8 +385,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             Route::Remove => {
                 let change = Change::Remove(ctx.param("file_id")?);
-                self.change(&ctx, Some(id), Mutation::Files(change), admin)
+                let changed = self
+                    .change(&ctx, Some(id), Mutation::Files(change), admin)
                     .await?;
+                if changed.visible_revision.is_none() {
+                    return self.hidden_media_reply(&ctx, admin);
+                }
                 if !ctx.form {
                     return Ok(Response::empty());
                 }
@@ -400,7 +403,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     .key_query(Some(actor))?
                     .get_on(tx.connection_mut(), id)
                     .await?;
-                let revision = self.file_version(&row, Some(actor))?;
+                let revision = self.media_revision(&row, Some(actor))?;
                 if (admin && !self.manages(Some(actor))) || !row.allows(actor, Action::Edit) {
                     return Err(Error::Forbidden);
                 }
@@ -431,13 +434,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         return Err(error);
                     }
                 };
+                let Some(version) = changed.visible_revision else {
+                    return self.hidden_media_reply(&ctx, admin);
+                };
                 if !ctx.form {
-                    return self.files_response(
-                        &ctx,
-                        id,
-                        changed.revision.ok_or(Error::Internal)?,
-                        &batch.records,
-                    );
+                    return self.files_response(&ctx, id, version, &batch.records);
                 }
             }
         }
@@ -455,7 +456,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: &Actor,
         change: Change<'_>,
     ) -> Result<&'static str> {
-        self.file_version(current, Some(actor))?;
         let files = ctx.state.files()?;
         let owner = current.id().to_string();
         match change {
@@ -493,9 +493,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Result<Value> {
         let area = if admin { "admin" } else { "page" };
         let actor = ctx.actor();
-        if self.file_version(row, actor).is_err() {
-            return Ok(Value::Null);
-        }
         let id = row.id();
         let editable =
             actor.filter(|a| (!admin || self.manages(actor)) && row.allows(a, Action::Edit));

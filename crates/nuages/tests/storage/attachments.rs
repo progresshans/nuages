@@ -6,6 +6,14 @@ use serde_json::json;
 mod organization;
 #[cfg(feature = "sqlite")]
 mod recovery;
+#[cfg(feature = "sqlite")]
+mod visibility;
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn local_documents_and_images_follow_owner_key_visibility() -> Result<()> {
+    visibility::exercise().await
+}
 
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod staff;
