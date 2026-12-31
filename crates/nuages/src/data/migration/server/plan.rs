@@ -33,6 +33,17 @@ enum KeyDirection {
     Revert(usize),
 }
 
+// Match the spelling MySQL 8.4 prints in CHECK_CLAUSE so a renamed
+// column can be certified after an implicit commit. VARCHAR(p+1) bounds
+// the width. A biased ordinal has exactly p+1 digits, starts with 0 or
+// 1 and excludes zero, i.e. 0 < ordinal < 2 * 10^p.
+pub(super) fn mysql_wide_check(name: &str, precision: u8) -> String {
+    let zero = "0".repeat(usize::from(precision) + 1);
+    format!(
+        "(regexp_like({name},_utf8mb4'^[01][0-9]{{{precision}}}$') and ({name} > _utf8mb4'{zero}'))"
+    )
+}
+
 const UUID_LENGTH: usize = 36;
 const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
@@ -862,7 +873,7 @@ pub(super) fn column_definition(
             let limit = (crate::data::wide::offset(precision, scale)? as u128) * 2;
             let zero = "0".repeat(width);
             if mysql {
-                checks.push(format!("CHAR_LENGTH({name}) = {width} AND {name} REGEXP '^[0-9]+$' AND {name} > '{zero}' AND {name} < '{limit}'"));
+                checks.push(mysql_wide_check(&name, precision));
                 format!("VARCHAR({width}) COLLATE utf8mb4_0900_bin")
             } else {
                 checks.push(format!(

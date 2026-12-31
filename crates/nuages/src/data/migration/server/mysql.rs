@@ -454,6 +454,9 @@ fn check_matches(column: &Column, expr: &str) -> bool {
             expr == format!("({col} >= {n})")
                 || (n < 0 && expr == format!("({col} >= -({}))", n.unsigned_abs()))
         }),
+        Kind::WideDecimal { precision, .. } if !column.native => {
+            expr == super::plan::mysql_wide_check(&col, precision)
+        }
         Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. } => {
             // MySQL 8.4's CHECK_CLAUSE for the exact expressions emitted
             // by plan::column_definition, including the DECIMAL cast.

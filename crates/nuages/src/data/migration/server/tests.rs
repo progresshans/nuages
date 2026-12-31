@@ -917,6 +917,22 @@ async fn interrupt_transform(
                 }
             }
 
+            if matches!(stage, Stage::Rename)
+                && let super::Target::Transform { column, .. } = &batch.steps[0].target
+                && matches!(column.kind, crate::data::Kind::WideDecimal { .. })
+            {
+                let table = &migrations.ready()?.latest.models["literal.Quote"];
+                let name = super::plan::constraint(&table.name, &column.name);
+                let (_, original) = super::plan::definition(Dialect::MySql, table, column)?;
+                let original = original.unwrap();
+                let weaker = original.replace("[01]", "[02]");
+                assert_ne!(original, weaker);
+                for (check, valid) in [(weaker, false), (original, true)] {
+                    let sql = format!("ALTER TABLE literal_quote DROP CHECK {name}, ADD {check}");
+                    sqlx::query(AssertSqlSafe(sql)).execute(p).await?;
+                    assert_eq!(pool.migrate(migrations, "status").await.is_ok(), valid);
+                }
+            }
             if matches!(stage, Stage::Units)
                 && let super::Target::Transform { column, .. } = &batch.steps[0].target
                 && matches!(column.kind, crate::data::Kind::Decimal { .. })
