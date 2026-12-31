@@ -100,6 +100,31 @@ let page = products.page((1, 20)).await?;
 
 같은 경로에는 한 곳에서 자식 조회를 지정한다. 동일한 조회를 복제해서 다시 지정하면 한 번만 읽는다. 서로 다른 조건이나 범위를 지정하면 실행 전에 `Error::Invalid`를 반환한다. 분기한 조회는 다른 분기의 자식 조건을 바꾸지 않는다.
 
+## 이미 읽은 페이지에 미리보기와 집계 연결하기
+
+실행 전의 `with`와 `prefetch`는 경로를 고른다. `load_page`로 부모의 범위와 순서를 정한 뒤에는 `attach_preview`, `attach_summary`, `attach_children`을 사용해 실제 반환할 행을 만든다. 다음 페이지가 있는지 확인하기 위해 읽은 추가 행은 대상에 포함하지 않는다.
+
+[Board 토론 목록](../examples/board/examples/discussion/tags.rs)은 한 스냅샷에서 글과 댓글, 태그의 공개 범위를 각각 확인한다. 댓글은 게시글마다 최신 두 개만 보여주고 집계는 그 글의 보이는 댓글을 모두 센다.
+
+```rust
+let articles = CARDS.read(&mut report)?
+    .order_by(|row| row.id)
+    .load_page(number).await?;
+let comments = COMMENTS.read(&mut report)?.order_by(|row| row.id);
+let discussions = articles.attach_summary(
+    comments, Comment::POST, DigestReply::preview(2), Comment::ID.count(),
+    |_, article, comments, total| Ok(Discussion {
+        article, comments, comment_count: total.unwrap_or(0),
+    }),
+).await?;
+```
+
+- `attach_preview`는 공개된 부모 키와 기존 항목, 해당 부모의 자식 페이지를 변환 함수에 준다. `attach_summary`는 같은 자식 범위의 집계도 전달한다. 빈 그룹은 `None`, 보이는 그룹에서 SQL 집계만 NULL이면 `Some(None)`이다. 키가 공개되지 않은 부모는 `load_page`에서 거절한다.
+- `try_map`은 보이는 항목을 바꾸고 연결용 키와 페이지 순서를 보존한다. 오류가 있으면 일부 결과를 돌려주지 않는다. `into_rows()`는 구성한 항목만 담은 `Page<T>`, 기존 `into_page()`는 공개 키가 필요한 경우 `Page<(Id, T)>`를 반환한다.
+- [Shop 지출 순위](../examples/shop/src/spending.rs)는 저장 조회의 `RelatedPage::attach_children`으로 순위가 정해진 주문마다 품목을 묶는다. 변환 함수에 전달하는 것은 원래 선택한 행과 자식 목록뿐이다. 내부 연결 키는 노출하지 않는다.
+
+기존 `prefetch`, `prefetch_with`는 튜플 결과가 필요한 코드에서 계속 사용할 수 있다. 같은 일괄 조회를 거치므로 변환 함수가 행마다 추가 SQL을 실행할 필요는 없다.
+
 ## 자식의 일부 열만 선택하기
 
 ```rust

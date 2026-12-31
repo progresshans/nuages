@@ -24,6 +24,7 @@ tempfile.workspace = true
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 tokio.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
 [lib]

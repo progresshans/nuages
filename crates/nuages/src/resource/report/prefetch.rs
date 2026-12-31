@@ -254,17 +254,56 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
 }
 
 impl<M: Model, V> KeyedPage<M, V> {
+    /// Combine a public parent key, its current item and a bounded child
+    /// preview into a named item. The child scope checks visibility before
+    /// the callback. Fields removed by the row mask stay omitted.
+    pub async fn attach_preview<C: Model, U>(
+        self,
+        mut children: impl ReadScope<C>,
+        via: Column<C, impl Relation<M> + Store + 'static>,
+        preview: impl Into<ChildPreview<C>> + Send,
+        mut combine: impl FnMut(M::Id, V, Page<Value>) -> Result<U>,
+    ) -> Result<KeyedPage<M, U>> {
+        let mut pages = children.prefetch(via, self.keys(), preview).await?;
+        self.try_map(|key, row| combine(key, row, pages.remove(&key).ok_or(Error::Storage)?))
+    }
+
+    /// Attach a bounded preview and a reduction over all visible children.
+    /// An absent or hidden group yields `None`. A visible SQL NULL can be
+    /// `Some(None)`. Use the same snapshot for every contributing read.
+    pub async fn attach_summary<C: Model, A: Measures<C>, U>(
+        self,
+        mut children: impl ReadScope<C>,
+        via: Column<C, impl Relation<M> + Store + Send + 'static>,
+        preview: impl Into<ChildPreview<C>> + Send,
+        measures: A,
+        mut combine: impl FnMut(M::Id, V, Page<Value>, Option<A::Output>) -> Result<U>,
+    ) -> Result<KeyedPage<M, U>> {
+        let mut pages = children.prefetch(via, self.keys(), preview).await?;
+        let mut totals = children.aggregate_for(via, self.keys(), measures).await?;
+        self.try_map(|key, row| {
+            combine(
+                key,
+                row,
+                pages.remove(&key).ok_or(Error::Storage)?,
+                totals.remove(&key).ok_or(Error::Storage)?,
+            )
+        })
+    }
+
     /// Attach a bounded child page per visible parent, including any nested
     /// resources of the child. The source must register a nested reference
     /// back to this model. It independently checks each key's visibility.
     pub async fn prefetch<C: Model>(
         self,
-        mut children: impl ReadScope<C>,
+        children: impl ReadScope<C>,
         via: Column<C, impl Relation<M> + Store + 'static>,
         preview: impl Into<ChildPreview<C>> + Send,
     ) -> Result<KeyedPage<M, (V, Page<Value>)>> {
-        let mut pages = children.prefetch(via, self.keys(), preview).await?;
-        self.attach(|id| pages.remove(&id).ok_or(Error::Storage))
+        self.attach_preview(children, via, preview, |_, parent, items| {
+            Ok((parent, items))
+        })
+        .await
     }
 
     /// Pair previews with a reduction over all matching children, not just
@@ -272,18 +311,18 @@ impl<M: Model, V> KeyedPage<M, V> {
     /// group with a SQL NULL result retains its own optional output.
     pub async fn prefetch_with<C: Model, A: Measures<C>>(
         self,
-        mut children: impl ReadScope<C>,
+        children: impl ReadScope<C>,
         via: Column<C, impl Relation<M> + Store + Send + 'static>,
         preview: impl Into<ChildPreview<C>> + Send,
         measures: A,
     ) -> Result<KeyedPage<M, (V, (Page<Value>, Option<A::Output>))>> {
-        let mut pages = children.prefetch(via, self.keys(), preview).await?;
-        let mut totals = children.aggregate_for(via, self.keys(), measures).await?;
-        self.attach(|id| {
-            Ok((
-                pages.remove(&id).ok_or(Error::Storage)?,
-                totals.remove(&id).ok_or(Error::Storage)?,
-            ))
-        })
+        self.attach_summary(
+            children,
+            via,
+            preview,
+            measures,
+            |_, parent, items, total| Ok((parent, (items, total))),
+        )
+        .await
     }
 }
