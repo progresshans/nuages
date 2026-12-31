@@ -702,11 +702,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     if let Some(value) = filter_value(values, field, name, blank.is_some(), raw)? {
                         inputs.required.push(field);
-                        filters.push(if blank.is_some() && value == "" {
-                            Filter::exact_text(field, "")?
-                        } else {
-                            Filter::eq(field, value)?
-                        });
+                        // An empty blob is a byte literal. Only an empty
+                        // stored string must bypass text normalization.
+                        filters.push(
+                            if field.kind == Kind::Text && blank.is_some() && value == "" {
+                                Filter::exact_text(field, "")?
+                            } else {
+                                Filter::eq(field, value)?
+                            },
+                        );
                     }
                 }
             }
@@ -782,11 +786,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 description["nullable"] = field.nullable.into();
                 description["kind"] = match field.kind {
                     Kind::Bool => "bool",
-                    Kind::Text => "text",
+                    Kind::Text | Kind::Binary => "text",
                     Kind::Date => "date",
                     Kind::LocalTime => "time",
                     Kind::UtcDateTime => "instant",
-                    Kind::Decimal { .. } => "decimal",
+                    Kind::Decimal { .. } | Kind::WideDecimal { .. } | Kind::Float => "decimal",
                     Kind::UuidKey | Kind::UuidRef => "uuid",
                     _ => "integer",
                 }

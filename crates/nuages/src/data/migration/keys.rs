@@ -119,6 +119,7 @@ impl Table {
                     | Kind::LocalTime
                     | Kind::UtcDateTime
                     | Kind::Decimal { .. }
+                    | Kind::WideDecimal { .. }
             ) {
                 return Err(Error::Schema(format!(
                     "column uniqueness requires an ordinary scalar field on {model}.{}",

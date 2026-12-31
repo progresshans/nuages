@@ -336,6 +336,47 @@ const SLUG_PATTERN: &str = "^[A-Za-z0-9_-]+$";
 const WEB_URL_PATTERN: &str =
     r"^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\\s@/?#:]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?(?:[/?#]|$)";
 
+// Built-in wire types carry only their format in a typed JSON route.
+// Model fields add their own choices, length, blank and direction rules.
+pub(crate) fn text_constraints(
+    result: &mut Value,
+    format: Option<crate::data::TextFormat>,
+    read: bool,
+    nullable: bool,
+) {
+    use crate::data::TextFormat;
+    match format {
+        Some(TextFormat::Uuid) => {
+            result["format"] = "uuid".into();
+            result["pattern"] =
+                "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$".into();
+        }
+        Some(TextFormat::IpAddr) => {
+            result["anyOf"] = json!([{"format":"ipv4"},{"format":"ipv6"},{"type":"null"}]);
+            result["x-canonical-ip"] = true.into();
+        }
+        Some(TextFormat::UnicodeSlug) => result["x-unicode-slug"] = true.into(),
+        Some(TextFormat::FilePath) => result["x-relative-file-path"] = true.into(),
+        Some(TextFormat::Email) => result["format"] = "email".into(),
+        Some(TextFormat::Slug) => result["pattern"] = SLUG_PATTERN.into(),
+        Some(TextFormat::Url) => {
+            result["format"] = "iri".into();
+            result["pattern"] = WEB_URL_PATTERN.into();
+        }
+        Some(TextFormat::Choices(choices)) if read => {
+            let mut values = choices
+                .iter()
+                .map(|(wire, _)| json!(wire))
+                .collect::<Vec<_>>();
+            if nullable {
+                values.push(Value::Null);
+            }
+            result["enum"] = values.into();
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
         Kind::Ref | Kind::UuidRef if read && !field.related.is_empty() => {
@@ -357,37 +398,7 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
         }
     }
     if field.kind == Kind::Text {
-        use crate::data::TextFormat;
-        match field.text_format {
-            Some(TextFormat::Uuid) => {
-                result["format"] = "uuid".into();
-                result["pattern"] =
-                    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$".into();
-            }
-            Some(TextFormat::IpAddr) => {
-                result["anyOf"] = json!([{"format":"ipv4"},{"format":"ipv6"},{"type":"null"}]);
-                result["x-canonical-ip"] = true.into();
-            }
-            Some(TextFormat::UnicodeSlug) => result["x-unicode-slug"] = true.into(),
-            Some(TextFormat::FilePath) => result["x-relative-file-path"] = true.into(),
-            Some(TextFormat::Email) => result["format"] = "email".into(),
-            Some(TextFormat::Slug) => result["pattern"] = SLUG_PATTERN.into(),
-            Some(TextFormat::Url) => {
-                result["format"] = "iri".into();
-                result["pattern"] = WEB_URL_PATTERN.into();
-            }
-            Some(TextFormat::Choices(choices)) if read => {
-                let mut values = choices
-                    .iter()
-                    .map(|(wire, _)| json!(wire))
-                    .collect::<Vec<_>>();
-                if field.nullable {
-                    values.push(Value::Null);
-                }
-                result["enum"] = values.into();
-            }
-            _ => {}
-        }
+        text_constraints(&mut result, field.text_format, read, field.nullable);
         if let Some(limit) = field.max_len {
             result["maxLength"] = limit.into();
         }
