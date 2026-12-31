@@ -5,13 +5,18 @@ use super::{FieldPath, Path, relations, wrap};
 use crate::{
     Error, Result,
     data::{
-        Entity, Field, Kind, Model, Ordered, Projected,
+        Entity, Field, Json, Kind, Model, Ordered, Projected, Scalar,
         query::{Expr, Filter, Order, SortDirection},
     },
 };
 use std::{marker::PhantomData, sync::Arc};
 
-type Bind = fn(&'static Field, &str, bool) -> Result<Arc<Expr>>;
+enum Match<'a> {
+    Contains(&'a str),
+    Exact(Json),
+}
+
+type Bind = fn(&'static Field, Match<'_>) -> Result<Arc<Expr>>;
 
 pub(crate) struct LabelPath {
     table: &'static str,
@@ -54,11 +59,16 @@ impl LabelPath {
             via: edge.via,
             label,
             order: path.asc().erased(),
-            bind: |field, value, exact| {
-                let test = if exact {
-                    Filter::<P::Target>::exact_text(field, value)?
-                } else {
-                    Filter::<P::Target>::contains(field, value)?
+            bind: |field, term| {
+                let test = match term {
+                    Match::Contains(value) => Filter::<P::Target>::contains(field, value)?,
+                    // Match FieldPath::is_null. A missing parent makes a
+                    // non-null target column nullable along this path.
+                    Match::Exact(Json::Null) => Filter::new(Expr::Eq(field, Scalar::Null)),
+                    Match::Exact(Json::String(s)) if s.is_empty() => {
+                        Filter::<P::Target>::exact_text(field, "")?
+                    }
+                    Match::Exact(value) => Filter::<P::Target>::eq(field, value)?,
                 };
                 Ok(wrap::<P>(test).0)
             },
@@ -77,9 +87,27 @@ impl LabelPath {
         Ok(())
     }
 
-    pub(crate) fn search<M: Model>(&self, value: &str, exact: bool) -> Result<Filter<M>> {
+    pub(crate) fn nullable(&self) -> bool {
+        self.via.nullable || self.label.nullable
+    }
+
+    pub(crate) fn search<M: Model>(&self, value: &str) -> Result<Filter<M>> {
         self.check::<M>()?;
-        Ok(Filter((self.bind)(self.label, value, exact)?, PhantomData))
+        Ok(Filter(
+            (self.bind)(self.label, Match::Contains(value))?,
+            PhantomData,
+        ))
+    }
+
+    pub(crate) fn exact<M: Model>(&self, value: Json) -> Result<Filter<M>> {
+        self.check::<M>()?;
+        if value.is_null() && !self.nullable() {
+            return Err(Error::Invalid("non-null relationship"));
+        }
+        Ok(Filter(
+            (self.bind)(self.label, Match::Exact(value))?,
+            PhantomData,
+        ))
     }
 
     pub(crate) fn order<M: Model>(&self, descending: bool) -> Result<Order<M>> {

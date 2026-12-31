@@ -81,6 +81,8 @@ site.register::<Category>().list(|c| c.name);
 
 `related`는 목록과 상세에 분류 이름을 추가한다. `?q=Books`는 제목 또는 분류 이름에서 문자열을 찾고 `?category=Books`는 분류 이름 전체를 비교한다. `?sort=category`와 `?sort=-category`는 이름으로 정렬한다. SQL에서 조건과 순서를 적용하고 페이지가 결정된 뒤 그 페이지의 고유 분류 키를 묶어 표시할 이름을 읽는다. 분류가 없는 상품도 목록에 남는다.
 
+`?category=`는 필터를 해제한다. `?category:blank=empty`는 분류 이름이 빈 문자열인 상품을 찾는다. 분류 참조나 이름이 NULL을 허용하면 `?category:blank=null`로 분류가 없거나 이름이 NULL인 상품을 함께 찾을 수 있다. 이름과 빈 값 조건을 동시에 지정하면 400을 반환한다.
+
 편집기 두 개를 등록한 뒤 각 모델에 조회 권한을 부여한다. 두 권한 중 하나라도 없으면 목록·검색·필터·정렬·상세를 포함한 해당 상품 관리 화면 전체가 열리지 않는다. 참조한 열을 대상 편집기 목록에서 제외하거나 비공개 필드를 지정하면 구성 단계에서 거부한다. 등록 순서는 자유롭다.
 
 이 선언은 한 외래키로 도달하는 일반 문자열 열을 사용한다. 관계 선택 입력을 추가하거나 JSON API의 필드를 바꾸지 않는다. 조직, 동적 행 정책이나 선택 가능한 대상 목록이 필요하면 기존 `Resource`의 `membership`, `nested`와 `picker`를 사용한다. [권한 회수와 일괄 읽기 검증](../crates/nuages/tests/storage/admin/standalone/references.rs)

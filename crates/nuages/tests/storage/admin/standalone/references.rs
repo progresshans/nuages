@@ -6,7 +6,7 @@ use nuages::{data::measure_queries, prelude::*};
 #[model(name = "desk.Category", table = "editor_category")]
 struct Category {
     id: Key<Self>,
-    name: String,
+    name: Option<String>,
     #[column(private)]
     confidential: Option<String>,
 }
@@ -43,12 +43,12 @@ async fn related_text_honors_grants_and_never_fetches_per_product() -> Result<()
         .await?;
     let zulu = app
         .scope(Category::create([
-            Category::NAME.set("Zulu".into()),
+            Category::NAME.set(Some("Zulu".into())),
             Category::CONFIDENTIAL.set(Some("staff secret".into())),
         ]))
         .await?;
     let amber = app
-        .scope(Category::create([Category::NAME.set("Amber".into())]))
+        .scope(Category::create([Category::NAME.set(Some("Amber".into()))]))
         .await?;
     for (name, id) in [
         ("Journal", Some(zulu.id)),
@@ -71,6 +71,8 @@ async fn related_text_honors_grants_and_never_fetches_per_product() -> Result<()
         "/desk/1/",
         "/desk/?q=Zulu",
         "/desk/?category=Amber",
+        "/desk/?category:blank=null",
+        "/desk/?category:blank=empty",
         "/desk/?sort=category",
     ] {
         denied.get(path).await?.expect_status(403);
@@ -107,6 +109,47 @@ async fn related_text_honors_grants_and_never_fetches_per_product() -> Result<()
     assert!(!local.text()?.contains("Journal"));
     let wrong = staff.get("/desk/?category=mbe").await?.expect_status(200);
     assert!(!wrong.text()?.contains("Pens"));
+    for (name, label) in [("Binder", None), ("Bookends", Some(String::new()))] {
+        let category = app
+            .scope(Category::create([Category::NAME.set(label)]))
+            .await?;
+        app.scope(Product::create([
+            Product::TITLE.set(name.into()),
+            Product::CATEGORY.set(Some(Ref::new(category.id))),
+        ]))
+        .await?;
+    }
+    // Use the same ORM path against a missing target, a present target with
+    // NULL text, and one with an empty string. Never coalesce the last two.
+    let missing = Product::filter(|p| p.category.name.is_null());
+    assert_eq!(app.scope(missing.clone().count()).await?, 2);
+    assert_eq!(
+        app.scope(missing.filter(|p| p.category.is_not_null()).one())
+            .await?
+            .title,
+        "Binder"
+    );
+    let empty = Product::filter(|p| p.category.name.eq(Some(String::new())));
+    assert_eq!(app.scope(empty.one()).await?.title, "Bookends");
+    let missing = staff
+        .get("/desk/?category:blank=null")
+        .await?
+        .expect_status(200);
+    let html = missing.text()?;
+    assert!(html.contains("Binder") && html.contains("Unassigned"));
+    assert!(html.contains("name=\"category:blank\"") && !html.contains("Bookends"));
+    let empty = staff
+        .get("/desk/?category:blank=empty")
+        .await?
+        .expect_status(200);
+    let html = empty.text()?;
+    assert!(html.contains("Bookends") && !html.contains("Binder") && !html.contains("Unassigned"));
+    for path in [
+        "/desk/?category=Amber&category:blank=empty",
+        "/desk/?category:blank=unknown",
+    ] {
+        staff.get(path).await?.expect_status(400);
+    }
     staff
         .get("/desk/?sort=confidential")
         .await?

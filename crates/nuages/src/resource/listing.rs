@@ -583,7 +583,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         let mut terms = fields
                             .iter()
                             .map(|search| search.filter::<M, Site>(raw))
-                            .chain(controls.related.iter().map(|r| r.path.search(raw, false)));
+                            .chain(controls.related.iter().map(|r| r.path.search(raw)));
                         let mut predicate = terms.next().ok_or(Error::Forbidden)??;
                         for term in terms {
                             predicate = predicate.or(term?);
@@ -593,9 +593,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                 }
                 key => {
-                    if let Some(reference) = controls.reference(key) {
-                        if !raw.is_empty() {
-                            filters.push(reference.path.search(raw, true)?);
+                    let blank = key.strip_suffix(":blank");
+                    let name = blank.unwrap_or(key);
+                    if let Some(reference) = controls.reference(name) {
+                        let mut label = reference.path.label.clone();
+                        label.nullable = reference.path.nullable();
+                        if let Some(value) =
+                            filter_value(values, &label, name, blank.is_some(), raw)?
+                        {
+                            filters.push(reference.path.exact(value)?);
                         }
                         continue;
                     }
@@ -609,8 +615,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         }
                         continue;
                     }
-                    let blank = key.strip_suffix(":blank");
-                    let name = blank.unwrap_or(key);
                     let field = controls
                         .filters
                         .iter()
@@ -721,9 +725,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }));
         filters.extend(controls.related.iter().map(|r| {
             let f = r.path.via;
+            let key = format!("{}:blank", f.name);
             json!({
                 "name": f.name, "key": f.name, "label": f.label,
-                "kind": "text", "value": ctx.query.get(f.name)
+                "kind": "text", "value": ctx.query.get(f.name),
+                "nullable": r.path.nullable(), "blank_name":key, "blank":ctx.query.get(&key)
             })
         }));
         let sort = ctx.query.get("sort").and_then(Value::as_str).unwrap_or("");

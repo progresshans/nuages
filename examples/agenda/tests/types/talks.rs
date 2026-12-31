@@ -46,6 +46,10 @@ async fn reconciliation(
     receipt: &Value,
     report: &str,
 ) -> Result<()> {
+    async fn screen(client: &mut Client, path: &str) -> Result<String> {
+        let response = client.get(path).await?.expect_status(200);
+        Ok(response.text()?.replace("&#x2f;", "/"))
+    }
     const GROUP: &str = "admission_readers";
     const LIST: &str = "/admin/admissions/";
     let detail = format!("{LIST}{}/", receipt["id"].as_str().unwrap());
@@ -61,7 +65,7 @@ async fn reconciliation(
     // Neither the scanner role nor admission access alone can infer titles
     // through the directory, a guessed URL, or query controls.
     for client in [desk, &mut missing_talk] {
-        assert!(!client.get("/admin/").await?.text()?.contains(LIST));
+        assert!(!screen(client, "/admin/").await?.contains(LIST));
         for path in [LIST, &detail, &history, &search, &filtered, &sorted] {
             client.get(path).await?.expect_status(403);
         }
@@ -69,22 +73,22 @@ async fn reconciliation(
 
     auth.set_permission(GROUP, "agenda.Talk.view", true).await?;
     let mut reader = user.login().await?;
-    assert!(reader.get("/admin/").await?.text()?.contains(LIST));
+    assert!(screen(&mut reader, "/admin/").await?.contains(LIST));
     reader.get(report).await?.expect_status(403);
-    let all = reader.get(&sorted).await?.expect_status(200);
-    let html = all.text()?;
+    let html = screen(&mut reader, &sorted).await?;
     assert!(html.find("Duet").unwrap() < html.find("Opening").unwrap());
     assert!(!html.contains("badge") && !html.contains("returning"));
     for path in [&detail, &search, &filtered] {
-        let response = reader.get(path).await?.expect_status(200);
-        let html = response.text()?;
+        let html = screen(&mut reader, path).await?;
         assert!(html.contains("Opening") && html.contains("19.99"));
         assert!(!html.contains("Duet") && !html.contains("Other talk"));
         assert!(!html.contains("badge") && !html.contains("returning"));
     }
-    let changes = reader.get(&history).await?.expect_status(200);
-    assert!(!changes.text()?.contains("badge") && !changes.text()?.contains("returning"));
-    for key in ["badge=returning", "sort=badge"] {
+    let changes = screen(&mut reader, &history).await?;
+    assert!(!changes.contains("badge") && !changes.contains("returning"));
+    let by_badge = screen(&mut reader, &format!("{LIST}?q=returning")).await?;
+    assert!(!by_badge.contains(&detail) && !by_badge.contains("19.99"));
+    for key in ["badge=returning", "sort=badge", "talk:blank=null"] {
         reader
             .get(&format!("{LIST}?{key}"))
             .await?
