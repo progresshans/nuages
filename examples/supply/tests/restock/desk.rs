@@ -1,6 +1,6 @@
 //! Use the same database, staff sessions and movement ledger as the portable
 //! stock tests. An inventory editor can count stock without managing purchases.
-use super::{Application, CSV, Client, QUEUE, Result, json};
+use super::{Application, CSV, Client, DEMAND, QUEUE, Result, json};
 
 #[path = "grants.rs"]
 mod grants;
@@ -25,6 +25,7 @@ async fn visibility(manager: &mut Client, reader: &mut Client, id: &str) -> Resu
     .await?;
     assert!(page.contains("Sturdy tray") && page.contains("부족 수량") && page.contains(">7<"));
     assert!(page.contains("name=\"low\"") && page.contains(PENDING));
+    assert!(page.contains(DEMAND));
     assert_eq!(
         manager
             .get(PENDING)
@@ -43,6 +44,7 @@ async fn visibility(manager: &mut Client, reader: &mut Client, id: &str) -> Resu
     let page = html(reader, "/admin/inventory/?q=tray").await?;
     assert!(page.contains("Sturdy tray") && page.contains("Large tray"));
     assert!(!page.contains("name=\"low\"") && !page.contains(PENDING));
+    assert!(!page.contains(DEMAND));
     assert!(
         !html(reader, "/admin/inventory/?q=BIN-73")
             .await?
@@ -50,6 +52,7 @@ async fn visibility(manager: &mut Client, reader: &mut Client, id: &str) -> Resu
     );
     for path in [
         PENDING,
+        DEMAND,
         "/admin/inventory/?low=true",
         "/admin/inventory/?low=",
     ] {
@@ -100,6 +103,10 @@ async fn approvals(
     }
     let first = ids[0];
     let second = ids[1];
+    let demand = html(manager, DEMAND).await?;
+    assert!(demand.contains(&format!(r#"data-product="{product}" data-count="2""#)));
+    assert!(demand.find("Sturdy tray").unwrap() < demand.find("Large tray").unwrap());
+    assert!(!demand.contains(">East<") && !demand.contains(">West<"));
     let stale = format!("/api/purchases/{second}/");
     manager
         .patch_json(&stale, json!({"version":1,"quantity":"12"}))
@@ -123,6 +130,8 @@ async fn approvals(
     assert_eq!(log.len(), 2);
     assert_eq!(log[1].action, "edit");
     assert_eq!(manager.get(&stale).await?.json()?["status"], "pending");
+    let demand = html(manager, DEMAND).await?;
+    assert!(demand.contains(&format!(r#"data-product="{product}" data-count="1""#)));
     Ok(())
 }
 

@@ -32,7 +32,7 @@ mod presentation;
 pub use presentation::Editorial;
 mod read;
 mod report;
-pub use report::{ResourceHandle, ResourceQuery};
+pub use report::{RelatedCount, ResourceHandle, ResourceQuery};
 mod scope;
 pub use scope::{PageRequest, ReadRange, ReadScope};
 mod tasks;

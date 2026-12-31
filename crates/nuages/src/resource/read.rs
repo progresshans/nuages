@@ -636,6 +636,37 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             .await
     }
 
+    /// Page an authorized staff report by a visible related count, with
+    /// matching parents retained even when the count is zero. Both models
+    /// require compatible unscoped admin access on the same request. Only
+    /// row-independent inputs can participate in the SQL ranking.
+    pub async fn rank_by_count<C, R, ChildSite, S>(
+        &self,
+        count: super::RelatedCount<C, R, ChildSite>,
+        select: impl FnOnce(&M::Columns) -> S,
+        page: impl Into<PageRequest> + Send,
+    ) -> Result<Page<(S::Output, i64)>>
+    where
+        M: crate::data::HasColumns,
+        C: Policy<ChildSite>,
+        ChildSite: 'static,
+        R: Relation<M> + Store + 'static,
+        S: Columns<M>,
+    {
+        let view = self.source.view;
+        if view.admin_columns.is_none() {
+            return Err(Error::Forbidden);
+        }
+        let columns = select(M::cols());
+        crate::data::current::independent()?;
+        let member = view.member.as_ref().ok_or(Error::Forbidden)?;
+        let mut tx = member.lock().await;
+        let parents = self.prepare(tx.connection_mut()).await?;
+        parents
+            .rank_by_count(&mut tx, count, columns, page.into())
+            .await
+    }
+
     pub(super) async fn project_values<S: Columns<M>>(
         &self,
         columns: S,
