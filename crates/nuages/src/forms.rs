@@ -274,6 +274,16 @@ impl Input {
             },
         )
     }
+    /// A decimal string with up to 38 digits including the fraction.
+    pub fn wide_decimal<const P: u8, const S: u8>(name: &'static str) -> Self {
+        Self::new(
+            name,
+            Kind::WideDecimal {
+                precision: P,
+                scale: S,
+            },
+        )
+    }
     /// Show plain text next to the control and in the request description.
     pub fn help(mut self, text: &'static str) -> Self {
         self.control.help = Some(text);
@@ -511,7 +521,8 @@ impl Input {
                 || !f.readable)
                 && f.kind != Kind::Text)
             || (!f.readable && (self.trim || f.multiline || f.nullable))
-            || (matches!(f.kind, Kind::Decimal { .. }) && f.kind.encoded_range().is_err())
+            || (matches!(f.kind, Kind::Decimal { .. } | Kind::WideDecimal { .. })
+                && !f.kind.valid_decimal())
         {
             return Err(Error::Schema(format!(
                 "invalid form options for {}",

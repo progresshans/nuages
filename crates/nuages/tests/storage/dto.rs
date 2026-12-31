@@ -309,3 +309,71 @@ fn route_uses_the_same_documents_for_openapi() -> Result<()> {
 mod references;
 #[cfg(feature = "sqlite")]
 mod typed;
+
+#[test]
+fn typed_routes_share_new_model_wire_types_and_decimal_limits() -> Result<()> {
+    #[derive(Deserialize, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Offer {
+        user: OneToOne<User>,
+        amount: WideDecimal<38, 12>,
+        token: Uuid,
+        packet: Binary,
+        delay: TimeDelta,
+        email: Email,
+        page: Url,
+        section: Slug,
+        topic: UnicodeSlug,
+        template: FilePath,
+        tags: PgArray<i64>,
+        sizes: PgRange<i32>,
+    }
+
+    let input = json!({
+        "user":"1", "amount":"12345678901234567890123456.5",
+        "packet":"00ff", "delay":"-1", "email":"shop@example.com", "page":"https://example.com/",
+        "token":"01234567-89ab-4cde-8fab-0123456789ab", "section":"books", "topic":"도서",
+        "template":"offers/new.html", "tags":["9007199254740993"], "sizes":[2, 5]
+    });
+    let accepts = jsonschema::draft202012::new(&dto::request::<Offer>()).unwrap();
+    let emits = jsonschema::draft202012::new(&dto::response::<Offer>()).unwrap();
+    assert!(accepts.is_valid(&input));
+    assert!(!emits.is_valid(&input));
+    let offer: Offer = serde_json::from_value(input.clone())?;
+    let output = serde_json::to_value(offer)?;
+    assert_eq!(output["amount"], "12345678901234567890123456.500000000000");
+    assert_eq!(output["tags"], input["tags"]);
+    assert!(emits.is_valid(&output));
+    for (name, value) in [
+        ("amount", json!("123456789012345678901234567.00")),
+        ("user", json!(1)),
+        ("tags", json!([1])),
+        ("sizes", json!(["2", "5"])),
+        ("packet", json!("f")),
+        ("delay", json!(-1)),
+        ("section", json!("a/b")),
+    ] {
+        let mut invalid = input.clone();
+        invalid[name] = value;
+        assert!(!accepts.is_valid(&invalid), "{name}");
+        assert!(serde_json::from_value::<Offer>(invalid).is_err(), "{name}");
+    }
+
+    let form = Form::new().field(Input::wide_decimal::<38, 12>("amount").non_negative());
+    assert_eq!(form.schema()?["properties"]["amount"]["x-precision"], 38);
+    form.encoded(b"amount=12345678901234567890123456.500000000001")?;
+    assert!(form.json(br#"{"amount":"-0.000000000001"}"#).is_err());
+    assert!(
+        Form::new()
+            .field(Input::wide_decimal::<39, 0>("bad"))
+            .schema()
+            .is_err()
+    );
+    assert!(
+        Form::new()
+            .field(Input::wide_decimal::<1, 2>("bad"))
+            .schema()
+            .is_err()
+    );
+    Ok(())
+}

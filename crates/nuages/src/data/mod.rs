@@ -396,6 +396,15 @@ impl Kind {
         )
     }
 
+    /// Validate the declaration without treating i128 units as i64 bounds.
+    pub(crate) fn valid_decimal(self) -> bool {
+        match self {
+            Self::Decimal { precision, scale } => decimal::limit(precision, scale).is_ok(),
+            Self::WideDecimal { precision, scale } => wide::offset(precision, scale).is_ok(),
+            _ => false,
+        }
+    }
+
     /// Inclusive storage bounds for values encoded as signed integers.
     /// Both schema editors use these limits when replaying history.
     pub(crate) fn encoded_range(self) -> Result<(i64, i64)> {
