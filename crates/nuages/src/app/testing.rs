@@ -1,6 +1,6 @@
 //! Disposable current-schema fixtures, without the CLI's environment loading.
 use super::{App, Application, Database, Error, Path, PathBuf, Project, Result};
-use crate::{Permission, client::Client, resource::Policy};
+use crate::{Permission, client::Client, data::Model};
 
 /// A real running application backed by a private temporary SQLite project.
 /// Borrows as [Application] for `client()`, `test_user()`, `test_staff()`,
@@ -87,7 +87,7 @@ impl TestApp {
 
     /// Create and sign in a new account using [Application::test_staff].
     /// Grants apply to this model only. No organization membership is added.
-    pub async fn staff<M: Policy>(&self, username: &str, grants: &[Permission]) -> Result<Client> {
+    pub async fn staff<M: Model>(&self, username: &str, grants: &[Permission]) -> Result<Client> {
         self.test_staff::<M>(username, grants).await?.login().await
     }
 
