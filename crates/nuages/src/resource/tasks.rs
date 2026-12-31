@@ -74,7 +74,19 @@ impl<M: Policy<Site>, Site: 'static> ResourceReader for Resource<M, Site> {
             if !Self::access(Some(actor), Some(&row)).hidden.is_empty() {
                 return Err(Error::Forbidden);
             }
-            Ok(Box::new(row) as Box<dyn Any + Send>)
+            if let Some(cb) = self.callbacks().iter().find(|cb| cb.slug == action) {
+                let fields = Self::access(Some(actor), Some(&row));
+                if !self.callback_access(actor, cb) || !self.callback_row(actor, cb, &row, &fields)
+                {
+                    return Err(Error::Forbidden);
+                }
+            }
+            let row = Box::new(row) as Box<dyn Any + Send>;
+            if let Some(owner) = &self.standalone {
+                (owner.task_row)(row)
+            } else {
+                Ok(row)
+            }
         })
     }
 }

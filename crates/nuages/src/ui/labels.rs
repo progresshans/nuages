@@ -331,6 +331,8 @@ fn text(key: &str, english: bool) -> &str {
         "publish_selected" => ("선택한 초안 게시", "Publish selected"),
         "run" => ("실행", "Run"),
         "run_selected" => ("선택 항목 실행", "Run on selected records"),
+        "all_matching" => ("검색 결과 전체", "All matching records"),
+        "confirm_action" => ("작업 확인", "Confirm action"),
         "selected" => ("선택한 항목", "Selected records"),
         "select_records" => (
             "작업할 항목을 선택하세요.",

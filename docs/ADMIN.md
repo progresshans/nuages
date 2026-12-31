@@ -132,9 +132,56 @@ auth.set_model_permissions::<Book>(
 
 [직원별 권한](SECURITY.md#직원별-권한을-지정하는-방법)에서 저장된 권한과 화면별로 쓸 수 있는 기본 작업을 구분한다. 모델의 등록 이름을 변경했다면 [기존 관리자 이력](UPGRADING.md#모델-이름을-바꾼-뒤-관리자-이력-확인하기)도 원래 이름으로 확인한다.
 
-이 편집기는 모델별 직원 권한을 적용하며 공개 API에 정의한 행 범위를 상속하지 않는다. 기존 `.mount(...)`가 보호한 모델에는 그 리소스의 `.admin(...)`을 사용한다. 독립 관리자를 함께 등록해 기존 정책을 우회하는 구성은 등록 순서와 관계없이 거부한다. 조직이 필수인 모델에는 `.membership(...)`을 지정한 리소스와 조직별 사이트를 사용한다. 기존 맞춤 편집과 업무 전이는 그대로 유지할 수 있다. [등록·권한·이력·UUID 검증](../crates/nuages/tests/storage/admin/standalone.rs)
+이 편집기는 모델별 직원 권한을 적용하며 공개 API에 정의한 행 범위를 상속하지 않는다. 기존 `.mount(...)`가 보호한 모델에는 `admin.resource(BOOKS)` 또는 그 리소스의 `.admin(...)`을 사용한다. 독립 관리자를 함께 등록해 기존 정책을 우회하는 구성은 등록 순서와 관계없이 거부한다. 조직이 필수인 모델에는 `.membership(...)`을 지정한 리소스와 조직별 사이트를 사용한다. 기존 맞춤 편집과 업무 전이는 그대로 유지할 수 있다. [등록·권한·이력·UUID 검증](../crates/nuages/tests/storage/admin/standalone.rs)
 
 외래키의 `Cascade`와 `SetNull`은 원래 모델에서 선언한 대로 DB가 실행한다. 독립 관리자는 직원이 명시적으로 수행한 작업을 기록한다. DB가 연쇄적으로 처리한 자식 행마다 권한을 검사하거나 별도 이력을 생성하지 않는다. 자식마다 필수 감사 또는 별도 변경 권한이 필요한 경우에는 자식의 `Restrict`와 명시적인 업무 명령을 사용한다. 보호된 자식이나 필수 감사 대상에 자동 삭제·참조 해제를 선언하면 기존과 같이 앱 구성 때 거부한다.
+
+## 선택한 행에 일반 함수 실행하기
+
+게시 승인처럼 API와 운영 화면이 함께 쓰는 상태 변경에는 기존 `Resource::action`을 쓸 수 있다. 직원만 실행하는 업무는 `admin.rs`에서 함수로 등록한다. 다음 예의 `Item`은 `archived: bool`을 수정할 수 있는 모델이다.
+
+```rust
+pub fn register(admin: &mut AdminSite) {
+    admin.register::<Item>().action("archive", archive);
+}
+
+async fn archive(items: AdminSelection<Item>) -> Result<AdminResult> {
+    items.update(|i| i.archived.set(true))
+}
+```
+
+선택한 행 전체를 함수에 한 번 전달한다. `items.ids()`는 검사한 모델 키를 키 순서로 제공한다. `items.values(|i| (i.title, i.archived))?`는 선택한 행에서 이미 읽은 지역 열을 같은 순서로 반환한다. 화면에 없거나 한 행이라도 가려진 열, 관계 키를 요청하면 거절한다. 이 두 연산은 SQL을 더 실행하지 않는다.
+
+`update`는 저장할 상수 대입 한 개 또는 여러 개를 반환한다. 프레임워크가 함수가 성공한 뒤에 실제 변경을 수행하므로 `update`에는 별도 `.await`가 없다. 액션의 이름은 함수 이름을 바꾸어도 URL과 변경 이력이 유지되도록 명시한다. 공개 API와 OpenAPI에는 작업 경로를 만들지 않는다.
+
+### 확인 화면과 입력
+
+```rust
+admin.resource(ITEMS).action_with(
+    AdminAction::new("restore", restore)
+        .label("복원")
+        .permit(|actor| actor.can("archive.restore"))
+        .on_detail()
+        .allow_all()
+        .confirm("선택한 항목을 복원할까요?")
+        .form(Form::new().field(Input::text("reason").required())),
+);
+
+async fn restore(mut items: AdminSelection<Item>) -> Result<AdminResult> {
+    let reason = items.input().text("reason")?.to_owned();
+    items.insert(Log::TITLE.set(reason)).await?;
+    Ok(items.update(|i| i.archived.set(false))?.message("복원했습니다."))
+}
+```
+
+- 기본은 목록의 체크한 행이다. `.on_detail()`은 상세와 수정 화면에도 저장된 한 건의 실행 버튼을 넣고, `.detail_only()`는 목록을 제외한다. 수정 중인 폼의 미저장 필드는 전송하지 않는다.
+- `.allow_all()`은 현재 검색·필터에 맞는 모든 페이지를 한 번에 선택할 수 있게 한다. 선택 전체의 키와 버전을 확인한 뒤 다시 조회해 변경되면 거절한다. 이 옵션은 모든 대상 행을 메모리에 올리고 쓰기에서 한 트랜잭션 동안 잠근다. 규모가 큰 업무는 조건을 좁히거나 별도 배치 작업으로 나눈다.
+- `.confirm(...)`과 `.form(...)`은 실행 전에 한 단계를 더 표시한다. 일반 폼의 단일 값 입력과 검증을 재사용한다. 전송용 `selected`, `across`, `confirmed`, `version`, `csrf`는 입력 이름으로 쓸 수 없다. 확인 화면에 표시한 대상은 현재 계정의 세션과 경로에 묶인다. `Revision`이 없는 모델은 버전 충돌을 감지할 수 없으며 잠근 시점의 값으로 처리한다.
+- 쓰기는 현재 직원과 조직, 화면, 행별 수정 권한, 입력 필드 규칙과 버전을 다시 확인한다. `.permit(...)`은 기존 권한에 조건을 더한다. 작업 함수가 보조 저장 모델에 `insert`한 행, 기존 편집 처리기, 대상별 이력과 큐 등록은 한 번에 확정하거나 함께 취소한다. 별도 연결에서 모델을 쓰거나 외부 통신을 실행하지 않는다.
+- `items.after_commit(...)`은 성공 뒤 로컬에서 실행할 일에 사용한다. `AdminAction::enqueue(task_key)`는 버전이 있는 대상마다 [작업 큐](TASKS.md)에 현재 리비전의 참조를 등록한다. 작업자는 읽기 전에 현재 자격을 재확인한다.
+- `.read_only()`는 조회 권한과 읽기 스냅샷만 사용한다. [Board의 제목 다운로드](../examples/board/src/admin.rs)는 선택한 업무 값과 `items.respond(Response::json_attachment(...)?)`로 파일을 반환한다. `items.success(...)`는 결과 메시지와 함께 목록으로 돌아간다. `items.respond(Response::redirect(...)?)`도 가능하다.
+
+[선택·충돌·롤백과 큐 검사](../crates/nuages/tests/storage/admin/functions.rs) · [Board 브라우저 흐름](../examples/board/tests/flows/html.rs)
 
 ## 직원용 조회 화면과 내려받기
 
