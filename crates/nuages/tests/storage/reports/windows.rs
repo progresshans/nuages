@@ -186,25 +186,27 @@ async fn ranked_collections(tx: &mut Transaction, talks: &QuerySet<Talk>) -> Res
     for number in [1, 2] {
         let expected = tx.ranked_page(tied(), number, 2).await?;
         let parents = assert_queries(1, tied().load_page(tx, number, 2)).await?;
-        let attached = assert_queries(1, parents.prefetch(Talk::EVENT, talks.project(Talk::PRICE)))
-            .await?
-            .into_page();
-        assert_eq!(attached.page, number);
-        assert_eq!(attached.has_next, number == 1);
-        let original = attached.map(|(event, prices)| {
-            assert_eq!(event.rank, 1);
-            let amounts = prices
-                .into_iter()
-                .map(|price| price.scaled())
-                .collect::<Vec<_>>();
-            match event.value.as_str() {
-                "Blues" => assert_eq!(amounts, [999]),
-                "Festival" => assert_eq!(amounts, [1999, 1999, 2]),
-                "Later" => assert!(amounts.is_empty()),
-                _ => panic!("unexpected event"),
-            }
-            event
-        });
+        let original = assert_queries(
+            1,
+            parents.attach_children(Talk::EVENT, talks.project(Talk::PRICE), |event, prices| {
+                assert_eq!(event.rank, 1);
+                let amounts = prices
+                    .into_iter()
+                    .map(|price| price.scaled())
+                    .collect::<Vec<_>>();
+                match event.value.as_str() {
+                    "Blues" => assert_eq!(amounts, [999]),
+                    "Festival" => assert_eq!(amounts, [1999, 1999, 2]),
+                    "Later" => assert!(amounts.is_empty()),
+                    _ => panic!("unexpected event"),
+                }
+                Ok(event)
+            }),
+        )
+        .await?
+        .into_page();
+        assert_eq!(original.page, number);
+        assert_eq!(original.has_next, number == 1);
         assert_eq!(original, expected);
     }
 

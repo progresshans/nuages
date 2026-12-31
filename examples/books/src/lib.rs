@@ -14,6 +14,11 @@ mod split_publishers;
 
 use nuages::prelude::*;
 
+/// Closed input for commands whose entire identity comes from the URL.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
 pub fn app() -> App {
     loans::register(with_authors())
 }

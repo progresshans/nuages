@@ -25,7 +25,7 @@ fn topics() -> Resource<Topic> {
     Resource::new()
         .name("desk.topics")
         .default_api()
-        .admin(Admin::default().label("Topics"))
+        .admin(crate::admin::topics())
 }
 
 fn topic_picker() -> RelationView<Topic> {
@@ -38,7 +38,7 @@ fn questions() -> Resource<Question> {
         .nested(Question::TOPIC, topic_picker())
         .default_api()
         .default_pages()
-        .admin(Admin::default().label("Questions"))
+        .admin(crate::admin::questions())
         .order_by(|row| row.id)
         .notify_on_create()
 }

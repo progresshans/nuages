@@ -53,10 +53,7 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
         .partition_by(Purchase::CURRENCY, Ranking::Rank)
         .load_page(cmd, page, PAGE_SIZE)
         .await?
-        .prefetch(Line::PURCHASE, &lines)
-        .await?
-        .into_page()
-        .try_map(|(row, lines)| {
+        .attach_children(Line::PURCHASE, &lines, |row, lines| {
             let (id, amount, acknowledged) = row.value;
             let mut units = 0_i64;
             let mut products = Vec::with_capacity(lines.len());
@@ -78,7 +75,9 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
                 products,
                 acknowledged: acknowledged.unwrap_or(false),
             })
-        })?;
+        })
+        .await?
+        .into_page();
     Ok(Report {
         totals,
         items: expenses.items,
@@ -113,13 +112,13 @@ pub async fn acknowledge(
     let unchecked = Purchase::owned_by(member.user)
         .filter(|p| p.id.is_in(selection.order_ids))
         .unacknowledged();
-    let updated = cmd
-        .update_where(
-            &unchecked,
-            vec![Purchase::BUYER_ACKNOWLEDGED.set(Some(true))],
-        )
-        .await?;
-    let updated = dto::Count::new(updated)?;
-    cmd.commit().await?;
-    Ok(Acknowledgement { updated })
+    cmd.run(async move {
+        let changed = unchecked
+            .update_where(|p| p.buyer_acknowledged.set(Some(true)))
+            .await?;
+        Ok(Acknowledgement {
+            updated: dto::Count::new(changed)?,
+        })
+    })
+    .await
 }

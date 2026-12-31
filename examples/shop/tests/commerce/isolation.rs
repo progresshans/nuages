@@ -1,6 +1,6 @@
 use nuages::{Client, data::assert_queries, prelude::*};
 use shop_app::{
-    catalog::{NamedRef, ProductView},
+    catalog::{NamedRef, ProductView, cart},
     models::*,
 };
 
@@ -85,6 +85,22 @@ pub(super) async fn check(
         Err(Error::Duplicate)
     ));
     tx.rollback().await?;
+
+    // A single membership, the two visible products joined to their
+    // categories, and their three tag links. Repeated IDs add no SQL rows.
+    let cmd = app.snapshot_for(fixture.buyer).await?;
+    let lines = [fixture.pen, outside.id, fixture.notebook, fixture.notebook];
+    let (cards, stats) = nuages::data::measure_queries(cart(cmd, fixture.org, &lines)).await;
+    let cards = cards?;
+    assert_eq!((stats.fetches, stats.rows_returned), (3, 6));
+    assert!(cards[0].as_ref().unwrap().category.is_none());
+    assert!(cards[1].is_none());
+    for item in &cards[2..] {
+        let card = item.as_ref().unwrap();
+        assert_eq!(card.id, fixture.notebook);
+        assert_eq!(card.category.as_ref().unwrap().name, "Notebooks");
+        assert_eq!(card.tags.len(), 2);
+    }
 
     // The first tag selects the notebook, but loading returns all its tags.
     // The lookahead product is excluded from the collection batch.
@@ -200,6 +216,31 @@ pub(super) async fn check(
         .await;
     assert!(matches!(links, Err(Error::NotFound)));
     tx.rollback().await?;
+
+    let ranked = shop_app::catalog::tagged_products(
+        app.snapshot_for(fixture.buyer).await?,
+        fixture.org,
+        1,
+        1,
+    )
+    .await?;
+    assert_eq!(
+        ranked
+            .items
+            .iter()
+            .map(|row| (row.id, row.tag_count))
+            .collect::<Vec<_>>(),
+        [(fixture.notebook, 2), (fixture.pen, 1)]
+    );
+    let filtered = shop_app::catalog::tagged_products(
+        app.snapshot_for(fixture.buyer).await?,
+        fixture.org,
+        2,
+        1,
+    )
+    .await?;
+    assert_eq!(filtered.items.len(), 1);
+    assert_eq!(filtered.items[0].code, "NOTE-A5");
 
     let other_path = format!("/api/organizations/{foreign_org}/products/");
     buyer.get(&other_path).await?.expect_status(404);

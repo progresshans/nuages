@@ -32,19 +32,16 @@ pub(super) fn register(app: App) -> App {
 }
 
 async fn reserve(app: &Application, id: UuidKey<Event>) -> Result<u64> {
-    let mut tx = app.transaction().await?;
-    let bookable = QuerySet::new(Event::ID.eq(id)).filter_expr(Event::REMAINING.gt(0));
-    let count = tx
-        .update_where(
-            &bookable,
-            vec![
-                Event::REMAINING.set_expr(Event::REMAINING.expr() - 1),
-                Event::USED.set_expr(Event::USED.expr() + 1),
-            ],
-        )
-        .await?;
-    tx.commit().await?;
-    Ok(count)
+    let bookable = Event::filter(|e| e.id.eq(id) & e.remaining.gt(0));
+    app.transaction()
+        .await?
+        .run(bookable.update_where(|e| {
+            [
+                e.remaining.set_expr(e.remaining.expr() - 1),
+                e.used.set_expr(e.used.expr() + 1),
+            ]
+        }))
+        .await
 }
 
 pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
@@ -79,6 +76,10 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         Err(Error::StaleVersion)
     ));
     tx.commit().await?;
+    assert!(matches!(
+        app.scope(atomic(prices.update_where_expr(adjust()))).await,
+        Err(Error::Invalid(_))
+    ));
 
     // Each contender opens a separate transaction. No read of the seat count
     // is required before either write.

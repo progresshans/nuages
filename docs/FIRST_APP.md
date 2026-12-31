@@ -19,6 +19,7 @@ cd ../lantern
 ```sh
 cp "$NUAGES_SOURCE/dev/lantern/src/lib.rs" src/
 cp "$NUAGES_SOURCE/dev/lantern/src/models.rs" src/
+cp "$NUAGES_SOURCE/dev/lantern/src/admin.rs" src/
 cp "$NUAGES_SOURCE/dev/lantern/src/desk.rs" src/
 cp "$NUAGES_SOURCE/dev/lantern/tests/ownership.rs" tests/ownership.rs
 cargo test --test ownership -- --nocapture
@@ -27,6 +28,8 @@ cargo test --test ownership -- --nocapture
 소스 패키지에 예시 폴더가 없으면 같은 리비전의 저장소에서 위 링크를 사용한다. 처음 생성한 개인 노트 앱의 이력이 남아 있는 프로젝트를 예제로 덮어쓰지 않는다.
 
 ## 2. 입력, 조회, 권한을 한 번씩 정하기
+
+기본 앱의 모델은 `src/models.rs`, 소유자 정책과 라우트는 `src/routes.rs`, 설치 코드는 `src/lib.rs`에 있다. 최소 HTML 앱은 직원 화면 등록 함수가 비어 있고 API 전용 템플릿은 이 모듈을 만들지 않는다. 일반 모델의 독립 운영 화면은 [한 줄 등록](ADMIN.md)을 사용한다. Lantern에서는 회원별 접근과 편집 규칙이 있는 두 리소스를 유지하고 [관리자 표시](../dev/lantern/src/admin.rs)만 분리한다. Rust는 라이브러리에서 선언한 모듈만 포함하므로 기본 노트의 라우트는 Lantern에 설치되지 않는다.
 
 [앱 진입점](../dev/lantern/src/lib.rs)에서 계정과 관리자 사이트를 준비하고 문의 모듈을 한 번 설치한다. 회원별 보고서는 계정 설정만으로 `ctx.read` 또는 `snapshot`을 사용할 수 있다. 별도 서비스 쓰기 명령을 추가할 때 `App::commands()`를 켠다.
 
@@ -61,7 +64,7 @@ fn topics() -> Resource<Topic> {
     Resource::new()
         .name("desk.topics")
         .default_api()
-        .admin(Admin::default().label("Topics"))
+        .admin(crate::admin::topics())
 }
 
 fn topic_picker() -> RelationView<Topic> {
@@ -74,7 +77,7 @@ fn questions() -> Resource<Question> {
         .nested(Question::TOPIC, topic_picker())
         .default_api()
         .default_pages()
-        .admin(Admin::default().label("Questions"))
+        .admin(crate::admin::questions())
         .order_by(|q| q.id)
         .notify_on_create()
 }

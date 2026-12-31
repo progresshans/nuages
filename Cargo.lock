@@ -302,6 +302,7 @@ dependencies = [
  "desk-kit",
  "image",
  "nuages",
+ "serde",
  "serde_json",
  "sqlx",
  "tempfile",
@@ -314,6 +315,8 @@ version = "0.1.0-dev"
 dependencies = [
  "board",
  "nuages",
+ "schemars 1.2.3",
+ "serde",
  "serde_json",
  "sqlx",
  "tempfile",

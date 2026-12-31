@@ -377,7 +377,39 @@ pub(super) fn expand_projection(input: DeriveInput) -> Result<Tokens> {
                 ::core::result::Result::Ok(rows.map(#build))
             }
         };
+        let keyed = if joined.is_empty() && fetched.is_empty() {
+            quote! {
+                <Self as #rt::FlatProjection<#model>>::__flat_keys(
+                    __nuages_query, __nuages_tx, __nuages_ids,
+                ).await
+            }
+        } else if fetched.is_empty() {
+            quote! {
+                let rows = <Self as #rt::BatchResult<#model>>::__joined(__nuages_query)?
+                    .__keys(__nuages_tx, __nuages_ids).await?;
+                ::core::result::Result::Ok(rows.__into_slots())
+            }
+        } else {
+            quote! {
+                #parent
+                #setup
+                let rows = __nuages_query.project(#columns).__joined()? #joins
+                    .__keys(__nuages_tx, __nuages_ids).await?
+                    #(#batches .await?)*;
+                ::core::result::Result::Ok(rows.__into_slots().into_iter()
+                    .map(|slot| slot.map(#build)).collect())
+            }
+        };
         out.extend(quote! {
+            impl #rt::KeyedProjection<#model> for #name {
+                async fn __by_keys(
+                    __nuages_query: &#rt::QuerySet<#model>, __nuages_tx: &mut #rt::Transaction,
+                    __nuages_ids: &[<#model as #rt::Model>::Id],
+                ) -> #rt::Result<::std::vec::Vec<::core::option::Option<Self>>> {
+                    #keyed
+                }
+            }
+
             impl #rt::FromQuery<#model> for #name {
                 fn __validate(
                     __nuages_query: &#rt::QuerySet<#model>, __nuages_tx: &mut #rt::Transaction,

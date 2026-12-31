@@ -1,5 +1,7 @@
 //! Derive the storage description, typed handles and selected inputs together.
+mod annotations;
 mod check;
+mod choices;
 mod load;
 mod named;
 mod ordering;
@@ -38,6 +40,16 @@ pub fn derive_model(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(FromQuery, attributes(from_query))]
 pub fn derive_from_query(input: TokenStream) -> TokenStream {
     named::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Attach named, typed relationship measures to a single storage model.
+/// Place `#[source]` on the parent model field and `#[count(children)]`,
+/// `#[sum(children.amount)]` or `#[avg(children.amount)]` on each measure.
+#[proc_macro_derive(Annotations, attributes(source, count, sum, avg, measure))]
+pub fn derive_annotations(input: TokenStream) -> TokenStream {
+    annotations::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
@@ -98,8 +110,9 @@ pub fn queryset(model: TokenStream, input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Give an application's scalar newtype the storage, input and wire
-/// representation of its single field. The wrapper retains its Rust type.
+/// Use a scalar newtype or a unit enum as a model field. Text wrappers
+/// accept `#[model_field(email)]` and `#[model_field(slug)]`; enum variants
+/// can declare a stable wire `value` and a display `label`.
 #[proc_macro_derive(ModelField, attributes(model_field))]
 pub fn derive_field(input: TokenStream) -> TokenStream {
     field_value(parse_macro_input!(input as DeriveInput))
@@ -108,6 +121,9 @@ pub fn derive_field(input: TokenStream) -> TokenStream {
 }
 
 fn field_value(input: DeriveInput) -> Result<Tokens> {
+    if let Data::Enum(data) = &input.data {
+        return choices::expand(&input, data);
+    }
     const SHAPE: &str =
         "ModelField requires a concrete single-field tuple struct, such as struct Sku(String);";
     let name = &input.ident;
@@ -126,6 +142,7 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
     let mut seen = BTreeSet::new();
     let mut normalize = quote!(None);
     let mut validate = quote!(None);
+    let mut format = None;
     let mut raw_max_len = None;
     let mut canonical_input = None;
     let mut trim = false;
@@ -137,6 +154,16 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
         attr.parse_nested_meta(|meta| {
             match option_name(&meta, &mut seen)?.as_str() {
                 "trim" => trim = true,
+                "email" | "slug" => {
+                    if format.is_some() {
+                        return Err(meta.error("choose email or slug"));
+                    }
+                    format = Some(if meta.path.is_ident("email") {
+                        quote!(.with_format(#rt::TextFormat::Email))
+                    } else {
+                        quote!(.with_format(#rt::TextFormat::Slug))
+                    });
+                }
                 "normalize" => {
                     let path: Path = meta.value()?.parse()?;
                     normalize = quote!(Some(#path));
@@ -157,7 +184,7 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
                         Some(meta.value()?.parse::<LitInt>()?.base10_parse::<usize>()?);
                 }
                 _ => return Err(meta.error(
-                    "expected trim, normalize, validate, raw_max_len or canonical_input_max_len",
+                    "expected email, slug, trim, normalize, validate, raw_max_len or canonical_input_max_len",
                 )),
             }
             Ok(())
@@ -185,7 +212,8 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
             None => quote!(),
         };
         let raw = raw_max_len.map_or_else(|| quote!(None), |n| quote!(Some(#n)));
-        let rule = quote!(#rt::TextRule::new(#raw, #trim, #normalize, #validate)#allow_canonical);
+        let rule =
+            quote!(#rt::TextRule::new(#raw, #trim, #normalize, #validate)#allow_canonical #format);
         // Using String directly also accepts aliases, and prevents adding
         // an unrelated text codec to a non-text or already wrapped value.
         quote_spanned! {inner.span()=>
@@ -454,6 +482,7 @@ struct Column {
     multiline: bool,
     native: bool,
     from_actor: bool,
+    timestamp: Option<Ident>,
     default: Option<Lit>,
     on_delete: Option<Ident>,
     private: bool,
@@ -479,6 +508,12 @@ impl Column {
                     "multiline" => col.multiline = true,
                     "native" => col.native = true,
                     "from_actor" => col.from_actor = true,
+                    "auto_now" | "auto_now_add" => {
+                        if col.timestamp.is_some() {
+                            return Err(meta.error("choose auto_now or auto_now_add"));
+                        }
+                        col.timestamp = Some(meta.path.require_ident()?.clone());
+                    }
                     "private" => col.private = true,
                     "default" => col.default = Some(meta.value()?.parse()?),
                     "on_delete" => {
@@ -495,7 +530,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `unique`, `multiline`, `native`, `from_actor`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
                     ))),
                 }
                 Ok(())
@@ -714,6 +749,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             multiline,
             native,
             from_actor,
+            timestamp,
             default,
             on_delete,
             private,
@@ -747,14 +783,18 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<#ty>())));
         }
         let server = is_id || is_revision || is_scope || account_ref;
-        if server && (write_only || create_only || update_only) {
+        if (server || timestamp.is_some()) && (write_only || create_only || update_only) {
             return Err(Error::new_spanned(
                 ident,
                 "server-managed fields cannot be writable",
             ));
         }
-        let writable =
-            !read_all && !server && !private && (schema.is_none() || exposed) && !read_only;
+        let writable = !read_all
+            && !server
+            && timestamp.is_none()
+            && !private
+            && (schema.is_none() || exposed)
+            && !read_only;
         let create = writable && !update_only;
         let update = writable && !create_only;
         if create {
@@ -775,6 +815,25 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             if #store::KIND.is_ref() { concat!(#key,"_id") } else { #key }
         };
         let text_options = multiline || max_len.is_some();
+        let timestamp = if let Some(attr) = timestamp {
+            if default.is_some() {
+                return Err(Error::new_spanned(
+                    attr,
+                    "an automatic timestamp supplies its own value",
+                ));
+            }
+            checks.push(quote_spanned! {attr.span()=>
+                const _: () = assert!(matches!(#store::KIND, #rt::Kind::UtcDateTime)
+                    && !#store::NULLABLE, "an automatic timestamp needs a non-null UtcDateTime");
+            });
+            if attr == "auto_now_add" {
+                quote!(Some(#rt::AutoTimestamp::Created))
+            } else {
+                quote!(Some(#rt::AutoTimestamp::Modified))
+            }
+        } else {
+            quote!(None)
+        };
         let mut boolean = quote!(None);
         let mut literal = quote!(None);
         if let Some(default) = default {
@@ -833,12 +892,16 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 __nuages_field.unique = #unique;
                 __nuages_field.default = #boolean;
                 __nuages_field.literal_default = #literal;
+                if let Some(rule) = #store::TEXT_RULE {
+                    __nuages_field.text_format = rule.format;
+                }
                 __nuages_field.max_len = #max_len;
                 __nuages_field.min = #min;
                 __nuages_field.target = #store::TARGET;
                 __nuages_field.target_columns = #store::TARGET_COLUMNS;
                 __nuages_field.on_delete = #on_delete;
                 __nuages_field.from_actor = #from_actor;
+                __nuages_field.timestamp = #timestamp;
                 __nuages_field.label = #label;
                 __nuages_field.multiline = #multiline;
                 __nuages_field.readable = #exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document));
@@ -1001,6 +1064,24 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_columns_are_server_owned() {
+        for (column, selected) in [
+            ("auto_now,auto_now_add", "stamp"),
+            ("auto_now,default = 1", "stamp"),
+            ("auto_now_add", "stamp(create_only)"),
+            ("auto_now", "stamp(update_only)"),
+            ("auto_now", "stamp(write_only)"),
+        ] {
+            let source = format!(
+                r#"#[model(name="app.Row", table="test_row", crate="nuages")]
+                #[schema(fields(id, {selected}))]
+                struct Row {{ id:Key<Self>, #[column({column})] stamp: UtcDateTime }}"#
+            );
+            assert!(expand(syn::parse_str(&source).unwrap()).is_err());
+        }
+    }
 
     #[test]
     fn defaults_require_in_range_literals() {

@@ -123,6 +123,8 @@ NUAGES_TEST_ENGINE=sqlite NUAGES_LOGIN_PROFILE=default NUAGES_LOGIN_WIDTH=2000 N
 
 ## 운영진에게 문의하기
 
+문의의 `received_at`은 [생성 시각 필드](../../docs/MODEL_FIELDS.md#생성-시각과-수정-시각)로 채운다. 재전송 시에는 기존 접수 시각이 유지되고 사용자가 제출한 입력으로 시간을 지정할 수 없다.
+
 [공개 일정](http://127.0.0.1:18788/guide/jazz/)의 **운영진에게 문의**를 누르거나 [문의 폼](http://127.0.0.1:18788/inquiries/)을 연다. 회원과 비회원이 같은 폼을 쓴다. 새로 설치하거나 기존 DB를 갱신할 때 위의 `migrations make`, `migrations plan`, `migrations apply`로 `agenda_inquiry` 테이블을 추가한다. 기존 행사와 계정은 유지한다.
 
 제목은 120자, 내용은 2,000자까지 받는다. 답변을 원할 때만 연락처를 160자 이내로 적는다. 앞뒤 공백을 뺀 뒤 제목과 내용이 비어 있으면 해당 입력을 고쳐 제출할 수 있다. 연락처는 작성자가 남긴 텍스트로 표시하며 자동으로 메일을 보내지 않는다. 문의 접수 시각은 [앱 전용 필터](src/inquiries.rs)로 화면에서만 한국 표준시(KST)로 표시한다. JSON과 HTML의 `datetime`은 UTC를 유지한다. 편집자는 [관리 홈](http://127.0.0.1:18788/admin/)의 **문의함**에서 최근 접수한 순서로 20건씩 볼 수 있다. 일정 조회 직원도 문의함에 접근할 수 없다.
@@ -257,7 +259,7 @@ NUAGES_TEST_SMTP_PORT=1025 cargo test --locked --features smtp --test delivery i
 
 ## 발표 입장과 행사별 보고서
 
-[발표 등록과 입장](src/talks.rs)은 모델의 열을 `Input::for_create`로 직접 선택한다. 발표명·트랙·배지의 길이, 정원 최솟값과 금액의 정밀도를 폼과 OpenAPI에서 공유한다. 정원은 기존 JSON 숫자 형식을 지키도록 `json_u32()`를 선택한다. 예를 들어 `"price_usd":"8"`은 허용하고 응답에는 `"8.00"`으로 돌려준다. 정원 `2`는 허용하고 `"2"`는 거부한다.
+[발표 등록과 입장](src/talks.rs)은 등록 폼에서 `Form::for_model::<Talk>().fields(...)`로 열을 한 번에 선택하고, 입장 폼에서는 `Input::for_create`로 배지만 선택한다. 발표명·트랙·배지의 길이, 정원 최솟값과 금액의 정밀도를 폼과 OpenAPI에서 공유한다. 정원은 기존 JSON 숫자 형식을 지키도록 `json_u32()`를 선택한다. 예를 들어 `"price_usd":"8"`은 허용하고 응답에는 `"8.00"`으로 돌려준다. 정원 `2`는 허용하고 `"2"`는 거부한다. [명찰 가입](src/profile.rs)과 [운영진 문의](src/inquiries.rs)에서도 같은 [모델 폼](../../docs/MODEL_FORMS.md)을 사용한다.
 
 행사·잔여 좌석·실제 입장료는 서버가 정한다. 배지는 입력 전용이다. 요청 구조를 검사한 뒤에도 담당자 권한과 잔여 좌석, 입장 중복 여부를 같은 업무 명령에서 확인한다. [실제 요청과 명세 비교](tests/types/talks.rs)에서 잘못된 값의 경로와 정상 응답을 검증한다.
 

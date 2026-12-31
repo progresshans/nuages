@@ -4,6 +4,123 @@ use nuages::prelude::*;
 use serde_json::json;
 
 #[derive(Model)]
+#[model(name = "publishing.Stamp", table = "publishing_stamp")]
+struct ExistingStamp {
+    id: Key<Self>,
+    title: String,
+    created: UtcDateTime,
+    changed: UtcDateTime,
+    version: Revision,
+}
+
+#[derive(Model)]
+#[model(name = "publishing.Stamp", table = "publishing_stamp")]
+#[schema(fields(id, title, created, changed, version))]
+struct Stamp {
+    id: Key<Self>,
+    title: String,
+    #[column(auto_now_add)]
+    created: UtcDateTime,
+    #[column(auto_now)]
+    changed: UtcDateTime,
+    version: Revision,
+}
+
+impl Policy for Stamp {
+    const STAFF_PERMISSIONS: bool = true;
+}
+
+#[tokio::test]
+async fn automatic_clocks_preserve_old_rows_and_reject_user_input() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let site = || {
+        App::new("Publishing")
+            .accounts(Accounts::username())
+            .commands()
+    };
+    let legacy = site().model::<ExistingStamp>().project(root.path())?;
+    legacy.migrations().make()?;
+    legacy.migration_command("apply").await?;
+    let app = legacy.start().await?;
+    let original: UtcDateTime = "2001-02-03T04:05:06Z".parse()?;
+    let row = app
+        .scope(ExistingStamp::create([
+            ExistingStamp::TITLE.set("Old".into()),
+            ExistingStamp::CREATED.set(original),
+            ExistingStamp::CHANGED.set(original),
+        ]))
+        .await?;
+    app.close().await;
+
+    let stamps = Resource::<Stamp>::new()
+        .name("publishing.stamps")
+        .api("/stamps/");
+    #[cfg(feature = "html")]
+    let stamps = stamps.default_admin();
+    let project = site().mount(stamps).project(root.path())?;
+    assert!(project.migrations().make()?.is_none());
+    let spec = project.describe();
+    for (path, method) in [("/stamps/", "post"), ("/stamps/{id}/", "patch")] {
+        let input =
+            &spec["paths"][path][method]["requestBody"]["content"]["application/json"]["schema"];
+        assert!(input["properties"].get("title").is_some());
+        assert!(input["properties"].get("created").is_none());
+        assert!(input["properties"].get("changed").is_none());
+    }
+    let app = project.start().await?;
+    let user = app
+        .test_staff::<Stamp>("proofreader", &Permission::ALL)
+        .await?;
+    let mut client = user.login().await?;
+    let item = format!("/stamps/{}/", row.id);
+    let before = client.get(&item).await?.expect_status(200).json()?;
+    assert_eq!(before["created"], json!(original));
+    assert_eq!(before["changed"], json!(original));
+    client
+        .post_json("/stamps/", json!({"title":"Forged","created":original}))
+        .await?
+        .expect_status(403);
+    client
+        .patch_json(
+            &item,
+            json!({"title":"Forged","version":1,"changed":original}),
+        )
+        .await?
+        .expect_status(403);
+    let updated = client
+        .patch_json(&item, json!({"title":"New","version":1}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(updated["created"], json!(original));
+    assert_ne!(updated["changed"], json!(original));
+    assert_eq!(updated["version"], 2);
+    let inserted = client
+        .post_json("/stamps/", json!({"title":"Fresh"}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert!(inserted["created"].is_string());
+    assert_eq!(inserted["changed"], inserted["created"]);
+    #[cfg(feature = "html")]
+    {
+        let html = client.get("/admin/stamps/add/").await?.expect_status(200);
+        let text = html.text()?;
+        assert!(text.contains("name=\"title\""));
+        assert!(!text.contains("name=\"created\"") && !text.contains("name=\"changed\""));
+        client
+            .post_form(
+                "/admin/stamps/add/",
+                &[("title", "Forged"), ("changed", &original.to_string())],
+            )
+            .await?
+            .expect_status(403);
+    }
+    app.close().await;
+    Ok(())
+}
+
+#[derive(Model)]
 #[model(name = "publishing.Draft", table = "literal_draft")]
 #[schema(fields(
     id,

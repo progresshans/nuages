@@ -263,8 +263,8 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         .await
     }
 
-    /// Narrow a parent by key before reading related rows. On scalar views
-    /// a list returns one position per input, even when the view omits its key.
+    /// Narrow parents by key before reading related rows. A list returns
+    /// one position per input, even when the view omits its key.
     pub async fn get<K: lookup::Keys<M>>(&self, keys: K) -> Result<lookup::Rows<M, K, V>>
     where
         K::Shape: lookup::Project<M, V>,
@@ -277,19 +277,14 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         single(&query).await
     }
 
-    /// Read a scalar projection for each key, preserving duplicates and gaps.
-    /// The projection may omit the key. Use [Self::page] for related results.
+    /// Attach children only to matching parents, in a single snapshot.
+    /// The projection may omit the key. Gaps and repeats retain their position.
     pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<V>>>
     where
-        V: FlatProjection<M>,
+        V: super::KeyedProjection<M>,
     {
         access(Snapshot, async |tx| {
-            let query = tx.prepare(&self.source)?;
-            let fields = V::__fields();
-            query
-                .project(fields.columns)
-                .get_many_on(tx.connection_mut(), ids, fields.build)
-                .await
+            V::__by_keys(&self.source, tx, ids).await
         })
         .await
     }

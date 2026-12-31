@@ -1,9 +1,11 @@
 //! Standalone inputs and fields selected from a model share scalar
 //! conversion and field errors. Selecting a field grants no storage access.
 mod control;
+mod fields;
 mod formset;
 mod model;
 pub(crate) use control::Control;
+pub use fields::{ModelForm, ModelInputs};
 pub(crate) use formset::row_index;
 pub use formset::{FormRow, FormSet};
 use std::{collections::BTreeSet, sync::Arc};
@@ -100,12 +102,14 @@ struct Pattern {
     validator: Option<jsonschema::Validator>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum InputUse {
     Create(std::any::TypeId),
     Update(std::any::TypeId),
     // A standalone argument borrows constraints, never a write grant.
     Argument { selectable: bool },
+    // A customization replaced the chosen column or its write direction.
+    Invalid,
 }
 
 /// One input to a form or a resource operation. An optional input may be
@@ -183,6 +187,7 @@ impl Input {
         let mut input = Self::new(source.name, source.kind);
         input.source = Some((source, usage));
         input.text_rule = M::text_rule(source.name);
+        input.field.text_format = source.text_format;
         input.required = matches!(usage, InputUse::Create(_)) && source.required_on_create();
         input.field.label = source.label;
         input.field.multiline = source.multiline;
@@ -195,6 +200,20 @@ impl Input {
 
     pub fn text(name: &'static str) -> Self {
         Self::new(name, Kind::Text)
+    }
+    /// A bare ASCII mailbox, preserving the case given by the caller.
+    pub fn email(name: &'static str) -> Self {
+        Self::formatted_text(name, crate::data::TextFormat::Email)
+    }
+    /// One ASCII route slug with letters, digits, hyphens or underscores.
+    pub fn slug(name: &'static str) -> Self {
+        Self::formatted_text(name, crate::data::TextFormat::Slug)
+    }
+    fn formatted_text(name: &'static str, format: crate::data::TextFormat) -> Self {
+        let mut value = Self::text(name);
+        value.field.text_format = Some(format);
+        value.text_rule = Some(TextRule::new(None, false, None, None).with_format(format));
+        value
     }
     pub fn integer(name: &'static str) -> Self {
         Self::new(name, Kind::Integer)
@@ -374,8 +393,23 @@ impl Input {
     pub(crate) fn stores_scalar(&self) -> bool {
         !self.repeated && self.confirm.is_none()
     }
+    // An unselected checkbox sends no value. For optional model writes,
+    // omission must remain distinct from choosing false.
+    fn model_boolean(&self) -> bool {
+        self.field.kind == Kind::Bool
+            && matches!(
+                self.source,
+                Some((_, InputUse::Create(_) | InputUse::Update(_)))
+            )
+    }
     fn validate(&self) -> Result<()> {
         let f = &self.field;
+        if let Some((source, InputUse::Invalid)) = self.source {
+            return Err(Error::Schema(format!(
+                "select model input {} once and preserve its source and operation",
+                source.name
+            )));
+        }
         self.control.validate(f, self.trim, self.text_rule)?;
         if self.pattern.as_ref().is_some_and(|p| p.validator.is_none()) {
             return Err(Error::Schema(format!(
@@ -399,6 +433,7 @@ impl Input {
                 InputUse::Create(_) => source.create,
                 InputUse::Update(_) => source.update,
                 InputUse::Argument { selectable } => selectable,
+                InputUse::Invalid => false,
             };
             if !allowed
                 || source.from_actor
@@ -531,7 +566,8 @@ impl Form {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn field(mut self, input: Input) -> Self {
+    pub fn field(mut self, mut input: Input) -> Self {
+        input.control.inherit_choices(&input.field);
         self.bindings.register(&input);
         self.fields.push(input);
         self
@@ -687,6 +723,7 @@ impl Form {
             } else if html
                 && !input.repeated
                 && f.kind == Kind::Bool
+                && !input.model_boolean()
                 && !f.nullable
                 && !input.required
             {
@@ -751,6 +788,8 @@ impl Form {
             for input in &form.fields {
                 let f = &input.field;
                 if !input.required
+                    && !input.model_boolean()
+                    && !matches!(input.source, Some((_, InputUse::Update(_))))
                     && fields.get(f.name).is_some_and(|v| {
                         v.is_null()
                             || v == ""
@@ -806,7 +845,9 @@ impl Form {
             let confirmed = self.confirms(field.name);
             let widget = match field.kind {
                 _ if input.repeated => "lines",
-                Kind::Bool if field.nullable || input.required => "tristate",
+                Kind::Bool if field.nullable || input.required || input.model_boolean() => {
+                    "tristate"
+                }
                 Kind::Bool => "checkbox",
                 _ if !field.readable => "password",
                 _ if field.multiline => "textarea",
@@ -855,10 +896,27 @@ impl Form {
                 schema["not"] = json!({"type":"string", "pattern":"^-"});
             }
             if let Some(pattern) = &i.pattern {
-                schema["pattern"] = pattern.source.into();
+                if schema["pattern"].is_string() {
+                    schema["allOf"] = json!([{"pattern":pattern.source}]);
+                } else {
+                    schema["pattern"] = pattern.source.into();
+                }
             }
             i.control.describe(&mut schema, f.nullable);
             spec::normalized_text(&mut schema, i.trim, i.text_rule);
+            if i.empty_as_null && f.text_format.is_some() {
+                // An empty wire string is accepted before the model's value
+                // constraints. Preserve those for all nonempty submissions.
+                let mut constraints = serde_json::Map::new();
+                for key in ["format", "pattern", "enum", "if", "else"] {
+                    if let Some(value) = schema.as_object_mut().and_then(|obj| obj.remove(key)) {
+                        constraints.insert(key.to_owned(), value);
+                    }
+                }
+                if !constraints.is_empty() {
+                    schema["anyOf"] = json!([{"const":""},constraints]);
+                }
+            }
             if i.empty_as_null {
                 schema["x-empty-as-null"] = true.into();
             }
@@ -869,7 +927,11 @@ impl Form {
                     &mut schema
                 };
                 if target["pattern"].is_string() && target["pattern"] != spec::NON_BLANK {
-                    target["allOf"] = json!([{"pattern":spec::NON_BLANK}]);
+                    if let Some(and) = target["allOf"].as_array_mut() {
+                        and.push(json!({"pattern":spec::NON_BLANK}));
+                    } else {
+                        target["allOf"] = json!([{"pattern":spec::NON_BLANK}]);
+                    }
                 } else {
                     target["pattern"] = spec::NON_BLANK.into();
                 }

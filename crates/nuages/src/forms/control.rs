@@ -15,6 +15,18 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    /// An explicitly restricted list or an actor-aware provider takes precedence.
+    /// The underlying enum codec still checks every submitted value.
+    pub fn inherit_choices(&mut self, field: &Field) {
+        if !self.select()
+            && field.readable
+            && !matches!(field.name, "password" | "password_confirm" | "token")
+            && let Some(crate::data::TextFormat::Choices(entries)) = field.text_format
+        {
+            self.choices = Some(entries);
+        }
+    }
+
     pub fn select(self) -> bool {
         self.choices.is_some() || self.provider.is_some()
     }

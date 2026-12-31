@@ -71,6 +71,7 @@ impl Policy for ArticleTag {
 }
 
 schema!(Label for Tag, fields(id, name), read_only);
+const ARTICLE_TAGS: ResourceHandle<ArticleTag> = ResourceHandle::new("board.article_tags");
 
 pub(super) fn install(app: App) -> App {
     let tags = Resource::<Tag>::new()
@@ -78,8 +79,8 @@ pub(super) fn install(app: App) -> App {
         .api("/api/tags/")
         .with_schema(Schema::new().field(Tag::NAME, FieldOptions::new().trim()))
         .search(Tag::NAME);
-    let links = Resource::<ArticleTag>::new()
-        .name("board.article_tags")
+    let links = ARTICLE_TAGS
+        .builder()
         .nested(ArticleTag::POST, topic())
         .nested(ArticleTag::TAG, Resource::<Tag>::new().read_as::<Label>())
         .api("/api/article-tags/")
@@ -87,7 +88,7 @@ pub(super) fn install(app: App) -> App {
     #[cfg(feature = "html")]
     let (app, tags, links) = (
         app.template("digest.html", include_str!("digest.html"))
-            .route(Route::page("discussion.digest", "/discussions/", digest).paged()),
+            .route(Route::page("discussion.digest", "/discussions/", digest::view).paged()),
         tags.admin(
             Admin::at("/admin/tags/")
                 .group("Board")
@@ -117,58 +118,98 @@ async fn for_article(view: ListView<ArticleTag>) -> Result<Response> {
 }
 
 #[cfg(feature = "html")]
-async fn digest(ctx: Context) -> Result<Response> {
-    use super::Comment;
-    use serde_json::json;
+mod digest {
+    use super::super::{COMMENTS, Comment};
+    use super::{ARTICLE_TAGS, ArticleTag};
+    use board_app::CARDS;
+    use nuages::prelude::*;
+    use serde::Serialize;
+    use serde_json::Value;
 
-    // Keep row and nested visibility from the mounted resources. The
-    // grouping keys and revisions are not part of a rendered preview.
+    // Preserve per-row field omission by keeping each authorized projection
+    // intact. Neither the grouping column nor revisions belong in a preview.
     schema!(DigestReply for Comment, fields(author, body, hidden), read_only);
     schema!(DigestTag for ArticleTag, fields(tag), read_only);
 
-    let number = ctx.page()?;
-    let mut report = ctx.snapshot().await?;
-    let articles = report
-        .resource::<Article>("board.cards")?
-        .order_by(|row| row.id)
-        .load_page(number)
-        .await?;
-    let comments = report
-        .resource::<Comment>("board.comments")?
-        .order_by(|row| row.id);
-    let articles = articles
-        .prefetch_with(
-            comments,
-            Comment::POST,
-            DigestReply::preview(2),
-            Comment::ID.count(),
-        )
-        .await?;
-    let tags = report
-        .resource::<ArticleTag>("board.article_tags")?
-        .order_by(|row| row.id.asc());
-    let articles = articles
-        .prefetch(tags, ArticleTag::POST, DigestTag::preview(5))
-        .await?
-        .into_page();
-    report.commit().await?;
-
-    let links = ctx.page_links(&articles, "discussion.digest", &[], &[])?;
-    let mut items = Vec::with_capacity(articles.items.len());
-    for (id, ((article, (replies, total)), tags)) in articles.items {
-        let key = id.to_string();
-        let path = [("id", key.as_str())];
-        items.push(json!({
-            "article":article, "comments":replies, "comment_count":total.unwrap_or(0), "tags":tags,
-            "post":ctx.url_for("board.page_articles_detail", &path)?,
-            "thread":ctx.url_for("discussion.thread", &path)?,
-            "all_tags":ctx.url_for("discussion.tags", &path)?,
-        }));
+    #[derive(Serialize)]
+    struct Discussion {
+        article: Value,
+        comments: Page<Value>,
+        comment_count: i64,
     }
-    ctx.template(
-        "digest.html",
-        json!({
-            "items":items, "prev":links.prev, "next":links.next, "number":number,
-        }),
-    )
+
+    #[derive(Serialize)]
+    struct Entry {
+        #[serde(flatten)]
+        discussion: Discussion,
+        tags: Page<Value>,
+        post: String,
+        thread: String,
+        all_tags: String,
+    }
+
+    #[derive(Serialize)]
+    struct Digest {
+        items: Vec<Entry>,
+        number: u32,
+        #[serde(flatten)]
+        links: PageLinks,
+    }
+
+    pub(super) async fn view(ctx: Context) -> Result<Response> {
+        let number = ctx.page()?;
+        let mut report = ctx.snapshot().await?;
+        let articles = CARDS
+            .read(&mut report)?
+            .order_by(|row| row.id)
+            .load_page(number)
+            .await?;
+        let comments = COMMENTS.read(&mut report)?.order_by(|row| row.id);
+        let discussions = articles
+            .attach_summary(
+                comments,
+                Comment::POST,
+                DigestReply::preview(2),
+                Comment::ID.count(),
+                |_, article, comments, total| {
+                    Ok(Discussion {
+                        article,
+                        comments,
+                        comment_count: total.unwrap_or(0),
+                    })
+                },
+            )
+            .await?;
+        let tags = ARTICLE_TAGS.read(&mut report)?.order_by(|row| row.id.asc());
+        let entries = discussions
+            .attach_preview(
+                tags,
+                ArticleTag::POST,
+                DigestTag::preview(5),
+                |id, discussion, tags| {
+                    let key = id.to_string();
+                    let path = [("id", key.as_str())];
+                    Ok(Entry {
+                        discussion,
+                        tags,
+                        post: ctx.url_for("board.page_articles_detail", &path)?,
+                        thread: ctx.url_for("discussion.thread", &path)?,
+                        all_tags: ctx.url_for("discussion.tags", &path)?,
+                    })
+                },
+            )
+            .await?
+            .into_rows();
+        report.commit().await?;
+
+        let links = ctx.page_links(&entries, "discussion.digest", &[], &[])?;
+        ctx.template(
+            "digest.html",
+            Digest {
+                items: entries.items,
+                number,
+                links,
+            },
+        )
+    }
 }

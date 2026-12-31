@@ -70,12 +70,14 @@ struct Admission {
 // The URL supplies the event and the command sets the initial balance.
 // No declared field grants access to the staff-only operation.
 fn submission() -> Form {
-    let t = Talk::cols();
-    Form::new()
-        .field(Input::for_create(t.title).non_blank())
-        .field(Input::for_create(t.track).pattern(CODE))
-        .field(Input::for_create(t.price_usd).non_negative())
-        .field(Input::for_create(t.capacity).json_u32())
+    Form::for_model::<Talk>().fields(|t| {
+        (
+            t.title.input(Input::non_blank),
+            t.track.input(|i| i.pattern(CODE)),
+            t.price_usd.input(Input::non_negative),
+            t.capacity.input(Input::json_u32),
+        )
+    })
 }
 
 const CODE: &str = r"^[A-Za-z0-9_-]+$";

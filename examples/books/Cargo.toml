@@ -16,7 +16,9 @@ images = ["board_app/images"]
 
 [dependencies]
 board_app = { package = "board", path = "../board", default-features = false }
-nuages.workspace = true
+nuages = { workspace = true, features = ["dto"] }
+serde = { version = "1", features = ["derive"] }
+schemars = "1"
 serde_json.workspace = true
 
 [dev-dependencies]

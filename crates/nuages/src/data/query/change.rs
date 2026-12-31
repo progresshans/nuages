@@ -381,7 +381,7 @@ pub(super) fn assignments<M: Model>(
     sql: &mut Sql,
     dialect: Dialect,
     values: &[Assignment<M>],
-) -> Result<()> {
+) -> Result<bool> {
     validate(values, false)?;
     for (i, Assignment(field, node, _)) in values.iter().enumerate() {
         if i > 0 {
@@ -390,11 +390,11 @@ pub(super) fn assignments<M: Model>(
         sql.push(ident(field.column)).push(" = ");
         store(sql, dialect, field, node)?;
     }
-    Ok(())
+    clock::WriteTime::modification::<M>()?.update::<M>(sql, dialect, !values.is_empty())
 }
 
 impl<M: Model> QuerySet<M> {
-    pub(in crate::data) async fn update_where(
+    pub(in crate::data) async fn update_where_on(
         &self,
         conn: &mut Conn,
         values: Vec<Assignment<M>>,

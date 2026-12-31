@@ -29,6 +29,8 @@ mod text_rule;
 mod transaction;
 mod types;
 mod values;
+mod writes;
+pub use writes::ForUpdate;
 
 mod selectors;
 mod sql;
@@ -66,18 +68,21 @@ pub use migration::{
 };
 #[doc(hidden)]
 pub use named::{
-    BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionRoot,
-    ProjectionSlot,
+    BatchResult, FlatProjection, KeyedProjection, ProjectionDefault, ProjectionFields,
+    ProjectionRoot, ProjectionSlot,
 };
 pub use named::{FromQuery, QueryView};
 #[doc(hidden)]
 pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
-pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
+pub use nuages_derive::{Annotations, FromQuery, Model, ModelField, projection, schema};
 #[doc(hidden)]
 pub use query::SqlFunction;
 pub use query::load::{Loaded, LoadedRow};
-pub use query::{Annotated, BatchProjection, JsonLookup, PathMeasure};
+pub use query::{
+    Annotated, AnnotationRecord, BatchProjection, JsonLookup, Metric, MetricFilter, MetricOrder,
+    NamedAnnotation, PathMeasure, RecordMetrics,
+};
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, ComputedMeasure, Correlated, CursorKey,
     CursorPage, Filter, Grouped, Groups, Having, JoinedQuery, KeyedPage, ManyToMany, Measure,
@@ -106,6 +111,7 @@ pub use values::ValueRows;
 
 #[doc(hidden)]
 pub use serde_json::Value as Json;
+pub use text_rule::TextFormat;
 #[doc(hidden)]
 pub use text_rule::TextRule;
 #[doc(hidden)]
@@ -253,18 +259,42 @@ pub struct Field {
     pub unique: bool,
     pub default: Option<bool>,
     pub literal_default: Option<LiteralDefault>,
+    pub text_format: Option<TextFormat>,
     pub max_len: Option<usize>,
     pub min: Option<i64>,
     pub target: Option<&'static str>,
     pub target_columns: &'static [&'static str],
     pub on_delete: Option<OnDelete>,
     pub from_actor: bool,
+    /// Set by the ORM clock. This does not install a database default.
+    pub timestamp: Option<AutoTimestamp>,
     pub label: &'static str,
     pub multiline: bool,
     pub readable: bool,
     pub create: bool,
     pub update: bool,
     pub related: &'static [&'static str],
+}
+
+/// Application-managed UTC timestamps. The physical column remains a
+/// non-null UtcDateTime, including when a service adopts this on an old field.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name="blog.Post",table="blog_post")]
+/// struct Post {
+///     id: Key<Self>,
+///     #[column(auto_now)]
+///     modified: Option<UtcDateTime>,
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoTimestamp {
+    /// `#[column(auto_now_add)]` on insert only.
+    Created,
+    /// `#[column(auto_now)]` on insert and update.
+    Modified,
 }
 
 impl Kind {
@@ -336,12 +366,14 @@ impl Field {
             unique: false,
             default: None,
             literal_default: None,
+            text_format: None,
             max_len: None,
             min: None,
             target: None,
             target_columns: &[],
             on_delete: None,
             from_actor: false,
+            timestamp: None,
             label: name,
             multiline: false,
             readable: false,
@@ -353,7 +385,10 @@ impl Field {
 
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
-        !self.nullable && self.default.is_none() && self.literal_default.is_none()
+        !self.nullable
+            && self.default.is_none()
+            && self.literal_default.is_none()
+            && self.timestamp.is_none()
     }
 
     /// The declared insert default in its wire representation. Respect field
@@ -600,6 +635,11 @@ pub trait Model: Entity + Sized {
         QuerySet::new(Filter::all())
     }
 
+    /// Lock matching keys inside the caller's explicit write transaction.
+    fn for_update() -> ForUpdate<Self> {
+        Self::query().for_update()
+    }
+
     /// Read just one field through a to-one path. A plain model is a
     /// detached value, so this rechecks its key in the current scope.
     /// Use [Self::fetch_mode] for peer reads within a single result.
@@ -800,6 +840,24 @@ pub trait Model: Entity + Sized {
 
     fn annotate_expr<A: Annotations<Self>>(annotations: A) -> Annotated<Self, A> {
         Self::query().annotate_expr(annotations)
+    }
+
+    /// Read a named result with typed relationship measures.
+    fn annotate_as<S: AnnotationRecord<Self>>()
+    -> Annotated<Self, impl RecordMetrics<Self, S>, NamedAnnotation<S, true>>
+    where
+        Self: HasColumns,
+    {
+        Self::query().annotate_as::<S>()
+    }
+
+    /// Use named calculations for filtering or ordering only.
+    fn alias<S: AnnotationRecord<Self>>()
+    -> Annotated<Self, impl RecordMetrics<Self, S>, NamedAnnotation<S, false>>
+    where
+        Self: HasColumns,
+    {
+        Self::query().alias::<S>()
     }
 
     /// Start a grouped report from one local column, expression or tuple.

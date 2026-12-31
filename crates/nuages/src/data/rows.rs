@@ -28,6 +28,29 @@ pub(crate) fn keyed_rows<K: Copy + Eq + Hash, V>(ids: &[K]) -> (Vec<K>, KeyedRow
 }
 
 impl<K: Eq + Hash, V> KeyedRows<K, V> {
+    pub(super) fn map<T>(self, mut convert: impl FnMut(V) -> T) -> KeyedRows<K, T> {
+        KeyedRows {
+            positions: self.positions,
+            items: self
+                .items
+                .into_iter()
+                .map(|row| row.map(&mut convert))
+                .collect(),
+        }
+    }
+
+    pub(super) fn visit(
+        &mut self,
+        id: K,
+        mut apply: impl FnMut(&mut V) -> crate::Result<()>,
+    ) -> crate::Result<()> {
+        let (first, others) = self.positions.get(&id).ok_or(crate::Error::Storage)?;
+        for &position in std::iter::once(first).chain(others) {
+            apply(self.items[position].as_mut().ok_or(crate::Error::Storage)?)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn insert(
         &mut self,
         id: K,
