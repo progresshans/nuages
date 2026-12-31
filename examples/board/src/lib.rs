@@ -1,4 +1,6 @@
 //! A user application. All framework imports come from the public facade.
+#[cfg(feature = "html")]
+mod admin;
 mod articles;
 mod views;
 
@@ -40,7 +42,7 @@ fn posts() -> Resource<Article> {
     let posts = posts
         .default_pages()
         .editorial(post_layout())
-        .admin(post_admin());
+        .admin(admin::posts());
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
     posts
@@ -61,16 +63,4 @@ fn post_layout() -> nuages::Editorial<Article> {
         .byline(Article::AUTHOR)
         .aside(Article::REVIEW_NOTE)
         .publication(Article::PUBLISHED, PUBLISH)
-}
-
-#[cfg(feature = "html")]
-fn post_admin() -> Admin<Article> {
-    Admin::default()
-        .group("Board")
-        .history_with_names()
-        .column(Article::TITLE)
-        .column(Article::AUTHOR)
-        .column(Article::PUBLISHED)
-        .action(PUBLISH)
-        .bulk_action(PUBLISH)
 }

@@ -55,6 +55,7 @@ const BOARD: &[(&str, &str)] = &[
         include_str!("../templates/board/articles.rs"),
     ),
     ("src/views.rs", include_str!("../templates/board/views.rs")),
+    ("src/admin.rs", include_str!("../templates/board/admin.rs")),
     (
         "licenses/nuages/NOTICE.md",
         "\
@@ -155,11 +156,7 @@ impl Template {
                 return files;
             }
             Self::Minimal => (
-                concat!(
-                    include_str!("../templates/notes/model.rs"),
-                    "\n",
-                    include_str!("../templates/notes/minimal.rs")
-                ),
+                include_str!("../templates/notes/minimal.rs"),
                 concat!(
                     include_str!("../templates/notes/README.md"),
                     include_str!("../templates/notes/html.md"),
@@ -167,11 +164,7 @@ impl Template {
                 ),
             ),
             Self::Api => (
-                concat!(
-                    include_str!("../templates/notes/model.rs"),
-                    "\n",
-                    include_str!("../templates/notes/api.rs")
-                ),
+                include_str!("../templates/notes/api.rs"),
                 concat!(
                     include_str!("../templates/notes/README.md"),
                     include_str!("../templates/notes/api.md"),
@@ -179,7 +172,12 @@ impl Template {
                 ),
             ),
         };
+        if matches!(self, Self::Minimal) {
+            files.push(("src/admin.rs", include_str!("../templates/notes/admin.rs")));
+        }
         files.extend([
+            ("src/models.rs",include_str!("../templates/notes/model.rs")),
+            ("src/routes.rs",include_str!("../templates/notes/routes.rs")),
             ("tests/ownership.rs", concat!(
                 "#![cfg(feature = \"sqlite\")]\n\nuse notes_app::app;\n\nconst LIST: &str = \"/api/notes/\";\n\n",
                 include_str!("../templates/ownership.rs")
