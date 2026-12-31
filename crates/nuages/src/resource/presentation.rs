@@ -215,7 +215,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             keys.input(
                 self.name,
                 self.input_name(field),
-                options.control,
+                &options.control,
                 required,
                 input.max_len.is_some(),
             );

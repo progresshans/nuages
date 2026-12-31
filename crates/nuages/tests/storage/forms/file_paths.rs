@@ -12,6 +12,56 @@ impl Policy for Layout {
     const STAFF_PERMISSIONS: bool = true;
 }
 
+#[cfg(all(feature = "i18n", feature = "html"))]
+#[test]
+fn translation_inventory_describes_both_selectors_without_exporting_filenames() -> Result<()> {
+    let files = FileChoices::new(["staff-only.html".parse()?]);
+    let form = Form::new().field(
+        Input::for_create(Layout::TEMPLATE)
+            .help("Choose a layout")
+            .file_choices(files.clone()),
+    );
+    let project = App::new("Print")
+        .accounts(Accounts::username())
+        .locale(Locale::new("fr", "Français"))
+        .form(
+            FormView::new(
+                "layouts",
+                form,
+                || json!({"type":"object"}),
+                |ctx, _| async move { ctx.json(json!({})) },
+            )
+            .page("/layout/", "Print"),
+        )
+        .mount(
+            Resource::<Layout>::new()
+                .name("print.public")
+                .api("/templates/")
+                .with_schema(
+                    Schema::new().field(
+                        Layout::TEMPLATE,
+                        FieldOptions::new()
+                            .help("Select a layout")
+                            .file_choices(files),
+                    ),
+                ),
+        )
+        .project(".")?;
+    for _ in 0..2 {
+        let report = project.translation_report("fr")?;
+        for scope in ["layouts", "print.public"] {
+            for key in [
+                format!("help.{scope}.template"),
+                format!("error.{scope}.template.invalid_value"),
+            ] {
+                assert!(report.iter().any(|row| row.key == key), "{key}");
+            }
+        }
+        assert!(!report.iter().any(|row| row.key.contains("staff-only.html")));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn templates_come_from_an_application_owned_snapshot() -> Result<()> {
     let dir = tempfile::tempdir()?;

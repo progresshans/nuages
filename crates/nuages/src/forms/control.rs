@@ -214,7 +214,7 @@ impl super::Form {
             keys.input(
                 scope,
                 input.field.name,
-                input.control,
+                &input.control,
                 input.required,
                 input.field.max_len.is_some(),
             );
