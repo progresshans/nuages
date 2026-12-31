@@ -916,7 +916,24 @@ impl Form {
             }
             i.control.describe(&mut schema, f.nullable);
             spec::normalized_text(&mut schema, i.trim, i.text_rule);
-            if i.empty_as_null && f.text_format.is_some() {
+            if i.empty_as_null
+                && matches!(
+                    f.text_format,
+                    None | Some(crate::data::TextFormat::Choices(_))
+                )
+            {
+                // The binder consumes "" as null before checking choices.
+                // Keep finite choices as an enum for generated clients.
+                // With trim, the enum applies to the unpadded spelling.
+                let path = if schema.get("else").is_some() {
+                    "/else/enum"
+                } else {
+                    "/enum"
+                };
+                if let Some(Value::Array(choices)) = schema.pointer_mut(path) {
+                    choices.push("".into());
+                }
+            } else if i.empty_as_null {
                 // An empty wire string is accepted before the model's value
                 // constraints. Preserve those for all nonempty submissions.
                 let mut constraints = serde_json::Map::new();

@@ -182,6 +182,38 @@ fn a_standard_validator_accepts_every_valid_spelling_of_trimmed_text() -> Result
 }
 
 #[test]
+fn nullable_choice_schema_accepts_the_same_empty_spelling_as_the_binder() -> Result<()> {
+    let choice = || Input::text("tier").nullable().choices(&[("pro", "Pro")]);
+    for input in [choice(), choice().trim()] {
+        let form = Form::new().field(input.empty_as_null());
+        let spec = form.schema()?;
+        let standard = jsonschema::draft202012::new(&spec).unwrap();
+        for (value, accepted) in [
+            (json!(null), true),
+            (json!(""), true),
+            (json!("pro"), true),
+            (json!("other"), false),
+        ] {
+            let body = json!({"tier":value});
+            assert_eq!(standard.is_valid(&body), accepted, "{body}");
+            let bound = form.json(&serde_json::to_vec(&body)?);
+            assert_eq!(bound.is_ok(), accepted, "{body}");
+            if value == "" || value.is_null() {
+                assert_eq!(bound?.get("tier"), Some(&Value::Null));
+            }
+        }
+        assert_eq!(form.encoded(b"tier=")?.get("tier"), Some(&Value::Null));
+        assert!(form.json(b"{}")?.get("tier").is_none());
+    }
+    let strict = Form::new().field(choice());
+    let spec = strict.schema()?;
+    let standard = jsonschema::draft202012::new(&spec).unwrap();
+    assert!(!standard.is_valid(&json!({"tier":""})));
+    assert!(strict.json(br#"{"tier":""}"#).is_err());
+    Ok(())
+}
+
+#[test]
 fn trimmed_patterns_choices_and_items_apply_to_the_canonical_value() -> Result<()> {
     let form = Form::new()
         .field(

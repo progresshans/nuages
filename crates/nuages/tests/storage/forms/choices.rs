@@ -57,6 +57,17 @@ fn wire_choices_and_labels_come_from_the_same_enum() -> Result<()> {
     assert_eq!(fields["contact"]["else"]["format"], "email");
     assert_eq!(fields["stage"]["enum"], json!(["draft", "in-print"]));
     assert_eq!(fields["next"]["enum"], json!(["draft", "in-print", null]));
+    let clear = Form::new().field(Input::for_update(Issue::NEXT).empty_as_null());
+    let spec = clear.schema()?;
+    let choice = &spec["properties"]["next"];
+    assert_eq!(choice["enum"], json!(["draft", "in-print", null, ""]));
+    assert!(
+        clear
+            .json(br#"{"next":""}"#)?
+            .get("next")
+            .unwrap()
+            .is_null()
+    );
     let json =
         br#"{"route":"news_4","contact":" A+alerts@example.org ","stage":"in-print","next":null}"#;
     let encoded = b"route=news_4&contact=+A%2Balerts%40example.org+&stage=in-print&next=";
