@@ -58,7 +58,7 @@ pub struct LegacyPublisher {
 **초안에서 직접 확인할 내용**
 
 - `i64`에 들어가는 단일 정수 `id`와 일반적인 정수·텍스트 열, 표현할 수 있는 인덱스와 단일 참조를 우선한다. 두 테이블을 함께 선택해야 타입이 있는 참조를 만들 수 있다. 대상이 빠졌거나 관계가 모호하면 물리 열과 경고를 남긴다.
-- 복합 기본 키, 의미가 모호한 문자형 키, 지원하지 않는 타입·생성 열과 Rust 필드명으로 안전하게 쓸 수 없는 이름은 진단을 확인한다. 표현할 수 없는 테이블은 건너뛴다. PostgreSQL의 작은 부호 있는 정수는 `i64`로 읽는다. SQLite의 실제 값이 선언과 다른 경우에는 조회가 실패할 수 있다.
+- 구성 열을 정수·문자열·불리언으로 매핑할 수 있는 복합 기본 키는 카탈로그에 저장된 키 순서로 `primary_key(...)`를 선언한다. 키의 일부인 `id`도 해당 열의 스칼라 타입을 유지한다. `f64`와 `Binary`는 일반 열에 쓸 수 있고 기본 키 구성 열에서는 제외한다. NULL이 가능한 구성 열, DB가 자동 발급하는 구성 열, 의미가 모호한 단일 문자형 키, 지원하지 않는 타입·생성 열과 Rust 필드명으로 안전하게 쓸 수 없는 이름은 진단을 확인한다. PostgreSQL의 작은 부호 있는 정수는 `i64`로 읽는다. SQLite의 실제 값이 선언과 다른 경우에는 조회가 실패할 수 있다.
 - 날짜·소수·불리언·버전으로 쓰는 정수를 자동으로 해석하지 않는다. 기본값 식, 조건부 인덱스, 검사식, 정렬 규칙과 권한은 별도로 검토한다. 조회 중 키가 양수인지, 문자열 길이와 사용 범위가 올바른지도 확인한다.
 - 테이블 행이나 기본값 식을 소스에 복사하지 않는다. 테이블명과 열 이름은 소스에 들어가므로 공유 전에 확인한다. 리소스 공개, 권한, 감사와 조직 경계는 앱에서 별도로 선언한다.
 
@@ -73,7 +73,7 @@ nuages inspectdb --json legacy_book legacy_editions missing_table
 | `status` | 의미 | 다음 작업 |
 | --- | --- | --- |
 | `generated` | 모든 열을 물리 타입으로 표현할 수 있어 `source`에 포함했다. | 키 생성, 관계, 인덱스 경고와 실제 값의 의미를 확인한다. |
-| `partial` | 단일 키와 일부 일반 열을 읽을 수 있지만 전체 선언에는 제약이 있다. | `columns`의 이유를 확인하고 [필요한 열만 직접 선언](#외부-테이블의-일부-열만-읽기)한다. |
+| `partial` | 키 전체와 일부 일반 열을 읽을 수 있지만 전체 선언에는 제약이 있다. | `columns`의 이유를 확인하고 [필요한 열만 직접 선언](#외부-테이블의-일부-열만-읽기)한다. |
 | `skipped` | 조회할 수 있는 일반 테이블이 아니거나 키 또는 데이터 열을 매핑할 수 없다. | `issue.code`와 `issue.message`를 확인한다. `missing_table`이면 이름, 검색 대상과 DB 계정 권한을 점검한다. |
 
 `columns`에는 순서, 이름, 인식한 물리 형태(`storage`), 길이, NULL 허용, 기본 키 순번과 스칼라 후보가 있다. `scalar`는 키·관계·선택값을 적용하기 전의 타입이다. `issue`는 매핑이 막힌 이유, `caution`은 읽을 수 있어도 해석을 검토해야 하는 이유다. 숫자 정밀도를 확인할 수 있으면 `decimal(12,2)`처럼 표시한다. SQLite의 `decimal`처럼 선언에 정보가 없으면 자릿수를 만들지 않는다. 기본값 수식, 열의 원래 DDL이나 행 데이터는 출력하지 않는다. 안전하게 표시할 수 없는 이름은 생략한다.
@@ -106,6 +106,8 @@ async fn list_books(project: &nuages::Project) -> Result<Vec<LegacyBook>> {
 
 `compare()`는 검토용이다. `read` 자체가 실제 조회와 같은 스냅샷에서 다시 대조하므로 정상 경로에서 두 번 읽을 필요는 없다. [비교 기준](../crates/nuages/src/data/migration/catalog/existing/compare.rs)은 선언한 열·타입 호환성·NULL·기본 키·참조 및 삭제 규칙·고유 제약·인덱스다. 기존 행 전체나 기본값·트리거·정렬 규칙·업무 의미는 보증하지 않는다. 초안 검토 후 물리 열이 추가되거나 빠지면 새 모델과 다시 맞춘다.
 
+외부 DB의 계산식은 모델 초안에서 추론하지 않는다. 읽기 전용 모델에 [계산 열](MODEL_FIELDS.md#db가-계산하는-저장-열)을 직접 선언하면 일반 열과 생성 열이 뒤바뀐 매핑을 거부한다. 양쪽 모두 생성 열이면 읽기를 허용하고 `generated expression not compared` 경고를 남긴다. 식 자체와 저장 방식이 일치하는지는 원본 DB에서 확인한다. 이 대조 결과만으로 마이그레이션 기준점을 등록하지 않는다.
+
 읽기 안에서는 매핑한 타입만 조회할 수 있다. 조직 모델의 필수 범위도 유지된다. 쓰기·잠금·커밋 후 처리와 현재 프로젝트가 관리하는 테이블의 별칭 등록은 거부한다. 이 API는 명시적인 관리 작업을 위한 것이다. 사용자의 요청에 데이터를 보여 줄 때는 앱의 권한과 필드 노출을 별도로 적용한다.
 
 ### 외부 테이블의 일부 열만 읽기
@@ -136,6 +138,35 @@ let rows = editions.read(async |tx| {
 - `partial`은 선언하지 않은 **기본 키 이외의 열**만 허용한다. 단일 키 전체와 선언한 열의 타입·NULL·생성 여부, 지정한 참조·인덱스는 기존 기준으로 확인한다. 구조 비교는 실제 데이터 형식의 보증이 아니다. 자료 형식이 확실하지 않으면 해당 열을 빼고 나중에 별도로 검토한다.
 - 같은 핸들에 `.partial::<Edition>().model::<Publisher>()`를 함께 써도 `Publisher`에는 전체 비교가 적용된다. 두 모델 사이의 관계를 사용하려면 필요한 참조를 모두 선언한다. [비교와 조회 검사](../crates/nuages/src/data/migration/catalog/existing/tests/partial.rs)에서 선택 범위와 쓰기 거부를 확인한다.
 - 매핑은 이 프로젝트가 관리하지 않는 테이블을 신뢰하는 운영자가 읽을 때만 사용한다. 운영 DB에는 최소 조회 권한의 계정을 사용하고, 부분 모델을 `App::model`에 등록해 마이그레이션을 만들지 않는다. 이 핸들에 등록한 타입은 프로젝트의 관리 대상, 초기 이력 등록, 쓰기 대상 또는 HTTP 응답에 추가되지 않는다.
+
+### 복합 기본 키를 가진 외부 테이블
+
+전체 선언을 대조하려면 `project.existing().composite::<CopyCode>()`를 쓴다. 일부 일반 열을 생략할 때는 [Books의 소장 자료 조회](../examples/books/examples/legacy_codes.rs)처럼 `partial_composite`를 사용한다. 두 경우 모두 기본 키의 **모든 열과 순서**가 일치해야 한다. 같은 열 조합의 고유 제약만으로는 통과할 수 없다.
+
+```rust
+#[derive(Model)]
+#[model(name = "legacy.CopyCode", table = "legacy_copies", primary_key(branch, accession))]
+struct CopyCode {
+    #[column(max_len = 24)]
+    branch: String,
+    accession: i64,
+    #[column(max_len = 24)]
+    code: String,
+}
+
+let copies = project.existing().partial_composite::<CopyCode>();
+let found = copies.read(async |tx| {
+    CopyCode::query().get_in(tx, [("East".to_owned(), 7), ("West".to_owned(), 7)]).await
+}).await?;
+```
+
+`get_in`과 `all_in`은 검증에 사용한 읽기 전용 스냅샷을 그대로 받는다. [검사 예제](../crates/nuages/src/data/migration/catalog/existing/tests/partial.rs)는 물리 열 순서가 기본 키 순서와 다른 테이블에서 키 순서를 잘못 지정한 모델과 등록하지 않은 모델을 거절한다. 이 방식은 [관리 대상 복합 키](DATABASES.md#복합-기본-키와-데이터-보존)로 자동 전환하거나 기준점 이력을 쓰지 않는다.
+
+### 기존 PostgreSQL 배열과 구간
+
+`text[]`, `integer[]`, `bigint[]`, `date[]`와 `int4range`, `int8range`, `daterange`는 [PostgreSQL 전용 타입](MODEL_FIELDS.md#postgresql-전용-배열과-구간)으로 제안한다. 이 타입은 원래부터 네이티브 열을 읽으므로 `existing().model::<Venue>()`를 사용한다. `native().column(...)`에 같은 컬렉션을 다시 지정하지 않는다.
+
+초안 생성은 테이블의 실제 행을 읽지 않는다. `native_collection` 경고가 있으면 다차원 배열, 1 이외의 시작 첨자, NULL 원소와 표현 범위를 벗어난 날짜가 있는지 검토한다. 모델로 읽을 때 표현할 수 없는 행은 오류를 반환한다.
 
 ## 서버 DB의 네이티브 열 읽기
 

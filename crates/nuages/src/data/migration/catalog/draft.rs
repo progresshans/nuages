@@ -47,8 +47,13 @@ fn type_name(name: &str, taken: &mut BTreeSet<String>) -> String {
                 | "Key"
                 | "Ref"
                 | "Model"
+                | "CompositeModel"
+                | "OneToOne"
                 | "User"
                 | "App"
+                | "PgArray"
+                | "PgRange"
+                | "Date"
                 | "QuerySet"
                 | "Entity"
                 | "Error"
@@ -100,9 +105,21 @@ fn model(
     table: &Table,
     dialect: Dialect,
     types: &BTreeMap<&str, String>,
+    scalar_targets: &BTreeMap<&str, String>,
     draft: &mut ModelDraft,
 ) -> Result<()> {
     let model = &types[name];
+    let mut primary = table
+        .columns
+        .iter()
+        .filter_map(|column| {
+            column
+                .primary_key
+                .map(|position| (position, column.name.as_str()))
+        })
+        .collect::<Vec<_>>();
+    primary.sort_unstable_by_key(|(position, _)| *position);
+    let composite = primary.len() > 1;
     let mut used = table
         .columns
         .iter()
@@ -125,7 +142,7 @@ fn model(
             if ty == "i64"
                 && col.name != "id"
                 && fks.next().is_none()
-                && let Some((field, other, action)) = relation(fk, col, types, &used)
+                && let Some((field, other, action)) = relation(fk, col, scalar_targets, &used)
             {
                 rust_name = field;
                 used.insert(field.to_ascii_uppercase());
@@ -140,7 +157,7 @@ fn model(
                 draft.warnings.push(format!("{name}.{}: kept the physical scalar. Select both tables and review the foreign key and delete rule",col.name));
             }
         }
-        if col.name == "id" {
+        if col.name == "id" && !composite {
             ty = "Key<Self>".into();
             if !col.identity {
                 draft.warnings.push(format!(
@@ -199,6 +216,14 @@ fn model(
         }
     }
     let mut attrs = format!("name = \"legacy.{model}\", table = \"{name}\"");
+    if composite {
+        let members = primary
+            .into_iter()
+            .map(|(_, column)| fields[column])
+            .collect::<Vec<_>>();
+        attrs.push_str(&format!(", primary_key({})", members.join(", ")));
+        keys.remove(&members);
+    }
     for (columns, unique) in keys {
         let kind = if unique { "unique" } else { "index" };
         attrs.push_str(&format!(", {kind}({})", columns.join(", ")));
@@ -267,8 +292,29 @@ pub(super) fn render(
     if !types.is_empty() {
         draft.source.push_str("// Draft for read-only access. Verify keys, checks, collations and field semantics.\n// Review the meaning of encoded dates, decimals, revisions and flags.\nuse nuages::prelude::*;\n");
     }
+    // A multi-column target has no scalar object identity. Do not emit
+    // Ref<T> for an FK that happens to point to its separate id column.
+    let scalar_targets = types
+        .iter()
+        .filter(|(name, _)| {
+            catalog[**name]
+                .columns
+                .iter()
+                .filter(|column| column.primary_key.is_some())
+                .count()
+                == 1
+        })
+        .map(|(&name, model)| (name, model.clone()))
+        .collect();
     for name in types.keys() {
-        model(name, &catalog[*name], dialect, &types, &mut draft)?;
+        model(
+            name,
+            &catalog[*name],
+            dialect,
+            &types,
+            &scalar_targets,
+            &mut draft,
+        )?;
     }
     Ok(draft)
 }

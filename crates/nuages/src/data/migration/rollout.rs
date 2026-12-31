@@ -80,6 +80,7 @@ impl Migration {
                     if field.nullable
                         && field.default.is_none()
                         && field.literal_default.is_none()
+                        && field.generated.is_none()
                         && field.target.is_none()
                         && !field.unique
                         && !field.kind.is_key()
@@ -128,6 +129,11 @@ impl Migrations {
         dialect: Option<Dialect>,
     ) -> Result<Rollout> {
         let (history, from) = self.ready_at(&point)?;
+        if let Some(dialect) = dialect {
+            for (entry, _) in &history.entries {
+                entry.after.require_engine(dialect)?;
+            }
+        }
         let through = history.entries.len();
         let mut plan = Rollout {
             from,

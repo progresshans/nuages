@@ -7,6 +7,7 @@ struct Log {
     id: Key<Self>,
     #[column(unique, max_len = 48)]
     code: String,
+    #[column(db_comment = "Entry's quantity", index, db_tablespace = "pg_default")]
     amount: i64,
     #[column(auto_now_add)]
     created: UtcDateTime,
@@ -88,6 +89,26 @@ async fn inserted_defaults(app: &Application) -> Result<()> {
 
 fn row(code: &str, amount: i64) -> Vec<Assignment<Log>> {
     vec![Log::CODE.set(code.into()), Log::AMOUNT.set(amount)]
+}
+
+pub(super) async fn annotations(project: &nuages::Project, engine: &str) -> Result<()> {
+    let sql=match engine {
+        "postgres"|"postgresql"=>"SELECT pg_catalog.col_description(a.attrelid,a.attnum) AS note
+            FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON a.attrelid=t.oid
+            JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+            WHERE n.nspname=current_schema() AND CAST(t.relname AS TEXT)=? AND CAST(a.attname AS TEXT)=?",
+        "mysql"=>"SELECT COLUMN_COMMENT AS note FROM information_schema.columns
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",
+        _=>return Ok(()),
+    };
+    let notes = project
+        .read_sql(sql)
+        .bind("stock_clock_log")
+        .bind("amount")
+        .fetch(|row| row.get::<String>("note"))
+        .await?;
+    assert_eq!(notes, ["Entry's quantity"]);
+    Ok(())
 }
 
 pub(super) async fn exercise(app: &Application) -> Result<()> {

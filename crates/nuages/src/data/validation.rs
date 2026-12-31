@@ -4,7 +4,11 @@ use super::{Date, Decimal, Field, FieldError, Json, LocalTime, Scalar, Store, Ut
 
 impl Field {
     pub(crate) fn implicit_null(&self) -> bool {
-        self.nullable && !self.factory && self.default.is_none() && self.literal_default.is_none()
+        self.nullable
+            && !self.factory
+            && self.generated.is_none()
+            && self.default.is_none()
+            && self.literal_default.is_none()
     }
     pub(crate) fn check_null(
         &self,
@@ -96,6 +100,7 @@ macro_rules! parsed {
     )+}
 }
 parsed!(
+    super::FilePath,
     super::Uuid,
     super::IpAddr,
     super::Slug,

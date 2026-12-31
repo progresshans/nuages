@@ -155,6 +155,16 @@ impl Migration {
                     out.references(table);
                     out.risks.insert(DestructiveChange);
                 }
+                Change::ColumnMetadata { model, column } => {
+                    let after = &self.after.models[model];
+                    out.tables.insert(after.name.clone());
+                    if engine == Dialect::Postgres
+                        && self.before.models[model].column(column)?.db_tablespace
+                            != after.column(column)?.db_tablespace
+                    {
+                        out.risks.insert(IndexChange);
+                    }
+                }
                 Change::DropColumn { model, column } | Change::AddColumn { model, column } => {
                     let table = if matches!(op, Change::DropColumn { .. }) {
                         out.risks.insert(DestructiveChange);
@@ -164,6 +174,14 @@ impl Migration {
                     };
                     out.tables.insert(table.name.clone());
                     let field = table.column(column)?;
+                    if field.generated.is_some() && matches!(op, Change::AddColumn { .. }) {
+                        out.risks.insert(ExistingRowUpdate);
+                        out.risks.insert(ConstraintValidation);
+                        if engine == Dialect::Postgres {
+                            out.risks.insert(PostgresPossibleTableRewrite);
+                        }
+                        out.coordination.insert("Check arithmetic bounds on existing rows before adding a stored generated column.");
+                    }
                     out.related_tables.extend(field.target.clone());
                     if field.unique || (engine == Dialect::MySql && field.target.is_some()) {
                         out.risks.insert(IndexChange);

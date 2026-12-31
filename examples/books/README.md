@@ -16,6 +16,14 @@ cargo run --locked -p books --example legacy_codes -- 1
 
 서버 DB는 `--example` 앞에 `--features postgres` 또는 `--features mysql`을 추가한다. `has_next`가 참이면 마지막 인수를 다음 페이지 번호로 바꾼다. 이 도구에는 HTTP 권한 판정이 없으므로 사용자용 API에 바로 연결하지 않는다. [부분 매핑의 검증 범위](../../docs/EXISTING_DATABASES.md#외부-테이블의-일부-열만-읽기)
 
+지점별 소장 번호가 있는 서점이면 같은 예제의 `copy` 명령을 쓴다. `legacy_copies`의 기본 키는 `(branch, accession)`이다. 지점과 코드는 각각 `VARCHAR(24)`, 소장 번호는 정수이며 세 열 모두 NULL을 허용하지 않는다. 같은 소장 번호여도 다른 지점의 자료를 섞지 않는다.
+
+```sh
+cargo run --locked -p books --example legacy_codes -- copy East 7
+```
+
+조회한 도서의 `code`만 JSON으로 표시한다. 메모 등 불필요한 열은 [복합 기본 키 부분 매핑](../../docs/EXISTING_DATABASES.md#복합-기본-키를-가진-외부-테이블)에서 제외한다.
+
 ### PostgreSQL과 MySQL의 원래 타입으로 도서 조회하기
 
 별도 서점이 관리하는 `legacy_native_editions` 테이블을 읽을 때는 [네이티브 조회 예제](examples/native_editions.rs)를 사용한다. 기존 서점에서 부여받은 읽기 전용 계정으로 `DATABASE_URL`을 설정한다. 이 예제는 해당 테이블을 새로 만들거나 책을 자동으로 가져오지 않는다.
@@ -519,4 +527,4 @@ HTML 앱에서 `books_app::with_shelves()`을 사용하고 마이그레이션을
 2. 서가 담당자에게 열람실 조회와 `library.Shelf`·`library.Section`의 조회·추가·수정 권한을 준다.
 3. `/admin/library/shelf/add/`에서 열람실을 검색해 고른 뒤 서가 코드와 첫 구획을 저장한다. 이후 편집 화면에서 구획을 더하거나 이름을 바꾼다.
 
-직원용 구획 관리는 별도 URL을 열지 않는다. [소비 앱 검사](tests/library/shelves.rs)는 검색 결과, 저장한 참조, 부모와 자식의 이력, 구획 검증 실패와 열람실 조회 권한 회수까지 확인한다.
+서가 코드의 [열 설명과 단일 인덱스 위치](../../docs/MODEL_FIELDS.md#열-설명과-인덱스-위치)는 엔진별 지원 범위에 맞춰 적용한다. 직원용 구획 관리는 별도 URL을 열지 않는다. [소비 앱 검사](tests/library/shelves.rs)는 검색 결과, 저장한 참조, 부모와 자식의 이력, 구획 검증 실패와 열람실 조회 권한 회수까지 확인한다.

@@ -199,6 +199,48 @@ async fn draft_existing_tables_without_installing() -> Result<()> {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
+async fn composite_catalog_drafts_reject_unsupported_members_and_preserve_payloads() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join(".local"))?;
+    let pool = db::Database::sqlite()
+        .connect(root.path(), 1, db::Open::Apply)
+        .await?;
+    for sql in [
+        "CREATE TABLE bad_blob (part BLOB NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(part,seq))",
+        "CREATE TABLE bad_float (part REAL NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(part,seq))",
+        "CREATE TABLE bad_null (part TEXT, seq INTEGER NOT NULL, PRIMARY KEY(part,seq))",
+        "CREATE TABLE specimen (id INTEGER NOT NULL UNIQUE, group_no INTEGER NOT NULL, reading REAL NOT NULL, packet BLOB, PRIMARY KEY(group_no,id))",
+        "CREATE INDEX idx_packet ON specimen(packet)",
+        "CREATE TABLE tag (id INTEGER PRIMARY KEY, specimen_id INTEGER NOT NULL REFERENCES specimen(id))",
+    ] {
+        db::query(sql).execute(&pool).await?;
+    }
+    let project = App::new("Archive").project(root.path())?;
+    let draft = project.inspect_db(&[]).await?;
+    let table = |name: &str| {
+        draft
+            .tables
+            .iter()
+            .find(|t| t.table.as_deref() == Some(name))
+            .unwrap()
+    };
+    for bad in ["bad_blob", "bad_float", "bad_null"] {
+        assert_eq!(table(bad).status, DraftStatus::Skipped);
+        assert_eq!(table(bad).issue.unwrap().code, "primary_key");
+    }
+    assert_eq!(table("specimen").status, DraftStatus::Generated);
+    assert!(draft.source.contains("primary_key(group_no, id)"));
+    assert!(draft.source.contains("pub reading: f64"));
+    assert!(draft.source.contains("pub packet: Option<Binary>"));
+    assert!(!draft.source.contains("index(packet)"));
+    assert!(draft.source.contains("pub specimen_id: i64"));
+    assert!(!draft.source.contains("Ref<Specimen>"));
+    pool.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
 async fn read_only_external_file_and_safe_identifiers() -> Result<()> {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     let root = tempfile::tempdir()?;

@@ -113,6 +113,8 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 
 기본 키는 서로 다른 필수 열 두 개 이상으로 구성한다. 키는 값이 자동으로 바뀌지 않는 타입을 선택하고 MySQL의 문자열 키에는 전체 길이가 InnoDB 색인에 맞는 `max_len`을 지정한다. [변경 검사](../crates/nuages/tests/storage/query_flow/composite.rs)는 기존 행에 선택 열을 추가하고 재시작한 뒤 같은 키가 여전히 같은 행을 가리키는지 확인한다. 키 구성·순서나 키 열 정의를 바꾸는 작업은 일반 열 추가로 추정하지 않는다. 새 테이블에 복사하고 대조한 다음 호출자를 이전한다.
 
+키 구성 열의 [설명 또는 보조 인덱스 위치](MODEL_FIELDS.md)는 키 정의와 분리해서 비교한다. 예를 들어 `warehouse` 열에 단일 인덱스를 추가할 때 `db_tablespace`를 정하고 이후 위치를 바꿀 수 있다. 엔진별 지원 조건을 따르며, 주석이나 위치를 바꿀 때 열의 길이 또는 키 순서까지 변경하면 이력 생성을 거절한다. [기존 선반을 유지하는 검사](../crates/nuages/src/data/migration/metadata.rs)
+
 복합 기본 키가 있는 모델에서 일반 모델을 가리키는 참조를 둘 수 있다. 반대로 하나의 `Ref<T>`나 `UuidRef<T>`로 복합 기본 키를 가리킬 수 없다. 기존 단일 `ObjectId`를 입력받는 이력 행 처리, 기준점 등록, 중단 후 이어 쓰는 데이터 이전과 삭제 영향 추적에는 이 모델을 사용하지 않는다.
 
 #### 날짜와 시각
@@ -152,6 +154,15 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 - SQL 경로의 이름과 인덱스는 바인딩한다. 따옴표(`"`), 역슬래시와 제어 문자를 포함한 키는 SQL 경로에서 명시적으로 거부한다. 마침표와 `*`는 키의 일부로 처리한다. PostgreSQL의 배열 인덱스는 양의 방향으로 `i32::MAX`까지 허용한다. [엔진별 구현](../crates/nuages/src/data/query/change/json_path.rs)
 - [PostgreSQL이 SQL 텍스트로 표현하지 못하는 NUL](https://www.postgresql.org/docs/current/datatype-json.html)이 포함된 문자열을 `text()`로 읽으면 세 엔진 모두 SQL NULL을 반환한다. 문서의 다른 키와 리터럴 역슬래시 문자열은 읽을 수 있다. 추출 문자열은 일반 텍스트 열처럼 이진 순서를 사용한다. [MySQL](https://dev.mysql.com/doc/refman/8.4/en/json.html)의 네이티브 JSON 파서 범위를 넘는 숫자·중첩은 SQL 조회가 실패할 수 있다. DB 파서가 표현할 수 없는 값은 읽어 온 `JsonDocument`에 `get_path`나 `patch`를 적용한다.
 - [부분 수정](../crates/nuages/src/data/document/edit.rs)은 한 행을 잠그고 그 문서를 읽어 원하는 위치를 바꾼다. DB의 JSON 재직렬화로 다른 값이 달라지는 일을 피한다. `patch_json`은 전체 문서를 전송하므로 대량 경로 수정이나 서버 내부에서 일부 바이트만 쓰는 API로 간주하지 않는다.
+
+### PostgreSQL 배열과 구간
+
+[`PgArray`와 `PgRange`](MODEL_FIELDS.md#postgresql-전용-배열과-구간)는 선언한 PostgreSQL 타입을 마이그레이션 이력에 남긴다. 별도로 `#[column(native)]`를 적을 필요가 없다. SQLite·MySQL에서는 지원되지 않는 구성을 앱 조립 단계에서 거절한다. 과거에 해당 열이 있다가 사라진 이력도 다른 엔진에서 그대로 적용할 수 없다.
+
+- 배열은 시작 첨자가 1인 1차원 배열과 빈 배열을 지원한다. 개별 원소의 NULL과 문자열 내부 NUL은 허용하지 않는다. 구간은 PostgreSQL에서 표준화하는 이산 구간이다. 날짜는 기존 `Date`가 표현할 수 있는 범위에 둔다. [배열](https://www.postgresql.org/docs/17/arrays.html) · [구간](https://www.postgresql.org/docs/17/rangetypes.html)
+- [SQL 경계](../crates/nuages/src/data/postgres.rs)는 값 매개변수 하나를 SQLx로 보내고 PostgreSQL에서 실제 열 타입으로 변환한다. 배열 입력 순서를 유지하며 검색 연산자의 왼쪽에는 원래 열을 둔다. [배열 연산자](https://www.postgresql.org/docs/17/functions-array.html) · [구간 연산자](https://www.postgresql.org/docs/17/functions-range.html)
+- 일반 키와 같은 조회·저장, 상수 대입, 동등 비교, 포함과 겹침 조건을 제공한다. 컬렉션을 직접 변경하는 행 계산식, 커서 정렬 열, 자동 목록 필터는 지원하지 않는다. 요청에서 받은 검색값은 [Agenda](../examples/agenda/src/venues.rs)처럼 허용할 타입과 조건을 명시한 뷰에 연결한다.
+- [기본 검사와 서버 검사](../crates/nuages/tests/storage/query_flow/pg_collections.rs)는 엔진 거절과 실제 PostgreSQL에서의 구버전 행 보존, NULL·빈 값·날짜 끝점, 관계와 열 선택, 기존 테이블 초안과 읽기를 구분한다. 실제 데이터 검사는 `./db verify pg --queries --types`에서 실행한다.
 
 ### 검색과 문자열 확장
 
@@ -285,6 +296,14 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 
 ## 5. 마이그레이션
 
+### 저장 계산 열을 추가할 때
+
+[`#[column(generated = price * quantity)]`](MODEL_FIELDS.md#db가-계산하는-저장-열)는 식의 연산 종류와 물리 열 이름을 이력에 보존한다. 실행할 SQL 문자열을 입력받지 않는다. 기존 모델에 계산 열만 추가할 때는 값을 직접 채우는 `--fill` 없이 일반 `migrations make`를 사용한다. 같은 단계에 원본 열을 추가해야 한다면 먼저 원본을 선언한다. 원본의 자료형을 바꾸거나 이름을 옮기려면 그 열을 사용하는 계산 열의 이전을 먼저 계획한다. 계산식을 바꾸는 기존 열을 일반 열로 덮어쓰지 않는다.
+
+- PostgreSQL과 MySQL은 `GENERATED ALWAYS AS (...) STORED`를 사용한다. 기존 행을 계산하므로 `migrations plan`에서 범위 검사와 테이블 재작성 가능성을 확인한다. 구버전 쓰기와의 동시 운영을 자동으로 허용하지 않는다. [PostgreSQL](https://www.postgresql.org/docs/17/ddl-generated-columns.html) · [MySQL](https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html)
+- [SQLite](https://www.sqlite.org/gencol.html)는 저장 계산 열을 `ALTER TABLE ADD COLUMN`으로 추가할 수 없다. 한 테이블에 여러 계산 열을 추가해도 한 트랜잭션에서 한 번만 재구성한다. 기존 일반 열과 키를 복사하고 계산 열은 DB에 맡긴다. 나중에 다른 제약을 변경해 같은 테이블을 다시 만들 때도 같은 규칙을 적용한다.
+- 적용 전에 기존 행의 연산 결과가 정수 범위와 선언한 제약을 만족하는지 확인한다. 실패 시 기존 데이터를 대조하고 원본 값을 바로잡은 뒤 같은 이력으로 재시도한다. SQLite는 산술 오버플로로 실수로 변한 결과도 거절한다. [중단·재시도와 과거 모델 검증](../crates/nuages/tests/storage/resource_reads/generated.rs) · [이전 서식의 Shop 주문](../examples/shop/tests/commerce/upgrade.rs)
+
 ### 같은 이력으로 세 DB 설치하기
 
 프로젝트 루트에서 `nuages check`로 앱 선언을 확인한다. SQLite, PostgreSQL, MySQL에서 같은 `migrations/` 디렉터리를 사용한다. DB마다 적용 상태가 따로 있으므로 각 대상에서 계획을 확인하고 적용한다. 앱을 직접 실행할 때는 `cargo run -- migrations plan`처럼 같은 인자를 넘긴다.
@@ -312,6 +331,16 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations revert` | 마지막으로 적용한 가역 파일 하나를 되돌리고 이전 구조를 확인한다. 파일은 보존하고 DB에서는 다시 `pending`으로 표시한다. |
 
 SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태를 확인한다. 최초 파일 DB는 `apply`로 준비한다. 서버 DB는 접속할 DB와 DDL 권한이 있는 계정이 필요하다. 서버 시작이나 요청 처리 중에는 마이그레이션을 자동 적용하지 않는다. 중요한 데이터가 있으면 적용 전에 복원 가능한 백업을 준비한다. 역적용은 [가역으로 기록한 인덱스·고유 제약·검사식 변경](#p8-기존-테이블-변경)과 역방향 함수를 등록한 데이터 이전, 테이블 변경이 없는 앱 이력 병합에서 명시적으로 실행한다.
+
+### 열 설명과 인덱스 위치의 변경
+
+[열 설명과 인덱스 위치](MODEL_FIELDS.md#열-설명과-인덱스-위치)는 저장 정의에 포함한다. 옵션이 없던 기존 파일과 생성 SQL은 유지한다. 기존 열 속성만 바꾼 경우 변경 미리보기는 `column_metadata`로 구분한다. 인덱스 추가·제거는 기존 키 변경 이력으로 처리한다. 설명 변경과 가역적인 키 변경을 동시에 요청하면 별도 이력으로 기록한다.
+
+- PostgreSQL은 [열 설명](https://www.postgresql.org/docs/17/sql-comment.html)과 [인덱스 위치](https://www.postgresql.org/docs/17/sql-createindex.html)를 DDL 트랜잭션 안에 적용한다. 설치된 이력에 지정된 값만 카탈로그와 대조한다. 인덱스 위치 이동 전에 대상 테이블스페이스 사용 권한과 운영 중 잠금 비용을 확인한다.
+- MySQL의 [열 설명](https://dev.mysql.com/doc/refman/8.4/en/create-table.html)은 1,024자 이하다. `nuages:`로 시작하는 표식과 [SQL 모드에 따라 해석이 달라지는 역슬래시](https://dev.mysql.com/doc/refman/8.4/en/string-literals.html)는 거절한다. 테이블의 복구 표식은 열 주석과 별도로 유지된다. 기존 열 설명 변경·삭제나 복구 표식이 필요한 열의 ADD·MODIFY에는 해당 선언을 쓸 수 없다. 기존 데이터의 이력이 이미 있는 경우에는 설명을 `help`나 모델 문서에 둘 수도 있다. 설치된 복구 표식을 수동으로 지우지 않는다.
+- SQLite에서 해당 속성만 바뀌면 데이터와 기존 테이블을 그대로 두고 변경 이력만 기록한다. `nuages check`의 `nuages.model.storage_metadata`에서 현재 엔진이 적용하지 않는 설정을 확인한다.
+
+[이력과 기존 행 확인](../crates/nuages/src/data/migration/metadata.rs) · [서버 DB에서 실제 열 읽기](../crates/nuages/tests/storage/query_flow/automatic.rs)
 
 ### 앱별 의존성과 기존 이력 이어 쓰기
 

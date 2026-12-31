@@ -104,6 +104,7 @@ pub(super) fn read(driver: Dialect, kind: Kind, col: &str) -> String {
     match (driver, kind) {
         (Postgres, UuidKey | UuidRef) => format!("CAST({col} AS TEXT) COLLATE \"C\""),
         (Postgres, Document) => format!("CAST({col} AS TEXT)"),
+        (Postgres, Pg(pg)) => pg.read_sql(col),
         (MySql, Document) => format!("CAST({col} AS CHAR CHARACTER SET utf8mb4)"),
         (Postgres, Bool) => format!("CAST(CAST({col} AS INTEGER) AS BIGINT)"),
         (Postgres, Date) => format!("CAST(({col} - DATE '1970-01-01') AS BIGINT)"),
@@ -155,6 +156,9 @@ pub(super) fn store(
     native: bool,
     emit: impl FnOnce(&mut Statement) -> Result<()>,
 ) -> Result<()> {
+    if matches!(kind, Kind::Pg(_)) && (!native || driver != Dialect::Postgres) {
+        return Err(Error::Schema(super::postgres::REQUIRES_POSTGRES.into()));
+    }
     if !native || driver == Dialect::Sqlite {
         return emit(stmt);
     }
@@ -182,6 +186,7 @@ fn encoding(driver: Dialect, kind: Kind) -> Result<(&'static str, std::borrow::C
         (Postgres, UuidKey | UuidRef) => ("CAST(", " AS UUID)"),
         (MySql, UuidKey | UuidRef) => ("", ""),
         (Postgres, Document) => ("CAST(", " AS JSONB)"),
+        (Postgres, Pg(pg)) => return Ok(pg.encoding()),
         (MySql, Document) => ("CAST(", " AS JSON)"),
         (Postgres, Bool) => ("(", " <> 0)"),
         (MySql, Bool) => ("CAST(", " AS SIGNED)"),

@@ -1,6 +1,9 @@
 //! Sell one unit per linked product, add the product lookup index on live
 //! links, then open the same orders with the current quantity-aware Shop.
-use nuages::prelude::*;
+use nuages::{
+    data::{FillKind, MigrationDecision},
+    prelude::*,
+};
 use serde_json::json;
 use shop_app::models::{Category, Line, Membership, Organization, Product, Purchase, Tag};
 
@@ -62,7 +65,7 @@ struct OriginalPurchase {
 }
 
 macro_rules! line {
-    ($name:ident $(, $index:meta)?) => {
+    ($name:ident $(, $index:meta)? $(; $amount:ident)?) => {
         #[derive(Model)]
         #[model(name = "shop.Line", table = "shop_line", scope = organization,
             unique(organization, purchase, product) $(, $index)?)]
@@ -81,12 +84,17 @@ macro_rules! line {
             currency: String,
             #[column(min = 0)]
             unit_price_minor: i64,
+            $(
+                #[column(min = 1)]
+                $amount: i64,
+            )?
         }
     }
 }
 
 line!(OneUnit);
 line!(Indexed, index(organization, product));
+line!(Quantified, index(organization, product); quantity);
 
 pub(super) struct Previous {
     org: Key<Organization>,
@@ -223,6 +231,20 @@ pub(super) async fn previous(
         if model == "shop.Line" && columns == &["organization_id", "product_id"]));
     indexed.migrations().make()?;
     indexed.migration_command("apply").await?;
+
+    // Only the old app guarantees one unit per link. Preserve the earlier
+    // manual decision before adding a generated subtotal in the current app.
+    let quantified = earlier().model::<Quantified>().project(root)?;
+    let draft = quantified.migrations().review_draft()?;
+    assert!(draft.blocker.is_some());
+    assert!(matches!(draft.decisions.as_slice(),
+        [MigrationDecision::Fill { model, field, kind: FillKind::Integer, minimum: Some(1), has_default: false, .. }]
+        if model == "shop.Line" && field == "quantity"));
+    assert!(quantified.migrations().preview().is_err());
+    quantified
+        .migrations()
+        .make_with(&[Upgrade::fill_integer::<Quantified>("quantity", 1)])?;
+    quantified.migration_command("apply").await?;
     Ok(Previous {
         org,
         product: Key::new(product.get())?,
@@ -265,7 +287,27 @@ pub(super) async fn check(app: &Application, previous: Previous, password: &str)
     assert_eq!(link.product.id(), product);
     assert_eq!(link.organization.id(), org);
     assert_eq!(link.quantity, 1);
+    assert_eq!(link.subtotal_minor, row.total_minor);
     tx.commit().await?;
+
+    let mut tx = app.transaction().await?;
+    tx.scope(org)?;
+    let recalculated = tx
+        .update(&Line::query(), link.id, None, vec![Line::QUANTITY.set(3)])
+        .await?;
+    assert_eq!(recalculated.subtotal_minor, 1350);
+    assert!(matches!(
+        tx.update(
+            &Line::query(),
+            link.id,
+            None,
+            vec![Line::SUBTOTAL_MINOR.set(1)]
+        )
+        .await,
+        Err(Error::Invalid("subtotal_minor"))
+    ));
+    // Preserve the buyer's order as it was before exercising the update.
+    tx.rollback().await?;
 
     let mut tx = app.transaction().await?;
     tx.scope(org)?;

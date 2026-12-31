@@ -16,7 +16,12 @@ pub struct Shelf {
     id: Key<Self>,
     #[column(on_delete=Restrict)]
     pub room: Ref<Room>,
-    #[column(max_len = 32)]
+    #[column(
+        max_len = 32,
+        index,
+        db_tablespace = "pg_default",
+        db_comment = "Shelf code within a room"
+    )]
     pub code: String,
     version: Revision,
 }

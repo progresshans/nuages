@@ -296,6 +296,7 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
         Kind::Ref | Kind::Key => key(),
         Kind::UuidRef | Kind::UuidKey => uuid(),
         Kind::Document => json!({"description":"A JSON document, including JSON null."}),
+        Kind::Pg(pg) => pg.wire_schema(),
         Kind::Float => json!({"type":"number", "format":"double"}),
         Kind::Binary => {
             json!({"type":"string","pattern":"^(?:[0-9a-f]{2})*$", "x-binary-encoding":"hex"})
@@ -368,6 +369,7 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
                 result["x-canonical-ip"] = true.into();
             }
             Some(TextFormat::UnicodeSlug) => result["x-unicode-slug"] = true.into(),
+            Some(TextFormat::FilePath) => result["x-relative-file-path"] = true.into(),
             Some(TextFormat::Email) => result["format"] = "email".into(),
             Some(TextFormat::Slug) => result["pattern"] = SLUG_PATTERN.into(),
             Some(TextFormat::Url) => {
@@ -1207,7 +1209,15 @@ impl Operation {
             ),
             _ => {}
         }
-        if matches!(self, Self::Create(..) | Self::Update(_) | Self::Action(_)) {
+        let may_hide_result = match self {
+            Self::Create(..) | Self::Update(_) | Self::Action(_) => true,
+            #[cfg(feature = "images")]
+            Self::CoverUpload => true,
+            #[cfg(feature = "files")]
+            Self::FilesReplace(_) => true,
+            _ => false,
+        };
+        if may_hide_result {
             responses["204"] = json!({"description":"Operation committed; result is outside the caller's read scope"});
         }
         for status in ["400", "403", "404", "408", "500", "503"] {

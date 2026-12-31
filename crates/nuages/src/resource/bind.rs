@@ -80,6 +80,11 @@ fn decode_form<M: Model>(
     } else if field.nullable && text.is_empty() {
         return Ok(Value::Null);
     }
+    if matches!(field.kind, Kind::Pg(_)) {
+        let json: Value =
+            serde_json::from_str(text).map_err(|_| FieldError::new(field.name, "invalid_value"))?;
+        return decode(field, &json, rule);
+    }
     if field.kind == Kind::Document {
         let value = text
             .parse::<crate::JsonDocument>()
@@ -197,6 +202,11 @@ pub(crate) fn decode(
                 .as_str()
                 .is_some_and(|s| s.parse::<crate::Binary>().is_ok()) => {}
         Kind::Bool if value.is_boolean() => {}
+        Kind::Pg(pg) => {
+            return pg
+                .normalize(value.clone(), false)
+                .map_err(|_| fail("invalid_value"));
+        }
         Kind::UuidRef | Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
             if value.is_string() => {}
         Kind::Ref
@@ -333,11 +343,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 });
                 result.and_then(|v| {
                     field.check_input(&v, M::validator(f.name))?;
-                    crate::forms::Control::check(
-                        name,
-                        v,
-                        options.control.options(Some(actor)).as_deref(),
-                    )
+                    options.control.allowed(Some(actor))(name, v)
                 })
             } else if form
                 && columns.is_none()
@@ -457,7 +463,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Kind::Bool => "checkbox",
                     _ if !f.readable && !options.plain_entry(model) => "password",
                     Kind::Date if options.plain_entry(model) => "date",
-                    Kind::Document => "textarea",
+                    Kind::Document | Kind::Pg(_) => "textarea",
                     Kind::Text if multiline => "textarea",
                     _ => crate::forms::text_widget(f),
                 };

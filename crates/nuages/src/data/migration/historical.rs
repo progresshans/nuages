@@ -24,6 +24,7 @@ pub struct HistoricalField<'a> {
     pub kind: Kind,
     pub native: bool,
     pub nullable: bool,
+    pub generated: bool,
     /// Uniqueness of this column alone, including the primary key.
     pub unique: bool,
     pub default: Option<HistoricalValue>,
@@ -118,6 +119,7 @@ impl<'conn> Historical<'conn> {
             kind: c.kind,
             native: c.native,
             nullable: c.nullable,
+            generated: c.generated.is_some(),
             unique: c.kind.is_key()
                 || c.unique
                 || table
@@ -334,6 +336,7 @@ fn assignments<'t, 'v>(
         let column = table.column(name)?;
         if column.kind.is_key()
             || column.kind == Kind::Revision
+            || column.generated.is_some()
             || !seen.insert(column.name.as_str())
         {
             return Err(Error::Schema(format!(
@@ -347,6 +350,7 @@ fn assignments<'t, 'v>(
         for field in &table.columns {
             if !field.kind.is_key()
                 && field.kind != Kind::Revision
+                && field.generated.is_none()
                 && !field.nullable
                 && field.default.is_none()
                 && field.literal_default.is_none()

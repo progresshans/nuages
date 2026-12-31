@@ -24,6 +24,8 @@ mod rename;
 mod reservations;
 #[path = "talks.rs"]
 mod talks;
+#[path = "venues.rs"]
+mod venues;
 #[path = "workshops.rs"]
 mod workshops;
 
@@ -422,7 +424,15 @@ async fn exercise(url: Option<String>) -> Result<()> {
         .json()?;
     let detail = format!("/api/performances/{}/", first["id"].as_str().unwrap());
     app.close().await;
+    let postgres = url
+        .as_deref()
+        .is_some_and(|url| url.starts_with("postgres://") || url.starts_with("postgresql://"));
     let current = |app: App| {
+        let app = if postgres {
+            agenda::venues::register(app)
+        } else {
+            app
+        };
         project(
             app.route(agenda::talk_directory(CursorKey::generate()?))
                 .model::<Slot>()
@@ -470,6 +480,9 @@ async fn exercise(url: Option<String>) -> Result<()> {
             assert!(html.contains(&format!("#{own}")));
             assert!(html.contains("행사 ID"));
         }
+    }
+    if postgres {
+        venues::exercise(&app, &mut c).await?;
     }
     calendar(&app, &mut c, key).await?;
     calendar_sql::exercise(&app).await?;

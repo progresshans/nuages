@@ -306,6 +306,11 @@ impl Input {
         self.field.name = name;
         self
     }
+    /// Limit a FilePath to a trusted set of existing relative names.
+    pub fn file_choices(mut self, files: crate::FileChoices) -> Self {
+        self.control.files = Some(files);
+        self
+    }
     pub fn label(mut self, label: &'static str) -> Self {
         self.field.label = label;
         self
@@ -539,6 +544,9 @@ impl Input {
                 value = Value::Null;
             } else if f.kind == Kind::Bool {
                 value = bind::form_bool(f, &value)?;
+            } else if matches!(f.kind, Kind::Pg(_)) {
+                value = serde_json::from_str(value.as_str().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
             }
         }
         if f.kind == Kind::Float && html && !value.is_null() {
@@ -725,13 +733,13 @@ impl Form {
                 {
                     continue;
                 }
-                let options = input.control.options(actor);
+                let allowed = input.control.allowed(actor);
                 let clean = |value: &Value| {
                     input
                         .clean(value, html)
                         .and_then(|value| {
                             f.check_input(&value, input.validator)?;
-                            Control::check(f.name, value, options.as_deref())
+                            allowed(f.name, value)
                         })
                         .map_err(|e| f.input_error(e))
                 };
@@ -916,6 +924,7 @@ impl Form {
                 }
                 Kind::Bool => "checkbox",
                 _ if !field.readable => "password",
+                Kind::Pg(_) => "textarea",
                 _ if field.multiline => "textarea",
                 _ => text_widget(field),
             };

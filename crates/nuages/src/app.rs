@@ -582,7 +582,7 @@ impl Project {
     /// Check declarations only. Use [Migrations::check_history] to also
     /// compare storage declarations with the migration files on disk.
     pub fn check(&self) -> Result<()> {
-        self.migrations.validate()
+        self.migrations.validate_for(self.database.dialect())
     }
 
     pub fn describe(&self) -> Value {

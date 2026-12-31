@@ -58,7 +58,16 @@ fn columns(
             report.differences.push(format!("{field}: missing column"));
             continue;
         };
-        if column.primary_key != expected.kind.is_key().then_some(1) {
+        let primary_position = if table.primary.is_empty() {
+            expected.kind.is_key().then_some(1)
+        } else {
+            table
+                .primary
+                .iter()
+                .position(|key| key == &expected.name)
+                .map(|i| i + 1)
+        };
+        if column.primary_key != primary_position {
             report
                 .differences
                 .push(format!("{field}: primary key mismatch"));
@@ -73,6 +82,7 @@ fn columns(
             Kind::Binary => "Binary",
             Kind::Float => "f64",
             Kind::Bool if native_bool => "bool",
+            Kind::Pg(kind) => kind.rust_type(),
             Kind::WideDecimal { .. }
             | Kind::Text
             | Kind::Document
@@ -93,10 +103,24 @@ fn columns(
         } else if let Some(note) = catalog::inspection::caution(column, dialect) {
             report.warnings.push(format!("{field}: {}", note.message));
         }
-        if column.generated || (column.identity && !expected.kind.is_key()) {
+        if column.identity && !expected.kind.is_key()
+            || (column.generated && expected.generated.is_none())
+        {
             report
                 .differences
                 .push(format!("{field}: unexpected generated column"));
+        } else if expected.generated.is_some() {
+            if column.generated {
+                // Read-only external mappings know the catalog flag, not
+                // whether the engine's expression matches the Rust formula.
+                report
+                    .warnings
+                    .push(format!("{field}: generated expression not compared"));
+            } else {
+                report
+                    .differences
+                    .push(format!("{field}: expected a generated column"));
+            }
         }
         if let (Some(limit), Some(size)) = (expected.max_len, column.max_len)
             && limit != size

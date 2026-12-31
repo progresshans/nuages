@@ -13,6 +13,7 @@ mod presentations;
 mod profile;
 mod reservations;
 mod talks;
+pub mod venues;
 mod workshops;
 pub use performances::Performance;
 pub use presentations::Presentation;

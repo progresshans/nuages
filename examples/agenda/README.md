@@ -333,3 +333,21 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked --no-default-features --features 
 ### 관리자가 보는 회차 일정
 
 공연을 관리할 수 있는 직원은 `/admin/performances/pages/schedule/`에서 현재 권한으로 볼 수 있는 회차 한 페이지를 `schedule.json`으로 내려받는다. `?page=2`로 다음 페이지를 요청할 수 있다. [일정 선언](src/performances.rs)의 공연일, 현지 입장 시간, 확정된 시작 시각과 달러 요금 조정만 사용한다. 좌석 배치와 내부 키는 내려받기에 넣지 않는다. 등록 화면의 행사 선택은 이와 별도다.
+
+
+### PostgreSQL에서 대관할 장소 찾기
+
+PostgreSQL 앱을 조립할 때 `agenda::venues::register(agenda::app())`를 사용하고 기존 앱처럼 마이그레이션을 생성하고 적용한다. 선택 모듈은 기본 SQLite·MySQL 앱의 테이블을 변경하지 않는다.
+
+`agenda.manage`를 가진 직원이 `/api/venues/`나 HTML 관리자에서 장소를 등록한다. 아래 장소는 2월 한 달 동안 피아노를 쓸 수 있고 2명부터 5명까지 수용한다.
+
+```json
+{
+  "name": "Studio",
+  "amenities": ["piano", "screen"],
+  "open_days": ["2028-02-01", "2028-03-01"],
+  "group_size": [2, 6]
+}
+```
+
+`GET /api/venues/available/?day=2028-02-29&people=5&amenity=piano`로 검색한다. 일정 조회 권한과 쓰기 권한은 구분한다. [장소 모듈](src/venues.rs) · [폼·JSON·검색 검사](tests/types/venues.rs) · [표현과 연산자](../../docs/MODEL_FIELDS.md#postgresql-전용-배열과-구간)

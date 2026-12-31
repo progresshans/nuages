@@ -50,6 +50,7 @@ use change::Node;
 pub use change::{SqlFunction, ValueExpr};
 mod comparison;
 pub mod composite;
+mod postgres;
 use comparison::Operand;
 pub use comparison::{Compare, Ordered, QueryLiteral};
 
@@ -162,6 +163,7 @@ pub(crate) fn scalar(field: &Field, value: Json) -> Result<Scalar> {
             .ok_or(Error::Invalid(field.name)),
         (Kind::Binary, Json::String(s)) => Ok(s.parse::<super::Binary>()?.scalar()),
         (Kind::Bool, Json::Bool(b)) => Ok(Scalar::Bool(b)),
+        (Kind::Pg(pg), value) => Ok(Scalar::Text(pg.normalize(value, false)?.to_string())),
         (Kind::Date, Json::String(s)) => Ok(s.parse::<super::Date>()?.scalar()),
         (Kind::LocalTime, Json::String(s)) => Ok(s.parse::<super::LocalTime>()?.scalar()),
         (Kind::UtcDateTime, Json::String(s)) => Ok(s.parse::<super::UtcDateTime>()?.scalar()),
@@ -206,7 +208,7 @@ impl<M: Model> Assignment<M> {
     // Bound resources have already checked the raw input *before* trimming.
     // Never apply raw length rules to a potentially expanded result.
     pub(crate) fn from_decoded(field: &'static Field, value: Json) -> Result<Self> {
-        if field.kind.is_key() || field.kind == Kind::Revision || field.timestamp.is_some() {
+        if field.managed_value() {
             return Err(Error::Invalid(field.name));
         }
         Ok(Self(
@@ -231,6 +233,7 @@ impl<M: Model> Assignment<M> {
             (Kind::Binary, Scalar::Binary(bytes)) => Json::String(hex::encode(bytes)),
             (Kind::Integer | Kind::Ref, Scalar::Integer(v)) => v.json(),
             (Kind::Bool, Scalar::Bool(v)) => v.json(),
+            (Kind::Pg(pg), Scalar::Text(v)) => pg.normalize(serde_json::from_str(v)?, false)?,
             (Kind::Date, Scalar::Integer(v)) => super::Date::from_raw(*v)?.json(),
             (Kind::LocalTime, Scalar::Integer(v)) => super::LocalTime::from_raw(*v)?.json(),
             (Kind::UtcDateTime, Scalar::Integer(v)) => super::UtcDateTime::from_raw(*v)?.json(),
@@ -437,6 +440,7 @@ enum Expr {
     In(&'static Field, Vec<Scalar>),
     Contains(&'static Field, String),
     IContains(&'static Field, String),
+    Pg(&'static Field, postgres::Operation, Scalar),
     Compare(&'static Field, Compare, Operand),
     Computed(Box<change::Comparison>),
     And(Arc<Expr>, Arc<Expr>),
@@ -480,6 +484,7 @@ impl Expr {
             | Self::In(f, _)
             | Self::Contains(f, _)
             | Self::IContains(f, _)
+            | Self::Pg(f, ..)
             | Self::Compare(f, _, _) => field(f),
         }
     }
@@ -866,6 +871,7 @@ impl<M: Entity> QuerySet<M> {
                 | Expr::In(..)
                 | Expr::Contains(..)
                 | Expr::IContains(..)
+                | Expr::Pg(..)
                 | Expr::Compare(..) => true,
             }
         }
@@ -1105,6 +1111,7 @@ fn bind_value(sql: &mut Sql, kind: Kind, name: &'static str, value: &Scalar) -> 
                     | Kind::UuidRef
                     | Kind::UuidKey
                     | Kind::WideDecimal { .. }
+                    | Kind::Pg(_)
             ) =>
         {
             sql.push_bind(None::<String>)
@@ -1184,6 +1191,9 @@ fn predicate(
         }
         Expr::IContains(field, value) => {
             comparison::insensitive(sql, dialect, field, &col(field), value)?
+        }
+        Expr::Pg(field, op, value) => {
+            postgres::render(sql, dialect, &col(field), field, *op, value)?
         }
         Expr::Contains(field, value) => {
             // Avoid LIKE escaping and case-folding, including for '%' and '_'.
@@ -1272,6 +1282,9 @@ fn validate_literal(
             super::wide::decode(raw, precision, scale)?;
         }
         (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
+        (Kind::Pg(kind), Scalar::Text(text)) => {
+            kind.normalize(serde_json::from_str(text)?, false)?;
+        }
         (Kind::Integer, Scalar::Integer(n)) => field
             .validate_integer(*n)
             .map_err(|_| Error::Invalid(field.name))?,
@@ -1305,11 +1318,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         if !insert && M::SCOPE == Some(field.name) {
             return Err(Error::Forbidden);
         }
-        if !seen.insert(field.name)
-            || field.kind.is_key()
-            || field.kind == Kind::Revision
-            || field.timestamp.is_some()
-        {
+        if !seen.insert(field.name) || field.managed_value() {
             return Err(Error::Invalid(field.name));
         }
         let Node::Literal(value) = node else {
@@ -1589,7 +1598,24 @@ impl<M: Model> QuerySet<M> {
         for order in self.row_order() {
             registered::<M>(order.local_field()?)?;
         }
-        let mut sql = db::query("SELECT q0.* FROM (SELECT ");
+        let mut sql = db::query("SELECT ");
+        if M::FIELDS
+            .iter()
+            .any(|field| matches!(field.kind, Kind::Pg(_)))
+        {
+            // NativeRead converts portable adapters on its inner row. A
+            // Pg collection stays native in predicates and is projected
+            // to its stable wire representation only on the outer row.
+            for (i, field) in M::FIELDS.iter().enumerate() {
+                if i != 0 {
+                    sql.push(",");
+                }
+                sql.push(field.projected(dialect, "q0."));
+            }
+        } else {
+            sql.push("q0.*");
+        }
+        sql.push(" FROM (SELECT ");
         sql.push(projection)
             .push(" FROM ")
             .push(ident(M::TABLE))

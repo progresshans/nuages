@@ -16,6 +16,7 @@ mod historical;
 pub use data_step::{DataMigration, DataStep};
 pub use historical::{Historical, HistoricalField, HistoricalRow, HistoricalValue};
 mod foreign;
+mod generated;
 mod graph;
 pub use graph::{
     AppMergeReview, AppMigration, MigrationGraph, MigrationId, MigrationNode, MigrationPoint,
@@ -23,6 +24,7 @@ pub use graph::{
 mod identity;
 mod keys;
 mod merge;
+mod metadata;
 pub use merge::{BranchPoint, BranchStep, MergeReview};
 mod modules;
 mod preflight;
@@ -231,6 +233,11 @@ impl Migrations {
         }
         schema.catalog()?;
         Ok(schema)
+    }
+
+    pub(crate) fn validate_for(&self, dialect: crate::db::Dialect) -> Result<()> {
+        self.validate_programs()?;
+        self.schema()?.require_engine(dialect)
     }
 
     pub fn validate(&self) -> Result<()> {

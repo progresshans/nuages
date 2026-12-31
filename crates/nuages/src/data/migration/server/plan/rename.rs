@@ -14,6 +14,9 @@ pub(super) fn steps(
     to: &str,
 ) -> Result<Vec<Step>> {
     let column = after.column(to)?;
+    if dialect == Dialect::MySql {
+        super::metadata::preserve_marker(after, column)?;
+    }
     let (definition, check) = column_definition(dialect, after, column)?;
     let table = ident(&after.name);
     let old = ident(from);

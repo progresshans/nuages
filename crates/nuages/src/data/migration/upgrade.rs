@@ -442,6 +442,7 @@ pub(super) fn missing_fill(model: &str, table: &Table, column: &Column) -> Optio
 
 pub(super) fn fill_kind(table: &Table, column: &Column) -> Option<FillKind> {
     if column.nullable
+        || column.generated.is_some()
         || column.native
         || table
             .indexes
@@ -581,6 +582,11 @@ fn transform(model: &str, before: &Table, after: &Table, edits: &[Edit]) -> Resu
                 }
             })?,
         };
+        if target.generated.is_some() {
+            return Err(fail(
+                "a generated column cannot be a transformation destination",
+            ));
+        }
         if target.native
             && !matches!(
                 edit,
@@ -873,6 +879,21 @@ fn validate_dependencies(model: &str, old: &Table, edit: &Edit) -> Result<()> {
         return Err(invalid(
             model,
             "cannot edit a composite primary key member in place",
+        ));
+    }
+    if old.columns.iter().any(|column| {
+        column
+            .generated
+            .as_ref()
+            .is_some_and(|expr| expr.uses(modified))
+            && matches!(
+                edit,
+                Edit::Rename { .. } | Edit::FromUnits { .. } | Edit::ToUnits { .. }
+            )
+    }) {
+        return Err(invalid(
+            model,
+            "remove the generated column before renaming or converting its source",
         ));
     }
     if old.conditional_uses(modified) {

@@ -95,16 +95,33 @@ impl DraftTable {
                 DraftColumn::inspect(dialect, col, index + 1, unique)
             })
             .collect::<Vec<_>>();
-        let mut keys = columns.iter().filter(|c| c.primary_key.is_some());
-        let valid_key = matches!(keys.next(),Some(c) if c.name.as_deref()==Some("id")
-            && c.primary_key==Some(1) && !c.nullable && c.scalar==Some("i64"))
-            && keys.next().is_none();
+        let mut keys = columns
+            .iter()
+            .filter(|c| c.primary_key.is_some())
+            .collect::<Vec<_>>();
+        keys.sort_unstable_by_key(|c| c.primary_key);
+        let valid_key = match keys.as_slice() {
+            [] => false,
+            [c] => {
+                c.name.as_deref() == Some("id")
+                    && c.primary_key == Some(1)
+                    && !c.nullable
+                    && c.scalar == Some("i64")
+            }
+            keys => keys.iter().enumerate().all(|(i, c)| {
+                c.primary_key == Some(i + 1)
+                    && !c.nullable
+                    && c.issue.is_none()
+                    && matches!(c.scalar, Some("i64" | "String" | "bool"))
+                    && !table.columns[c.position - 1].identity
+            }),
+        };
         let (status, why) = if !valid_key {
             (
                 DraftStatus::Skipped,
                 Some(issue(
                     "primary_key",
-                    "expected a single non-null integer id key representable as i64",
+                    "expected a non-null integer id or ordered, non-null integer, text or boolean key members",
                 )),
             )
         } else if columns.iter().all(|c| c.issue.is_none()) {
@@ -190,6 +207,10 @@ impl DraftColumn {
 
 pub(super) fn caution(col: &Column, dialect: Dialect) -> Option<DraftIssue> {
     match (dialect, col.data_type.as_str()) {
+        (Dialect::Postgres, kind) if crate::data::PgType::from_type(kind).is_some() => Some(issue(
+            "native_collection",
+            "check one-dimensional, one-based arrays without null elements and representable range endpoints",
+        )),
         (Dialect::Sqlite, "bool" | "boolean") => Some(issue(
             "boolean_values",
             "verify that stored flags contain only 0 or 1",
@@ -237,6 +258,7 @@ pub(super) fn storage(col: &Column) -> String {
         | "mediumtext" | "longtext" | "uuid" | "date" | "datetime" | "time" | "timestamp"
         | "timestamptz" | "json" | "jsonb" | "blob" | "longblob" | "bytea" | "real" | "double"
         | "float" => base.to_owned(),
+        kind if crate::data::PgType::from_type(kind).is_some() => base.to_owned(),
         _ => "unknown".to_owned(),
     }
 }
