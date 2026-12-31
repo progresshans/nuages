@@ -4,8 +4,8 @@ use super::{
     book::{Book, librarian},
     with_acquisitions,
 };
+use nuages::dto;
 use nuages::prelude::*;
-use serde_json::{Value, json};
 
 type Price = Decimal<18, 4>;
 
@@ -46,15 +46,14 @@ impl Stage {
                 "library.quote",
                 "/api/staff/books/{id}/quotes/",
                 Form::new().field(Input::decimal::<18, 4>("price").required()),
-                receipt,
+                dto::response::<QuoteReceipt>,
                 move |ctx| self.record(ctx),
             )
             .created(),
         )
-        .route(Route::get(
+        .route(Route::get_typed(
             "library.quoted_price",
             "/api/staff/quotes/{id}/",
-            receipt,
             move |ctx| self.read(ctx),
         ))
     }
@@ -104,10 +103,10 @@ impl Stage {
             }
         };
         cmd.commit().await?;
-        Response::json(201, json!({"id":id,"price":price}))
+        Response::json(201, QuoteReceipt { id, price })
     }
 
-    async fn read(self, ctx: Context) -> Result<Response> {
+    async fn read(self, ctx: Context) -> Result<QuoteReceipt> {
         let mut tx = ctx.snapshot().await?;
         if !librarian(tx.actor()) {
             return Err(Error::Forbidden);
@@ -131,7 +130,7 @@ impl Stage {
             }
         };
         tx.commit().await?;
-        ctx.json(json!({"id":id,"price":price}))
+        Ok(QuoteReceipt { id, price })
     }
 }
 
@@ -145,10 +144,12 @@ async fn save<M: Model<Id = Key<M>>>(
     Ok(id.to_string())
 }
 
-fn receipt() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["id","price"],
-        "properties":{"id":{"type":"string","pattern":"^[1-9][0-9]*$"},
-                      "price":{"type":"string","pattern":"^-?[0-9]+[.][0-9]{4}$"}}})
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct QuoteReceipt {
+    #[schemars(with = "dto::PositiveInteger")]
+    id: String,
+    price: Price,
 }
 
 pub fn copy_prices() -> Backfill {
