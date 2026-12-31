@@ -20,16 +20,14 @@ impl Node {
                     // inferred as a string or double in a prepared statement.
                     sql.push("CAST(");
                     bind_value(sql, kind, "expression", value)?;
-                    sql.push(
-                        if matches!(
-                            kind,
-                            Kind::Text | Kind::UuidRef | Kind::UuidKey | Kind::Document
-                        ) {
+                    sql.push(match kind {
+                        Kind::Text | Kind::UuidRef | Kind::UuidKey | Kind::Document => {
                             " AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin"
-                        } else {
-                            " AS SIGNED)"
-                        },
-                    );
+                        }
+                        Kind::Float => " AS DOUBLE)",
+                        Kind::Binary => " AS BINARY)",
+                        _ => " AS SIGNED)",
+                    });
                 } else {
                     bind_value(sql, kind, "expression", value)?;
                 }

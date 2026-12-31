@@ -851,8 +851,8 @@ impl Form {
                             && !input
                                 .source
                                 .is_some_and(|(source, _)| !source.implicit_null()))
-                            || (v == "" && !f.allows_blank())
-                            || v.as_array().is_some_and(Vec::is_empty)
+                            || (v == "" && f.kind != Kind::Binary && !f.allows_blank())
+                            || (input.repeated && v.as_array().is_some_and(Vec::is_empty))
                             || (!f.nullable && f.kind == Kind::Bool && v == false)
                     })
                 {
