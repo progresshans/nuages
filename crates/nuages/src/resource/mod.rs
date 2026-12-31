@@ -884,14 +884,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // Only generated routes inherit a namespace. Explicit service names,
         // including views of this resource, have already been registered.
         let first = registry.endpoints.len();
-        if M::STAFF_PERMISSIONS
-            && resource.organization.is_none()
-            && let Some(admin) = &resource.admin
-        {
+        if M::STAFF_PERMISSIONS && resource.organization.is_none() && resource.admin.is_some() {
             registry
                 .staff_models
                 .entry(M::NAME)
-                .or_insert(admin.label.unwrap_or(M::NAME));
+                .or_default()
+                .push(resource.clone());
         }
         registry.sites.register(&resource)?;
         resource.register_admin_pages(registry)?;

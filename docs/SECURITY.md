@@ -339,7 +339,7 @@ let books = Resource::<Book>::new()
 
 ### 직원별 권한을 지정하는 방법
 
-`App::admin_site("/admin/")`와 `STAFF_PERMISSIONS`를 켠 전역 관리 모델이 있으면 관리 홈에서 **직원별 권한**을 사용할 수 있다. 아래 예의 두 사용자 이름은 이미 가입한 활성 계정이다. 앱의 실행 디렉터리에서 신뢰하는 운영자만 실행한다.
+`App::admin_site("/admin/")`와 독립 편집기 또는 `STAFF_PERMISSIONS`를 켠 전역 관리 모델이 있으면 관리 홈에서 **직원별 권한**을 사용할 수 있다. 아래 예의 두 사용자 이름은 이미 가입한 활성 계정이다. 앱의 실행 디렉터리에서 신뢰하는 운영자만 실행한다.
 
 ```sh
 nuages manage staff owner
@@ -348,6 +348,10 @@ nuages manage rights owner --manager on
 ```
 
 다시 로그인한 `owner`가 `/admin/permissions/`에서 `editor`를 검색한다. 관리자가 볼 모델마다 조회·추가·수정·삭제를 체크하고 저장한다. 조회만 체크하면 읽기 전용이다. 쓰기 작업을 맡길 때는 조회도 함께 체크한다. 저장한 모델에는 성공 문구가 나타난다. 서버 프로세스가 바뀌면 문구가 남지 않을 수 있으므로 현재 체크 상태로 결과를 확인한다. 한 모델의 직접 권한을 모두 끄려면 체크를 해제하고 저장한다. 저장 전에 다른 관리자가 같은 직원의 선택을 바꿨다면 409를 반환한다. 다시 조회해 최신 선택을 확인한다.
+
+**현재 기본 작업**에는 조회한 직원의 개인·그룹 권한과 각 관리 화면의 제한을 함께 반영한다. 체크 상자는 직접 부여한 모델 권한을 편집한다. 예를 들어 읽기 전용 화면에서는 수정 권한이 체크되어 있어도 수정할 수 없다. 같은 모델의 다른 화면이나 업무에서 쓰는 권한을 자동으로 회수하지 않는다. 개별 행이나 맞춤 작업은 실행할 때 추가 조건을 확인한다.
+
+[Agenda 입장 내역](../examples/agenda/src/talks.rs)처럼 연결된 발표 제목을 표시하려면 `agenda.Admission.view`와 `agenda.Talk.view`가 함께 필요하다. 화면에서 부족한 조회 권한을 확인하고 업무에 필요한 경우에만 해당 모델에서 부여한다. 그룹에서 받는 권한도 반영되므로 중복 부여할 필요가 없다.
 
 ```sh
 nuages manage rights editor library.Book view,add,change
@@ -387,7 +391,7 @@ app.auth()?.set_model_permissions_for::<Article, Newsroom>(
 
 이전 범위는 정확히 `.view`, `.add`, `.change`, `.delete` 네 이름뿐이다. 앱의 게시 승인 권한이나 대소문자가 다른 이름, 과거 업무·계정 감사, 마이그레이션 이력은 보존한다. 예전 앱이 이 네 이름을 다른 업무 권한에 사용했다면 저장된 문자열만으로 구분할 수 없으므로 이 명령을 쓰지 않고 각각 대조한다.
 
-[현재 앱의 등록과 DB 이력](../crates/nuages/src/data/migration/identity.rs)에 맞는 직접 변경만 처리한다. 새 모델에 `STAFF_PERMISSIONS`를 사용한 리소스가 필요하다. 여러 변경을 건너뛰거나 방향을 뒤집은 요청, 이름 재사용, 압축 설치로 건너뛴 변경, 소유자가 다르거나 없는 개인 그룹은 거부한다. Rust에서는 [`Project::preview_grant_rename`과 `Project::rename_grants`](../crates/nuages/src/app/grants.rs)를 쓴다.
+[현재 앱의 등록과 DB 이력](../crates/nuages/src/data/migration/identity.rs)에 맞는 직접 변경만 처리한다. 새 모델에 독립 편집기 또는 `STAFF_PERMISSIONS`를 사용한 리소스가 필요하다. 여러 변경을 건너뛰거나 방향을 뒤집은 요청, 이름 재사용, 압축 설치로 건너뛴 변경, 소유자가 다르거나 없는 개인 그룹은 거부한다. Rust에서는 [`Project::preview_grant_rename`과 `Project::rename_grants`](../crates/nuages/src/app/grants.rs)를 쓴다. [이전 관리자 이력 확인 방법](UPGRADING.md#모델-이름을-바꾼-뒤-관리자-이력-확인하기)
 
 ## 게시판 권한과 감사
 

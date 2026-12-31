@@ -174,7 +174,7 @@ impl Auth {
         Ok((actor.id, actor.account_key()))
     }
 
-    pub(crate) async fn staff_grants(&self, ctx: &Context, id: i64) -> Result<Grants> {
+    pub(crate) async fn staff_grants(&self, ctx: &Context, id: i64) -> Result<(Actor, Grants)> {
         let mut tx = ctx
             .state
             .transaction_for(crate::db::TxMode::Snapshot, None)
@@ -184,12 +184,13 @@ impl Auth {
         if !manager(&actor) || actor.id == id {
             return Err(Error::Forbidden);
         }
-        if !self.actor_by_id(db, id).await?.is_staff() {
+        let target = self.actor_by_id(db, id).await?;
+        if !target.is_staff() {
             return Err(Error::NotFound);
         }
         let grants = Grants::load(db, id).await?;
         tx.rollback().await?;
-        Ok(grants)
+        Ok((target, grants))
     }
 
     pub(crate) async fn assign_model(

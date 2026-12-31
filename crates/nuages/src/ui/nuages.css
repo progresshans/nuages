@@ -411,6 +411,9 @@ label small { margin-left: .45rem; }
 
 .access-row fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; }
 .access-row legend { font-weight: 700; padding-inline: .35rem; }
+.staff-usage { flex-basis: 100%; grid-column: 1 / -1; overflow-wrap: anywhere; }
+.staff-usage p { margin: 0; }
+.staff-usage p + p { margin-top: .5rem; }
 .access-row small { color: var(--muted); font-weight: 400; }
 .access-row label { display: flex; align-items: center; gap: .45rem; }
 .access-row button { margin-left: auto; }

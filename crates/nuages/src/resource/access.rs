@@ -1,5 +1,6 @@
 //! Delegate only the four model checks of explicitly participating admins.
 //! Account creation, staff promotion and delegation stay local operations.
+use super::{Actor, Model, Policy, Resource};
 use crate::{
     Application, Context, Error, Permission, Response, Result,
     auth::permission_manager,
@@ -8,9 +9,75 @@ use crate::{
 };
 use axum::http::Method;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-pub(crate) type Models = BTreeMap<&'static str, &'static str>;
+// Grants are per model. Two editors of that model can differ in which
+// operations they offer, so never let registration order pick a winner.
+pub(crate) type Models = BTreeMap<&'static str, Vec<Arc<dyn Editor>>>;
+
+pub(crate) trait Editor: Send + Sync {
+    fn summary(&self, actor: &Actor) -> Summary;
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Summary {
+    label: &'static str,
+    resource: &'static str,
+    read_only: bool,
+    available: Vec<&'static str>,
+    missing: BTreeSet<String>,
+}
+
+// Same model-level summary as the staff home. A particular row or a
+// custom action can still have extra checks at execution time.
+pub(super) fn available<M: Model>(actor: &Actor, manages: bool, add: bool) -> Vec<&'static str> {
+    Permission::ALL
+        .into_iter()
+        .filter(|&grant| {
+            actor.can_model::<M>(grant)
+                && match grant {
+                    Permission::View => true,
+                    Permission::Add => add,
+                    Permission::Change | Permission::Delete => manages,
+                }
+        })
+        .map(Permission::name)
+        .collect()
+}
+
+impl<M: Policy<Site>, Site: 'static> Editor for Resource<M, Site> {
+    fn summary(&self, actor: &Actor) -> Summary {
+        let mut missing = BTreeSet::new();
+        if !actor.can_model::<M>(Permission::View) {
+            missing.insert(Permission::View.for_model::<M>());
+        }
+        for reference in self.references() {
+            if !(reference.allowed)(actor) {
+                missing.insert(Permission::View.key(reference.target_name));
+            }
+        }
+        let available = if self.admin_allows(Some(actor)) {
+            let manages = self.manages(Some(actor));
+            available::<M>(actor, manages, manages && self.can_create(Some(actor)))
+        } else {
+            Vec::new()
+        };
+        Summary {
+            label: self
+                .admin
+                .as_ref()
+                .and_then(|admin| admin.label)
+                .unwrap_or(M::NAME),
+            resource: self.name,
+            read_only: !self.admin_writable(),
+            available,
+            missing,
+        }
+    }
+}
 
 pub(crate) fn install(endpoints: &mut Vec<Endpoint>, base: &str) {
     let path = format!("{base}permissions/");
@@ -65,14 +132,35 @@ async fn edit(ctx: Context) -> Result<Response> {
     {
         let auth = ctx.auth()?;
         let account = auth.find_user(username).await?;
-        let granted = auth.staff_grants(&ctx, account.id).await?;
-        let rows=ctx.state.staff_models.iter().map(|(&model,&label)|{
-            let options=Permission::ALL.map(|p|{
-                let key=p.key(model);
-                json!({"name":p.name(),"direct":granted.direct.contains(&key),"inherited":granted.inherited.contains(&key)})
-            });
-            json!({"model":model,"label":label,"previous":granted.selected(model),"options":options})
-        }).collect::<Vec<_>>();
+        let (target, granted) = auth.staff_grants(&ctx, account.id).await?;
+        let rows = ctx
+            .state
+            .staff_models
+            .iter()
+            .map(|(&model, editors)| {
+                let options = Permission::ALL.map(|p| {
+                    let key = p.key(model);
+                    json!({
+                        "name": p.name(),
+                        "direct": granted.direct.contains(&key),
+                        "inherited": granted.inherited.contains(&key),
+                    })
+                });
+                let summaries = editors
+                    .iter()
+                    .map(|editor| editor.summary(&target))
+                    .collect::<Vec<_>>();
+                let label = if let [single] = summaries.as_slice() {
+                    single.label
+                } else {
+                    model
+                };
+                json!({
+                    "model": model, "label": label, "previous": granted.selected(model),
+                    "options": options, "editors": summaries,
+                })
+            })
+            .collect::<Vec<_>>();
         if let Some(result) = ctx.query.get("result").and_then(Value::as_str) {
             let receipt = ctx
                 .state
@@ -81,7 +169,7 @@ async fn edit(ctx: Context) -> Result<Response> {
                 layout["saved"] = receipt["model"].clone();
             }
         }
-        layout["target"] = account.username.into();
+        layout["target"] = target.username.into();
         layout["models"] = rows.into();
     }
     ctx.render("admin_permissions.html", layout, 200)

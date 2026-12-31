@@ -25,6 +25,7 @@ type Values = BTreeMap<ObjectId, Value>;
 pub(in crate::resource) struct Reference {
     pub path: LabelPath,
     pub target: TypeId,
+    pub target_name: &'static str,
     pub allowed: fn(&Actor) -> bool,
     read: for<'a> fn(
         &'a mut Conn,
@@ -57,6 +58,7 @@ impl<M: HasColumns> AdminRegistration<'_, M> {
         self.options.references.push(label.map(|path| Reference {
             path,
             target: TypeId::of::<P::Target>(),
+            target_name: P::Target::NAME,
             allowed: |actor| actor.can_model::<P::Target>(Permission::View),
             read: read::<P::Target, T>,
         }));

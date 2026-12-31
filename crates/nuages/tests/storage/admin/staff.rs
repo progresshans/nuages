@@ -31,6 +31,59 @@ fn library() -> App {
         .mount(requests())
 }
 
+#[tokio::test]
+async fn a_shared_grant_has_one_control_and_separate_editor_limits() -> Result<()> {
+    let app = library()
+        .accounts(Accounts::username())
+        .mount(
+            Resource::<Book>::new()
+                .name("library.archive")
+                .admin(Admin::at("/archive/").label("Archive").read_only()),
+        )
+        .test()
+        .await?;
+    let manager = app.test_user("manager").await?;
+    let auth = app.auth()?;
+    auth.set_staff(manager.id(), true).await?;
+    auth.set_permission_manager(manager.id(), true).await?;
+    let editor = app
+        .test_staff::<Book>("editor", &[Permission::View, Permission::Change])
+        .await?;
+    let mut console = manager.login().await?;
+    let response = console
+        .get("/admin/permissions/?user=editor")
+        .await?
+        .expect_status(200);
+    let row = response
+        .text()?
+        .split("<form")
+        .find(|html| html.contains(r#"name="model" value="library.Book""#))
+        .unwrap();
+    assert_eq!(row.matches(r#"name="change" value="1" checked"#).count(), 1);
+    let live = row
+        .split("<p>")
+        .find(|line| line.contains("library.books"))
+        .unwrap();
+    let archive = row
+        .split("<p>")
+        .find(|line| line.contains("library.archive"))
+        .unwrap();
+    assert!(live.contains(r#"data-permission="change""#));
+    assert!(archive.contains(r#"data-permission="view""#));
+    assert!(!archive.contains(r#"data-permission="change""#));
+    let home = editor
+        .login()
+        .await?
+        .get("/admin/")
+        .await?
+        .expect_status(200);
+    assert_eq!(
+        home.text()?.matches(r#"data-permission="change""#).count(),
+        1
+    );
+    app.close().await
+}
+
 async fn operator(app: &Application, user: &str, grants: &[Permission]) -> Result<Client> {
     let password = UuidKey::<()>::new_v4()?.to_string();
     let auth = app.auth()?;

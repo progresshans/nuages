@@ -318,7 +318,8 @@ where
             fields(options.filters)?,
             fields(options.sortable)?,
         );
-        let order = if options.order.is_empty() {
+        let inherited = options.order.is_empty();
+        let order = if inherited {
             M::DEFAULT_ORDER
                 .iter()
                 .copied()
@@ -348,7 +349,9 @@ where
                 return Err(Error::Invalid("admin order"));
             }
             let term = key.for_editor::<StaffRow<M>>()?;
-            if !admin.columns.is_empty() && !admin.columns.contains(&term.field()) {
+            // Preserve the inherited-order check. Explicit orders share
+            // Resource::validate_order, including the staff link key.
+            if inherited && !admin.columns.is_empty() && !admin.columns.contains(&term.field()) {
                 return Err(Error::Schema(format!(
                     "{}.{}: admin ordering requires a selected column",
                     M::NAME,
