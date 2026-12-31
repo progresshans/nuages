@@ -71,7 +71,22 @@ impl Registry {
                     ))
                 });
             }
-            if direct {
+            // A generated link must never open a direct lookup into a
+            // protected endpoint, regardless of registration order.
+            let mut readable = direct;
+            if let Some(endpoints) = m.link_endpoints {
+                for (target, id) in endpoints {
+                    let endpoint = self
+                        .models
+                        .get(target)
+                        .filter(|e| e.rust_type == id)
+                        .ok_or_else(|| {
+                            Error::Schema(format!("{name} requires registration of {target}"))
+                        })?;
+                    readable &= !endpoint.protected && !endpoint.audit;
+                }
+            }
+            if readable {
                 self.access.direct.insert(m.rust_type);
             }
         }

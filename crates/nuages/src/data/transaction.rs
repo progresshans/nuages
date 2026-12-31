@@ -357,7 +357,7 @@ impl Transaction {
         self.require_write()?;
         let query = self.prepare(query)?;
         self.rollback_only = true;
-        let n = query.set_many(&mut self.inner, column, changes).await?;
+        let n = query.set_many_on(&mut self.inner, column, changes).await?;
         self.rollback_only = false;
         #[cfg(feature = "cache")]
         if n > 0 {

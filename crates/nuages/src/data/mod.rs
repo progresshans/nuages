@@ -55,6 +55,9 @@ pub use decimal::{Decimal, Rounding};
 pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
+mod links;
+#[doc(hidden)]
+pub use links::{LinkModel, native_id};
 pub use measurement::{QueryStats, assert_queries, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
@@ -684,6 +687,9 @@ pub trait Model: Entity + Sized {
     /// Ordered groups of logical field names, independent of SQL identifiers.
     const UNIQUE: &'static [&'static [&'static str]] = &[];
     const INDEXES: &'static [&'static [&'static str]] = &[];
+    /// Simple many-to-many declarations own a separate storage model.
+    #[doc(hidden)]
+    const LINKS: &'static [LinkModel] = &[];
 
     /// Logical key fields and a typed partial-index predicate.
     #[doc(hidden)]
@@ -976,6 +982,23 @@ pub trait Model: Entity + Sized {
             })
             .await
         }
+    }
+
+    /// Insert all rows in one transaction. Returns a count, never guessed
+    /// keys. See [Transaction::insert_many] for the batch write contract.
+    fn create_many(rows: Vec<Vec<Assignment<Self>>>) -> impl Future<Output = Result<usize>> + Send {
+        current::access(crate::db::TxMode::Write, async move |tx| {
+            tx.insert_many(rows).await
+        })
+    }
+
+    /// Set a column to an individual value for each key in one transaction.
+    /// Start with [Self::filter] to enforce additional predicates.
+    fn set_many<T: Store + Send>(
+        column: Column<Self, T>,
+        changes: Vec<(Self::Id, T)>,
+    ) -> impl Future<Output = Result<usize>> + Send {
+        async move { Self::query().set_many(column, changes).await }
     }
 
     /// Find a direct-storage model by a declared unique key, or insert it

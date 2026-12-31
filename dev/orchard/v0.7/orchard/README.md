@@ -2,7 +2,7 @@
 
 [0.6](../../v0.6/orchard/README.md) 소스에 이 폴더의 변경을 반영한다. 예전 파일을 편집하지 않는다. 이 버전은 담당자의 비용표와 방문일 집계에 같은 조회 범위를 사용한다. 28개 기존 API 작업과 관리자 URL을 유지한다.
 
-- [비용표](src/tickets/costs.rs)는 `ctx.read`로 종료를 맡기고 `select::<Estimate>().page(page)`를 화면과 다운로드에서 재사용한다.
+- [비용표](src/tickets/costs.rs)는 `ctx.read_with`로 종료를 맡기고 `select::<Estimate>().page(page)`를 화면과 다운로드에서 재사용한다.
 - [방문일](src/tickets/visits.rs)은 허용된 접수만 날짜별로 묶어 건수와 긴급 건수를 함께 읽는다.
 - [모델](src/tickets.rs)에 소유자별 최근 접수용 인덱스를 하나 추가한다. [격리된 연습](../../transition.py)에서 기존 이력 위에 아래 파일을 한 번 생성해 그 파일로 재시도한다. 실제 서비스라면 생성한 파일을 소스와 함께 관리하고 같은 파일을 각 환경에 적용한다.
 
