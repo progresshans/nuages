@@ -1,6 +1,6 @@
 //! Bound projections use the same caller-owned snapshot and the same
 //! scalar visibility checks as named resource projections.
-use super::{PageRequest, ReadScope};
+use super::{PageRequest, ReadScope, sealed::Source};
 use crate::resource::report::ReadMode;
 use crate::{
     Result,
