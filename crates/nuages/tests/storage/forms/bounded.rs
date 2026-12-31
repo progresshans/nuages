@@ -26,8 +26,16 @@ impl Policy for Lot {
 #[tokio::test]
 async fn bounded_numbers_follow_aliases_across_forms_model_queries_and_database_checks()
 -> Result<()> {
-    let form =
-        Form::for_model::<Lot>().fields(|l| (l.code, l.seats, l.held, l.delta, l.tier, l.limit));
+    let form = Form::for_model::<Lot>().fields(|l| {
+        (
+            l.code,
+            l.seats.input(Input::json_u32),
+            l.held,
+            l.delta,
+            l.tier,
+            l.limit,
+        )
+    });
     let schema = form.schema()?;
     let fields = &schema["properties"];
     assert_eq!(fields["seats"]["minimum"], 1);
@@ -90,6 +98,57 @@ async fn bounded_numbers_follow_aliases_across_forms_model_queries_and_database_
         Ok(())
     })
     .await?;
+    app.close().await?;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn numeric_choices_round_trip_when_editing_an_unrelated_field() -> Result<()> {
+    let app = App::new("Sales")
+        .accounts(Accounts::username())
+        .admin(|admin| {
+            admin.register::<Lot>().field(
+                Lot::DELTA,
+                FieldOptions::new().choices(&[("1", "Plus"), ("0", "Same"), ("-1", "Minus")]),
+            );
+        })
+        .test()
+        .await?;
+    let mut client = app.staff::<Lot>("editor", &Permission::ALL).await?;
+    for delta in [0_i16, -1] {
+        let lot = app
+            .scope(Lot::create([
+                Lot::CODE.set("X".into()),
+                Lot::SEATS.set(3),
+                Lot::DELTA.set(delta),
+                Lot::LIMIT.set(5),
+            ]))
+            .await?;
+        let edit = format!("/admin/sales/lot/{}/change/", lot.id);
+        let form = client.get(&edit).await?.expect_status(200);
+        assert!(
+            form.text()?
+                .contains(&format!("value=\"{delta}\" selected"))
+        );
+        client
+            .post_form(
+                &edit,
+                &[
+                    ("code", "Y"),
+                    ("seats", "3"),
+                    ("held", "0"),
+                    ("limit", "5"),
+                    ("delta", &delta.to_string()),
+                    ("tier", ""),
+                ],
+            )
+            .await?
+            .expect_status(303);
+        let saved = app.scope(Lot::get(lot.id)).await?;
+        assert_eq!(saved.delta, delta);
+        assert_eq!(saved.code, "Y");
+    }
     app.close().await?;
     Ok(())
 }

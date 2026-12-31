@@ -422,14 +422,6 @@ impl Field {
         if let (Some(low), Some(high)) = (self.min, self.max) {
             assert!(low <= high, "empty integer range");
         }
-        if let Some(LiteralDefault::Integer(n)) = self.literal_default {
-            if let Some(low) = self.min {
-                assert!(n >= low, "default below min");
-            }
-            if let Some(high) = self.max {
-                assert!(n <= high, "default above max");
-            }
-        }
     }
 
     /// Whether omitting this writable field would leave no value to store.
@@ -448,6 +440,14 @@ impl Field {
             Some(LiteralDefault::Integer(n)) => Some(Json::String(n.to_string())),
             Some(LiteralDefault::Text(s)) => Some(Json::String(s.into())),
             None => self.default.map(Json::Bool),
+        }
+    }
+
+    // A form may opt into numeric u32 input for an underlying i64.
+    // Model-bound forms and signup both return to the model wire format.
+    pub(crate) fn restore_integer_wire(&self, value: &mut Json) {
+        if self.kind == Kind::Integer && !self.numeric_integer && value.is_number() {
+            *value = Json::String(value.to_string());
         }
     }
 

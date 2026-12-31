@@ -13,7 +13,6 @@ struct Binding {
     create: bool,
     name: &'static str,
     source: &'static Field,
-    number: bool,
 }
 
 #[derive(Clone, Default)]
@@ -37,7 +36,6 @@ impl Bindings {
             create,
             name: input.field.name,
             source,
-            number: input.json_u32,
         });
     }
 }
@@ -75,9 +73,7 @@ impl Values {
                     field.name
                 )));
             }
-            if b.number && value.is_number() {
-                value = value.to_string().into();
-            }
+            field.restore_integer_wire(&mut value);
             out.push(Assignment::from_decoded(field, value)?);
         }
         if !found {

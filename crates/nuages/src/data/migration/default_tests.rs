@@ -223,6 +223,13 @@ fn invalid_literals_are_rejected_before_any_file_is_created() -> Result<()> {
         seats: i64,
     }
     #[derive(Model)]
+    #[model(name = "literal.Excess", table = "literal_excess")]
+    struct TooLarge {
+        id: Key<Self>,
+        #[column(default = 65536)]
+        seats: u16,
+    }
+    #[derive(Model)]
     #[model(name = "literal.Label", table = "literal_label")]
     struct TooLong {
         id: Key<Self>,
@@ -240,6 +247,7 @@ fn invalid_literals_are_rejected_before_any_file_is_created() -> Result<()> {
     let init = || Migrations::new(dir.path());
     for invalid in [
         init().model::<TooSmall>(),
+        init().model::<TooLarge>(),
         init().model::<TooLong>(),
         init().model::<Nul>(),
     ] {
