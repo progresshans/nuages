@@ -248,6 +248,13 @@ pub(super) async fn check(
     assert!(named.has_next);
     assert!(named.items[2].category.is_none() && named.items[2].tags.is_empty());
     tx.commit().await?;
+    // A custom response must not expose the model to generated CRUD or
+    // narrow the storage paths used above for organization-scoped lookups.
+    assert!(
+        Product::FIELDS
+            .iter()
+            .all(|f| !f.readable && !f.create && !f.update)
+    );
     let schema = nuages::dto::response::<ProductView>();
     let spec = buyer
         .get("/openapi.json")

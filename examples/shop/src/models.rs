@@ -56,16 +56,6 @@ pub struct Tag {
 #[model(name = "shop.Product", table = "shop_product", scope = organization,
         unique(organization, code), index(organization, category),
         many_to_many(tags = Tag, through = Product::TAGS))]
-// Scalar metadata shared with the catalog response. Membership is
-// checked by the service and this does not register an HTTP resource.
-#[schema(fields(
-    id,
-    code(read_only),
-    name(read_only),
-    currency(read_only),
-    price_minor(read_only),
-    stock(read_only)
-))]
 pub struct Product {
     pub id: Key<Product>,
     #[column(on_delete = Restrict)]

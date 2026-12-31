@@ -375,10 +375,25 @@ impl Sharing {
         let selected = fields
             .iter()
             .filter(|f| f.relation.is_none())
-            .map(|f| descriptor(rt, model, &f.column, true))
+            .map(|f| {
+                if self.read {
+                    return descriptor(rt, model, &f.column, true);
+                }
+                // DTO-only reads can be backed by a storage model without a
+                // resource schema. Slots exist only for projectable columns;
+                // require one even for display and wire-schema overrides.
+                let id = &f.column;
+                quote_spanned! {id.span()=> {
+                    let index = <<#model as #rt::HasColumns>::Columns>::#id;
+                    let field = &<#model as #rt::Model>::FIELDS[index];
+                    assert!(!field.kind.is_ref(), "a DTO relation needs a nested result type");
+                    assert!(field.readable || !<#model as #rt::Model>::READ_ALL,
+                        "read_all did not expose this DTO field");
+                    field
+                }}
+            })
             .collect::<Vec<_>>();
-        // Both opt-ins use the same checked descriptors, even when the
-        // projection is shared between a resource and a custom response.
+        // Shared responses also meet the resource's field constraints.
         let read = self.read.then(|| {
             let positions = (0..selected.len())
                 .map(|i| quote!(__NUAGES_FIELDS[#i]))
