@@ -191,6 +191,26 @@ impl TaskContext {
     /// No database connection is held across the object store transfer.
     #[cfg(feature = "files")]
     pub async fn attachments(&self, slot: &str) -> Result<Vec<crate::AttachedFile>> {
+        self.checked_attachments(slot, None).await
+    }
+
+    /// Fetch the triggering revision's documents from a declared model field.
+    /// A field of another model is rejected even if its slot name is identical.
+    #[cfg(feature = "files")]
+    pub async fn files<M: Model>(
+        &self,
+        field: crate::FileField<M>,
+    ) -> Result<Vec<crate::AttachedFile>> {
+        self.checked_attachments(field.name(), Some(std::any::TypeId::of::<M>()))
+            .await
+    }
+
+    #[cfg(feature = "files")]
+    async fn checked_attachments(
+        &self,
+        slot: &str,
+        model: Option<std::any::TypeId>,
+    ) -> Result<Vec<crate::AttachedFile>> {
         let TaskInput::Resource {
             resource,
             object,
@@ -200,7 +220,11 @@ impl TaskContext {
         else {
             return Err(Error::Forbidden);
         };
-        let (actor, _, _) = self.current().await?;
+        let (actor, row, _) = self.current().await?;
+        if model.is_some_and(|expected| row.as_ref().type_id() != expected) {
+            return Err(Error::Forbidden);
+        }
+        drop(row);
         let organization = self.organization().map(|(_, id)| id.to_string());
         self.runtime()
             .attachments_for(

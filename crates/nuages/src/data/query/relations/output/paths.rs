@@ -5,9 +5,11 @@ use crate::{
     Error, Result,
     app::ModelAccess,
     data::{
-        Date, Decimal, Entity, JsonDocument, Key, LocalTime, Model, QuerySet, Ref, Revision, Row,
-        Store, Transaction, UtcDateTime, UuidKey, UuidRef,
-        paths::{FieldPath, OptionalValue, Path, Root, ScalarJoins, Slot as PathSlot},
+        Date, Decimal, Entity, JsonDocument, Key, LocalTime, Model, OneTarget, OneToOne, QuerySet,
+        Ref, Revision, Row, Store, Transaction, UtcDateTime, UuidKey, UuidRef,
+        paths::{
+            FieldPath, Inverse, OptionalValue, Path, Root, ScalarJoins, Singular, Slot as PathSlot,
+        },
     },
 };
 use std::{any::TypeId, slice::Iter, sync::Arc};
@@ -77,6 +79,9 @@ macro_rules! nullable_key {
     }
 }
 nullable_key!(Key, UuidKey, Ref, UuidRef);
+impl<T: OneTarget> OptionalValue for OneToOne<T> {
+    type Optional = Option<Self>;
+}
 
 // A collection has no Forward implementation. Its leaf cannot quietly
 // turn one parent into several result rows.
@@ -106,6 +111,17 @@ macro_rules! forward {
 }
 forward!(Ref);
 forward!(UuidRef);
+forward!(OneToOne);
+
+// A parent is valid before its unique child is created, even if every
+// field on the child is required.
+impl<T: OptionalValue, P: Forward<T::Optional>, M: Model, const I: usize> Forward<T>
+    for Inverse<P, M, I>
+where
+    P::Target: Singular<M, I>,
+{
+    type Value = P::Value;
+}
 
 impl<P: Path, T, const I: usize> sealed::Columns for FieldPath<P, T, I> {}
 impl<M: Model, T: Store + Send + 'static, P: Forward<T, Root = M>, const I: usize> Projected<M>

@@ -81,7 +81,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         check(&self.notify)?;
         let mut tasks = BTreeSet::new();
         for &(action, key) in &self.tasks {
-            self.operation(action)?;
+            if !self.admin.as_ref().is_some_and(|admin| {
+                admin
+                    .callbacks
+                    .iter()
+                    .any(|cb| cb.task == Some(key) && action == Action::named(cb.slug))
+            }) {
+                self.operation(action)?;
+            }
             if !tasks.insert((action.name(), key.name)) {
                 return Err(fail("duplicate task for an action"));
             }

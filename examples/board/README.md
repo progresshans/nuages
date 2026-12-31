@@ -46,6 +46,8 @@ NUAGES_BIND=127.0.0.1:18790 "$BOARD" run
 
 ## 관리 홈에서 공지와 댓글을 함께 관리하기
 
+[직원용 내보내기](src/admin.rs)는 목록에서 선택한 글, 필터에 맞는 글 전체 또는 상세 화면 한 건의 제목과 게시 여부만 JSON으로 내려준다. 본문·관리자 메모와 작성자 키는 파일에 싣지 않는다.
+
 [게시 정책](src/articles.rs)은 `board.publish`가 있는 사용자에게 초안 검토와 API 게시를 허용한다. 관리 화면과 글 이력을 열려면 직원 자격도 필요하다. [권한·감사 검사](tests/flows/policy.rs)에서 한쪽 조건만 가진 계정과 이력 기록 실패 시 변경 취소를 확인할 수 있다.
 
 [관리 홈](http://127.0.0.1:18790/admin/)은 권한에 따라 글·댓글·직원 공지를 표시한다. 기본 Board에는 글 관리와 이력이 있다. 댓글 앱에서만 [Desk Kit](../desk-kit/README.md)를 설치한다. `board.publish`를 가진 직원도 공지 권한은 따로 받는다. `"$BOARD" manage rights reviewer desk.Notice view,add,change`로 부여한 뒤 다시 로그인해서 공지를 작성한다. [공지 현황](http://127.0.0.1:18790/admin/notices/pages/summary/)과 `"$BOARD" app desk.summary reviewer`에서 같은 집계를 확인한다.

@@ -19,7 +19,10 @@ impl Aliases for ScalarJoins {
         self.edges
             .iter()
             .position(|(source, join)| {
-                *source == parent && join.model == edge.model && join.via == edge.via
+                *source == parent
+                    && join.model == edge.model
+                    && join.via == edge.via
+                    && join.forward == edge.forward
             })
             .map(|index| index + 1)
     }
@@ -38,7 +41,7 @@ impl ScalarJoins {
     pub(in crate::data) fn resolve(&mut self, path: &[Edge]) -> Result<usize> {
         let mut parent = 0;
         for &edge in path {
-            if !edge.forward {
+            if !edge.single {
                 return Err(Error::Invalid("a scalar path needs a to-one relationship"));
             }
             (edge.validate)(edge.via)?;
