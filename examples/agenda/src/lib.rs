@@ -21,7 +21,7 @@ pub use profile::{accounts, accounts_with_profile};
 pub use reservations::{Reservation, Ticket};
 #[cfg(feature = "html")]
 pub use talks::admission_desk;
-pub use talks::talk_directory;
+pub use talks::{register as register_talks, talk_directory};
 pub use workshops::issue_invite;
 
 /// Build Agenda with [`accounts`]. The delivery variant uses the same
@@ -55,7 +55,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
         .mount(performances::resource())
         .mount(bookings)
         .mount(reservations::tickets())
-        .module("agenda.talks", talks::register)
+        .module("agenda.talks", register_talks)
         .module("agenda.inquiries", inquiries::register)
         .module("agenda.workshops", workshops::register)
         .module("agenda.profile", profile::register)
