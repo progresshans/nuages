@@ -9,6 +9,7 @@
       {% if links.history %}<a class="button secondary small" href="{{ links.history|local_url }}">{{ t("history") }}</a>{% endif %}
       {% if links.edit %}<a class="button secondary small" href="{{ links.edit|local_url }}">{{ ui.icon("pen") }}{{ t("edit") }}</a>{% endif %}
       {{ ui.record_actions(key, revision, actions) }}
+      {% if staff_buttons %}{{ ui.record_actions(key, revision, staff_buttons) }}{% endif %}
     </div>
   </div>
   <header><h1>{{ t("view") }} <bdi>#{{ key }}</bdi></h1></header>

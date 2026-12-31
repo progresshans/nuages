@@ -32,6 +32,7 @@ enum View {
     Delete,
     Transition(Action),
     Bulk(Batch),
+    StaffAction(usize),
     #[cfg(feature = "images")]
     Cover(super::covers::Route),
 }
@@ -100,7 +101,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         group.repeated(&mut endpoint.repeated);
                     }
                 }
-                if matches!(view, V::List(_) | V::ListEdit) {
+                if matches!(view, V::List(_) | V::ListEdit)
+                    || matches!(view, V::StaffAction(_)) && body == Selection
+                {
                     let resource = self.clone();
                     endpoint.list_query = Some(Arc::new(move |values| {
                         resource.check_list_link(values, admin)
@@ -247,6 +250,28 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     route(H::POST, "{id}/delete/", "delete", Form, None, V::Delete),
                 ]);
             }
+            for (index, cb) in admin.callbacks.iter().enumerate() {
+                if cb.list {
+                    registry.endpoints.push(route(
+                        H::POST,
+                        &format!("actions/{}/", cb.slug),
+                        &cb.route(false),
+                        Selection,
+                        None,
+                        V::StaffAction(index),
+                    ));
+                }
+                if cb.detail {
+                    registry.endpoints.push(route(
+                        H::POST,
+                        &format!("{{id}}/actions/{}/", cb.slug),
+                        &cb.route(true),
+                        Form,
+                        None,
+                        V::StaffAction(index),
+                    ));
+                }
+            }
             for &action in &admin.actions {
                 let op = self.operation(action)?;
                 registry.endpoints.push(route(
@@ -313,7 +338,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )?;
         } else if matches!(view, View::History) {
             input::only(&ctx.query, &["page"])?;
-        } else if !matches!(view, View::List(_) | View::ListEdit) && !ctx.query.is_empty() {
+        } else if !matches!(view, View::List(_) | View::ListEdit | View::StaffAction(_))
+            && !ctx.query.is_empty()
+        {
             #[cfg(feature = "images")]
             if matches!(view, View::Cover(super::covers::Route::Detach)) && !ctx.form {
                 input::only(&ctx.query, &["version"])?;
@@ -335,6 +362,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         match view {
             View::List(screen) => self.list(&mut ctx, admin, screen).await,
             View::ListEdit => self.edit_list(&mut ctx).await,
+            View::StaffAction(index) => self.run_action(&mut ctx, index, id).await,
             View::History => self.history(&mut ctx, id.ok_or(Error::NotFound)?).await,
             View::AdminDetail => {
                 self.admin_detail(&mut ctx, id.ok_or(Error::NotFound)?)
@@ -500,6 +528,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // when their names collide with server-generated links or actions.
         let record = item.html(self, admin.then_some(selected));
         let mut out = self.row_controls(ctx, item, admin)?;
+        if admin {
+            self.callback_checkbox(ctx, item, &mut out)?;
+        }
         if let Some(title) = self.presentation.caption(&record, admin, &self.rules) {
             out["caption"] = title;
         } else {
@@ -627,6 +658,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::Internal);
         };
         layout.as_object_mut().ok_or(Error::Internal)?.extend(row);
+        if admin {
+            self.callback_buttons(ctx, item, layout)?;
+        }
         #[cfg(feature = "images")]
         if self.has_cover()
             && let Some(file) = self
@@ -863,6 +897,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let flag = self.present_listing(ctx, admin, &mut layout);
         if admin {
             self.batch_controls(ctx, &rows.items, &mut layout)?;
+            self.callback_menu(ctx, &rows.items, &mut layout)?;
         }
         if admin
             && let Some(actor) = ctx.actor()
@@ -925,6 +960,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let receipt = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
             if !receipt.is_null() {
                 layout["results"] = receipt["items"].clone();
+                layout["action_message"] = receipt["message"].clone();
                 layout["result_label"] = receipt["label"].clone();
                 layout["result_publishing"] = receipt["publishing"].clone();
             }

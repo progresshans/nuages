@@ -23,6 +23,7 @@ pub(super) enum Mutation<'a> {
         delete: bool,
     },
     ListEdit(&'a Fields, &'a [&'static crate::data::Field]),
+    Staff(&'static str, &'a Fields, Option<crate::data::Revision>),
     Delete,
     Transition(Action, &'a Fields),
     #[cfg(feature = "images")]
@@ -41,6 +42,7 @@ impl Mutation<'_> {
                 | Self::ParentEdit(_)
                 | Self::Child { delete: false, .. }
                 | Self::ListEdit(..)
+                | Self::Staff(..)
         )
     }
 }
@@ -228,7 +230,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .map(|(tx, _)| tx)
     }
 
-    async fn stage_as(
+    pub(super) async fn stage_as(
         &self,
         mut tx: crate::data::Transaction,
         ctx: &Context,
@@ -241,6 +243,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         #[cfg(feature = "images")]
         let mut media_changed = matches!(mutation, Mutation::Attach(_) | Mutation::Detach);
         let signup = matches!(mutation, Mutation::Signup(_));
+        let staff = matches!(mutation, Mutation::Staff(..));
+        let audit = staff || self.audited();
         // Narrow the write response after policy and revision checks. An
         // inline child or file operation has its own output contract.
         use super::responses::Operation as Output;
@@ -342,7 +346,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     | Mutation::Child { values: item, .. }
                     | Mutation::ParentEdit(item)
                     | Mutation::Edit(item)
-                    | Mutation::ListEdit(item, _) => item,
+                    | Mutation::ListEdit(item, _)
+                    | Mutation::Staff(_, item, _) => item,
                     Mutation::Delete if !ctx.form => {
                         is_text = true;
                         &ctx.query
@@ -399,7 +404,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 } else if !mutation.is_edit() {
                     input::only(incoming, revision.as_slice())?;
                 }
-                let version = expected(incoming, is_text, revision)?;
+                let version = if let Mutation::Staff(_, _, original) = mutation {
+                    original
+                } else {
+                    expected(incoming, is_text, revision)?
+                };
                 if version != current.revision() {
                     return Err(Error::StaleVersion);
                 }
@@ -447,7 +456,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                                 Some(columns),
                             )?
                         } else {
-                            self.bind(&actor, Some(&current), incoming, ctx.form)?
+                            self.bind(&actor, Some(&current), incoming, ctx.form && !staff)?
                         };
                         self.check_relations(tx.connection_mut(), &actor, &inputs)
                             .await?;
@@ -473,7 +482,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                             .writers
                             .write(tx, &actor, inputs, Some((&query, id, version)))
                             .await?;
-                        ("edit", fields, updated, self.writers.notify_edit)
+                        let name = if let Mutation::Staff(slug, ..) = mutation {
+                            slug
+                        } else {
+                            "edit"
+                        };
+                        (name, fields, updated, self.writers.notify_edit)
                     } else {
                         let (action_name, values, notify) = match mutation {
                             Mutation::Transition(_, _) => {
@@ -529,7 +543,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     // Compare the locked row against the actual stored values,
                     // including when a browser submits every control.
                     let mut fields = Vec::new();
-                    if self.audited() {
+                    if audit {
                         for field in submitted {
                             if current.value(field) != updated.value(field) {
                                 fields.push(field.name);
@@ -554,37 +568,28 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         } else {
             tx.cache_changed::<M>();
         }
-        let audit_scope = ctx.state.audit_scope(tx.organization());
-        Event {
-            request_id: &ctx.id,
-            actor: actor.id,
-            resource: self.name,
-            id: key.object_id(),
-            action,
-            fields: &fields,
-            revision: rev.map(|n| n.get()),
-        }
-        .record(tx.connection_mut(), self.audited(), notify, audit_scope)
+        self.record_action(
+            &mut tx,
+            &actor,
+            Event {
+                request_id: &ctx.id,
+                actor: actor.id,
+                resource: self.name,
+                id: key.object_id(),
+                action,
+                fields: &fields,
+                revision: rev.map(|n| n.get()),
+            },
+            ctx,
+            audit,
+            notify,
+        )
         .await?;
-        for &(event, task) in &self.tasks {
-            if event.name() == action {
-                let input = crate::tasks::TaskInput::Resource {
-                    resource: self.name.into(),
-                    action: action.into(),
-                    object: key.object_id(),
-                    revision: rev.ok_or(Error::Invalid("task requires revision"))?.get(),
-                };
-                ctx.state
-                    .tasks
-                    .enqueue::<M>(&mut tx, task, &actor, &ctx.id, input)
-                    .await?;
-            }
-        }
         // A transition may legitimately move the item out of the writer's
         // read scope. Never undo it or expose the post-transition values.
         // Registration returns only the account. No profile projection is
         // needed after the writer, required audit and effects have succeeded.
-        let data = if deleted || signup {
+        let data = if deleted || signup || staff {
             Value::Null
         } else {
             match self
@@ -607,5 +612,39 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 revision: rev,
             },
         ))
+    }
+}
+
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    pub(super) async fn record_action(
+        &self,
+        tx: &mut crate::data::Transaction,
+        actor: &crate::auth::Actor,
+        event: Event<'_>,
+        ctx: &Context,
+        audit: bool,
+        notify: bool,
+    ) -> Result<()> {
+        let scope = ctx.state.audit_scope(tx.organization());
+        event
+            .record(tx.connection_mut(), audit, notify, scope)
+            .await?;
+        for &(operation, task) in &self.tasks {
+            if operation.name() == event.action {
+                let input = crate::tasks::TaskInput::Resource {
+                    resource: self.name.into(),
+                    action: event.action.into(),
+                    object: event.id,
+                    revision: event
+                        .revision
+                        .ok_or(Error::Invalid("task requires revision"))?,
+                };
+                ctx.state
+                    .tasks
+                    .enqueue::<M>(tx, task, actor, &ctx.id, input)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 }
