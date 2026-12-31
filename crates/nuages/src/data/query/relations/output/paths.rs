@@ -53,6 +53,10 @@ macro_rules! nullable {
 }
 nullable!(
     String,
+    i16,
+    i32,
+    u16,
+    u32,
     i64,
     bool,
     Date,

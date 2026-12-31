@@ -91,6 +91,9 @@ fn decode_form<M: Model>(
             value
         });
     }
+    if field.numeric_integer {
+        return field.integer_input(text).map(Value::from);
+    }
     if field.kind == Kind::Bool {
         return form_bool(field, value);
     }

@@ -25,13 +25,16 @@ pub trait Summable: sealed::Sum + Store {
     #[doc(hidden)]
     fn from_units(value: i64) -> Result<Self::Number>;
 }
-impl sealed::Sum for i64 {}
-impl Summable for i64 {
-    type Number = Self;
-    fn from_units(value: i64) -> Result<Self> {
-        Ok(value)
-    }
+macro_rules! integer_sum {
+    ($($number:ty),+) => {$(
+        impl sealed::Sum for $number {}
+        impl Summable for $number {
+            type Number = i64;
+            fn from_units(value:i64) -> Result<i64> { Ok(value) }
+        }
+    )+}
 }
+integer_sum!(i16, u16, i32, u32, i64);
 impl<const P: u8, const S: u8> sealed::Sum for Decimal<P, S> {}
 impl<const P: u8, const S: u8> Summable for Decimal<P, S> {
     type Number = Self;

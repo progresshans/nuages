@@ -220,6 +220,8 @@ pub enum Scalar {
 /// Resolve types through the compiler so aliases share the underlying codec.
 pub trait Store: Sized {
     const KIND: Kind;
+    /// For exact integer types whose full domain fits in a JSON number.
+    const INTEGER_RANGE: Option<(i64, i64)> = None;
     const TEXT_RULE: Option<super::TextRule> = None;
     const NULLABLE: bool = false;
     const TARGET: Option<&'static str> = None;
@@ -258,6 +260,25 @@ impl Store for i64 {
         Json::String(self.to_string())
     }
 }
+
+// All engines expose these as signed BIGINT (INTEGER on SQLite).
+// Bounds become replayable CHECKs; decoding rejects an out-of-range old row.
+macro_rules! bounded_integer {
+    ($($number:ty),+) => {$(
+        impl Store for $number {
+            const KIND: Kind = Kind::Integer;
+            const INTEGER_RANGE: Option<(i64, i64)> =
+                Some((Self::MIN as i64, Self::MAX as i64));
+            fn read(row: &Row, column: &str) -> Result<Self> {
+                let value: i64 = row.0.try_get(column)?;
+                value.try_into().map_err(|_| Error::Storage)
+            }
+            fn scalar(self) -> Scalar { Scalar::Integer(self.into()) }
+            fn json(&self) -> Json { Json::from(*self) }
+        }
+    )+}
+}
+bounded_integer!(i16, i32, u16, u32);
 
 // Epoch days or exact microseconds. No driver-specific timezone or float conversion.
 macro_rules! calendar_type {
@@ -371,6 +392,7 @@ impl Store for Revision {
 }
 impl<T: Store> Store for Option<T> {
     const KIND: Kind = T::KIND;
+    const INTEGER_RANGE: Option<(i64, i64)> = T::INTEGER_RANGE;
     const TEXT_RULE: Option<super::TextRule> = T::TEXT_RULE;
     const NULLABLE: bool = {
         assert!(

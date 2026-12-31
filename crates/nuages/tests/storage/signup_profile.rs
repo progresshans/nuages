@@ -4,7 +4,7 @@ use serde_json::json;
 
 #[derive(Model)]
 #[model(name="members.Profile",table="joined_profile",audit=Required)]
-#[schema(fields(id, nickname, years, version))]
+#[schema(fields(id, nickname, years, floor, version))]
 struct Profile {
     id: Key<Self>,
     #[column(from_actor, unique, on_delete=Restrict)]
@@ -12,6 +12,7 @@ struct Profile {
     #[column(label = "Badge name", max_len = 12)]
     nickname: String,
     years: Option<i64>,
+    floor: Option<u16>,
     version: Revision,
 }
 
@@ -44,6 +45,7 @@ fn fields() -> Form {
     Form::new()
         .field(Input::for_create(Profile::NICKNAME).alias("badge").trim())
         .field(Input::for_create(Profile::YEARS).json_u32())
+        .field(Input::for_create(Profile::FLOOR))
 }
 
 fn profiles() -> Resource<Profile> {
@@ -176,8 +178,7 @@ async fn failed_profile_writer_rolls_back_account_and_can_retry_as_new_actor() -
     ));
     let local = auth.create_user("local", &password).await?;
     let mut client = app.client();
-    let payload =
-        |badge: &str| json!({"username":"new-user","password":password,"badge":badge,"years":4});
+    let payload = |badge: &str| json!({"username":"new-user","password":password,"badge":badge,"years":4,"floor":3});
     client
         .post_json("/api/auth/signup/", payload(" reject "))
         .await?
@@ -204,7 +205,7 @@ async fn failed_profile_writer_rolls_back_account_and_can_retry_as_new_actor() -
     let page = client.get("/profiles/").await?.expect_status(200).json()?;
     assert_eq!(
         page["items"],
-        json!([{"id":"1","badge":"badge","years":"4","version":1}])
+        json!([{"id":"1","badge":"badge","years":"4","floor":3,"version":1}])
     );
     let audit = app.audit(PROFILES, 1).await?;
     assert_eq!(audit.len(), 1);

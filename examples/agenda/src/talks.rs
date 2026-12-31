@@ -33,9 +33,9 @@ struct Talk {
     track: String,
     price_usd: Usd,
     #[column(min = 1)]
-    capacity: i64,
+    capacity: u32,
     #[column(min = 0)]
-    remaining: i64,
+    remaining: u32,
 }
 
 #[derive(Model)]
@@ -75,7 +75,7 @@ fn submission() -> Form {
             t.title.input(Input::non_blank),
             t.track.input(|i| i.pattern(CODE)),
             t.price_usd.input(Input::non_negative),
-            t.capacity.input(Input::json_u32),
+            t.capacity,
         )
     })
 }
@@ -140,8 +140,8 @@ struct Listing {
     #[serde(flatten)]
     talk: Summary,
     track: String,
-    capacity: i64,
-    remaining: i64,
+    capacity: u32,
+    remaining: u32,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -260,7 +260,7 @@ fn track_filter(value: &str) -> Result<()> {
     Ok(())
 }
 
-type ListRow = (Key<Talk>, String, Usd, String, i64, i64);
+type ListRow = (Key<Talk>, String, Usd, String, u32, u32);
 
 impl From<ListRow> for Listing {
     fn from((id, title, price, track, capacity, remaining): ListRow) -> Self {
@@ -335,7 +335,7 @@ async fn create(mut ctx: Context) -> Result<Response> {
     let mut cmd = management(ctx.command().await?)?;
     let event = ctx.path_key::<Event>("event")?;
     let input: NewTalk = ctx.input()?;
-    let capacity = i64::from(input.capacity);
+    let capacity = input.capacity;
     let talk = cmd
         .insert(vec![
             Talk::EVENT.set(Ref::new(event)),
@@ -396,9 +396,8 @@ async fn admit(mut ctx: Context) -> Result<Response> {
             Admission::PAID_USD.set(talk.price_usd),
         ])
         .await?;
-    let version = talk
-        .capacity
-        .checked_sub(talk.remaining)
+    let version = i64::from(talk.capacity)
+        .checked_sub(i64::from(talk.remaining))
         .and_then(|used| used.checked_add(1))
         .ok_or(Error::Storage)?;
     cmd.record(id, "admit", &["remaining"], version, false)

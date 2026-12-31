@@ -60,6 +60,10 @@ pub use read::Objects;
 // Render the document text in both read views and edit controls. The API
 // envelope stays on the wire. Only a genuine SQL NULL appears empty.
 fn html_value(field: &Field, value: serde_json::Value) -> serde_json::Value {
+    // Option values in HTML are strings, including negative numbers and zero.
+    if field.numeric_integer && value.is_number() {
+        return serde_json::Value::String(value.to_string());
+    }
     if field.kind != Kind::Document || (field.nullable && value.is_null()) {
         return value;
     }

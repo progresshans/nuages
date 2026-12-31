@@ -341,10 +341,15 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
         }
         kind => scalar_type(kind, read),
     };
-    if field.kind == Kind::Integer
-        && let Some(min) = field.min
-    {
-        result["x-minimum"] = min.to_string().into();
+    if field.numeric_integer {
+        result = json!({"type":"integer","x-integer-token":true,"minimum":field.min,"maximum":field.max});
+    } else if field.kind == Kind::Integer {
+        if let Some(min) = field.min {
+            result["x-minimum"] = min.to_string().into();
+        }
+        if let Some(max) = field.max {
+            result["x-maximum"] = max.to_string().into();
+        }
     }
     if field.kind == Kind::Text {
         use crate::data::TextFormat;

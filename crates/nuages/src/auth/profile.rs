@@ -147,14 +147,9 @@ impl Auth {
         };
         let (ctx, fields) = input.ok_or(Error::Forbidden)?;
         let mut values = profile.form.bind(fields, ctx.form, None)?.0;
-        // Input::json_u32 yields a number, whereas resource binding accepts
-        // canonical i64 decimal strings. Do not reinterpret other wire types.
         for input in &profile.form.fields {
-            if input.field.kind == crate::data::Kind::Integer
-                && let Some(value) = values.get_mut(input.field.name)
-                && let Some(number) = value.as_u64()
-            {
-                *value = number.to_string().into();
+            if let Some(value) = values.get_mut(input.field.name) {
+                input.field.restore_integer_wire(value);
             }
         }
         Ok(Some(Submission {

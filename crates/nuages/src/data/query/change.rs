@@ -224,36 +224,36 @@ text_integer!(String);
 text_integer!(Option<String>);
 
 macro_rules! integer_op {
-    ($trait:ident,$method:ident,$operator:literal) => {
-        impl<M> $trait for ValueExpr<M, i64> {
+    ($trait:ident,$method:ident,$operator:literal,$($int:ty),+) => { $(
+        impl<M> $trait for ValueExpr<M, $int> {
             type Output = Self;
             fn $method(self, other: Self) -> Self {
                 self.math($operator, other)
             }
         }
-        impl<M> $trait<ValueExpr<M, Option<i64>>> for ValueExpr<M, i64> {
-            type Output = ValueExpr<M, Option<i64>>;
+        impl<M> $trait<ValueExpr<M, Option<$int>>> for ValueExpr<M, $int> {
+            type Output = ValueExpr<M, Option<$int>>;
             fn $method(self, other: Self::Output) -> Self::Output {
                 Self::Output::from(self).math($operator, other)
             }
         }
-        impl<M, R: Into<ValueExpr<M, Option<i64>>>> $trait<R> for ValueExpr<M, Option<i64>> {
+        impl<M, R: Into<ValueExpr<M, Option<$int>>>> $trait<R> for ValueExpr<M, Option<$int>> {
             type Output = Self;
             fn $method(self, other: R) -> Self {
                 self.math($operator, other.into())
             }
         }
-        impl<M> $trait<i64> for ValueExpr<M, i64> {
+        impl<M> $trait<$int> for ValueExpr<M, $int> {
             type Output = Self;
-            fn $method(self, other: i64) -> Self {
+            fn $method(self, other: $int) -> Self {
                 self.math($operator, Self::literal(other))
             }
         }
-    };
+    )+ };
 }
-integer_op!(Add, add, "+");
-integer_op!(Sub, sub, "-");
-integer_op!(Mul, mul, "*");
+integer_op!(Add, add, "+", i64, i32, i16, u32, u16);
+integer_op!(Sub, sub, "-", i64, i32, i16, u32, u16);
+integer_op!(Mul, mul, "*", i64, i32, i16, u32, u16);
 
 // Monetary multiplication requires an explicit rounding decision. Addition
 // and subtraction of numbers with equal scale use the stored units directly.

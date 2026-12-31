@@ -173,12 +173,12 @@ impl Compiler<'_> {
                 if swap {
                     std::mem::swap(&mut left, &mut right);
                 }
-                let (name, field) = self.field(left)?;
+                let (_, field) = self.field(left)?;
                 let (value, kind) = match right {
                     Expr::Path(_) => {
-                        let (other, column) = self.field(right)?;
+                        let (_, column) = self.field(right)?;
                         (
-                            quote!(#rt::CheckValue::Column(#other.into())),
+                            quote!(#rt::CheckValue::Column(#column.column.into())),
                             quote!(#column.kind),
                         )
                     }
@@ -205,7 +205,7 @@ impl Compiler<'_> {
                         "CHECK requires comparable fields of the same storage kind");
                 });
                 Ok(quote!(#rt::CheckExpr::Compare {
-                    column: #name.into(), relation: #relation, right: #value
+                    column: #field.column.into(), relation: #relation, right: #value
                 }))
             }
             Expr::MethodCall(call)
@@ -213,23 +213,23 @@ impl Compiler<'_> {
                     && call.turbofish.is_none()
                     && (call.method == "is_null" || call.method == "is_not_null") =>
             {
-                let (name, field) = self.field(&call.receiver)?;
+                let (_, field) = self.field(&call.receiver)?;
                 let negated = (call.method == "is_not_null") != negate;
                 self.assertions.push(quote_spanned! {expr.span()=>
                     const _: () = assert!(#rt::CheckExpr::permits_null_test(#field.kind, #field.nullable),
                         "CHECK null test requires an optional scalar field");
                 });
-                Ok(quote!(#rt::CheckExpr::Null { column: #name.into(), negated: #negated }))
+                Ok(quote!(#rt::CheckExpr::Null { column: #field.column.into(), negated: #negated }))
             }
             Expr::Path(_) => {
-                let (name, field) = self.field(expr)?;
+                let (_, field) = self.field(expr)?;
                 let value = !negate;
                 self.assertions.push(quote_spanned! {expr.span()=>
                     const _: () = assert!(matches!(#field.kind, #rt::Kind::Bool),
                         "a bare CHECK field must be boolean");
                 });
                 Ok(quote!(#rt::CheckExpr::Compare {
-                    column: #name.into(), relation: #rt::CheckOp::Eq, right: #rt::CheckValue::Bool(#value)
+                    column: #field.column.into(), relation: #rt::CheckOp::Eq, right: #rt::CheckValue::Bool(#value)
                 }))
             }
             _ => Err(Error::new_spanned(
