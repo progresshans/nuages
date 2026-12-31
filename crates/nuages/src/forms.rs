@@ -200,6 +200,8 @@ impl Input {
         input.field.multiline = source.multiline;
         input.field.max_len = source.max_len;
         input.field.min = source.min;
+        input.field.max = source.max;
+        input.field.numeric_integer = source.numeric_integer;
         input.field.nullable = source.nullable;
         input.field.readable = source.readable || matches!(usage, InputUse::Argument { .. });
         input
@@ -473,6 +475,10 @@ impl Input {
             || f.label.trim().is_empty()
             || f.max_len == Some(0)
             || (f.min.is_some() && f.kind != Kind::Integer)
+            || f.min.zip(f.max).is_some_and(|(min, max)| min > max)
+            || (self.json_u32
+                && f.numeric_integer
+                && (f.min.is_none_or(|n| n < 0) || f.max.is_none_or(|n| n > i64::from(u32::MAX))))
             || (self.json_u32
                 && (f.kind != Kind::Integer || f.min.is_some_and(|n| n > i64::from(u32::MAX))))
             || (self.positive_i64 && (self.json_u32 || f.min != Some(1)))
@@ -520,7 +526,11 @@ impl Input {
                 value = bind::form_bool(f, &value)?;
             }
         }
-        if self.json_u32 && !value.is_null() {
+        if f.numeric_integer && html && !value.is_null() {
+            let text = value.as_str().ok_or_else(invalid)?;
+            value = f.integer_input(text)?.into();
+        }
+        if self.json_u32 && !value.is_null() && !f.numeric_integer {
             if !html {
                 let Value::Number(number) = value else {
                     return Err(FieldError::new(f.name, "invalid_type"));
@@ -883,6 +893,8 @@ impl Form {
             let mut schema = if i.positive_i64
                 || (i.source.is_some()
                     && !i.json_u32
+                    && !f.numeric_integer
+                    && f.max.is_none()
                     && f.kind == Kind::Integer
                     && f.min == Some(1))
             {
@@ -892,10 +904,10 @@ impl Form {
                     schema["type"] = json!(["string", "null"]);
                 }
                 schema
-            } else if i.json_u32 {
+            } else if i.json_u32 && !f.numeric_integer {
                 let mut schema = json!({"type":"integer", "format":"uint32", "title":f.label,
                     "x-integer-token":true,
-                    "minimum":f.min.unwrap_or(0).max(0), "maximum":u32::MAX});
+                    "minimum":f.min.unwrap_or(0).max(0), "maximum":f.max.unwrap_or(i64::MAX).min(i64::from(u32::MAX))});
                 if f.nullable {
                     schema["type"] = json!(["integer", "null"]);
                 }

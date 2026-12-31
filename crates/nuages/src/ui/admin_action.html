@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% set section = "admin" %}
+{% block title %}{{ heading }} · {{ t("confirm_action") }}{% endblock %}
+{% block main %}
+<section class="editor">
+  <a class="back" href="{{ urls.admin|local_url }}">{{ ui.icon("back") }}{{ t("admin") }}</a>
+  <h1>{{ heading }}</h1>
+  <p>{{ t("all_matching" if all_matching else "selected") }} · {{ count }}</p>
+  {% if question %}<p>{{ question }}</p>{% endif %}
+  {{ ui.problems(fields) }}
+  <form method="post" action="{{ action|local_url }}" class="fields">
+    {{ ui.csrf_input(version) }}
+    {% if all_matching %}<input type="hidden" name="across" value="1">{% endif %}
+    {% for key in selected or [] %}<input type="hidden" name="selected" value="{{ key }}">{% endfor %}
+    <input type="hidden" name="confirmed" value="{{ fingerprint }}">
+    {% include "fields.html" %}
+    <div class="form-actions">
+      <button class="button" type="submit">{{ t("confirm_action") }}</button>
+      <a class="quiet" href="{{ urls.admin|local_url }}">{{ t("cancel") }}</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

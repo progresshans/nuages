@@ -2,6 +2,8 @@
 //! The model and the app do not depend on a particular HTTP or SQL backend.
 pub(crate) mod access;
 mod actions;
+mod functions;
+pub use functions::{AdminAction, AdminResult, AdminSelection};
 mod admin_fields;
 pub use admin_fields::AdminFields;
 mod admin_page;
@@ -60,6 +62,10 @@ pub use read::Objects;
 // Render the document text in both read views and edit controls. The API
 // envelope stays on the wire. Only a genuine SQL NULL appears empty.
 fn html_value(field: &Field, value: serde_json::Value) -> serde_json::Value {
+    // Option values in HTML are strings, including negative numbers and zero.
+    if field.numeric_integer && value.is_number() {
+        return serde_json::Value::String(value.to_string());
+    }
     if field.kind != Kind::Document || (field.nullable && value.is_null()) {
         return value;
     }
@@ -247,6 +253,7 @@ pub struct Admin<M> {
     pickers: Vec<picker::Picker>,
     actions: Vec<Action>,
     bulk: Vec<actions::Batch>,
+    callbacks: Vec<functions::Callback>,
     labels: Vec<(Action, &'static str)>,
     _model: PhantomData<fn() -> M>,
 }
@@ -276,6 +283,7 @@ impl<M> Default for Admin<M> {
             pickers: vec![],
             actions: vec![],
             bulk: vec![],
+            callbacks: vec![],
             labels: vec![],
             _model: PhantomData,
         }
@@ -628,6 +636,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn validate(&self, embedded: bool) -> Result<()> {
         let fail = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
         self.validate_actions()?;
+        self.validate_callbacks()?;
         mask::validate::<M, Site>()?;
         #[cfg(feature = "files")]
         if embedded && !self.attachments.is_empty() {
@@ -775,7 +784,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         } else {
             registry.mount::<M, Site>()?;
         }
-        registry.resource_audit |= self.audited();
+        registry.resource_audit |= self.audited() || self.writes_from_actions();
         let root = self.register_organization(registry, embedded, parent)?;
         if M::FIELDS
             .iter()
@@ -820,6 +829,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             } else {
                 format!("{base}{name}/")
             };
+        }
+        if let Some(admin) = &self.admin {
+            for callback in &admin.callbacks {
+                if let Some(form) = &callback.form {
+                    registry.detail_templates.extend(form.templates());
+                }
+                if let Some(task) = callback.task {
+                    self.tasks.push((Action::named(callback.slug), task));
+                }
+            }
         }
         self.inherit_order()?;
         self.register_models(registry, false, None)?;

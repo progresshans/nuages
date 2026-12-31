@@ -204,6 +204,28 @@ async fn writer_draft_editor_approval_and_public_html_share_a_record() -> Result
             .contains(&format!(r#"value="{id}:{revision}""#))
     );
     assert!(!queue.text()?.contains(private));
+    assert!(queue.text()?.contains("Export titles"));
+    let selected = format!("{id}:{revision}");
+    let export = editor
+        .post_form(
+            "/admin/articles/actions/export/?q=Saffron&published=false",
+            &[("selected", &selected)],
+        )
+        .await?
+        .expect_status(200);
+    assert_eq!(export.json()?, serde_json::json!([[title, false]]));
+    assert!(!export.text()?.contains(private));
+    writer
+        .post_form(
+            "/admin/articles/actions/export/",
+            &[("selected", &selected)],
+        )
+        .await?
+        .expect_status(403);
+    editor
+        .post_json("/api/articles/actions/export/", serde_json::json!({}))
+        .await?
+        .expect_status(404);
     editor
         .post_form(
             &format!("/admin/articles/{id}/publish/"),

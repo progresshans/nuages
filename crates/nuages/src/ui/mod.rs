@@ -35,6 +35,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("admin_edit_list.html", include_str!("admin_edit_list.html")),
     ("admin_history.html", include_str!("admin_history.html")),
     ("admin_detail.html", include_str!("admin_detail.html")),
+    ("admin_action.html", include_str!("admin_action.html")),
     // Share one form without applying a project's admin override to public lists.
     ("admin_filters.html", include_str!("list_filters.html")),
     ("list_filters.html", include_str!("list_filters.html")),
@@ -166,7 +167,7 @@ impl Renderer {
         let template = self.env.get_template(name).map_err(|_| Error::Internal)?;
         let form;
         let context = match name.strip_prefix("nuages/").unwrap_or(name) {
-            "form.html" => {
+            "form.html" | "admin_action.html" => {
                 form = bind_form(context)?;
                 &form
             }

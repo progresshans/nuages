@@ -1,4 +1,6 @@
 //! An independent confirmation form with one set of fields for both transports.
+#[cfg(feature = "sqlite")]
+mod bounded;
 mod choices;
 mod contracts;
 mod fields;

@@ -56,7 +56,17 @@ pub trait Ordered: Store {
 macro_rules! ordered {
     ($($t:ty),*)=>{$(impl Ordered for $t {type Bound=Self;})*}
 }
-ordered!(i64, String, Date, LocalTime, UtcDateTime);
+ordered!(
+    i16,
+    i32,
+    u16,
+    u32,
+    i64,
+    String,
+    Date,
+    LocalTime,
+    UtcDateTime
+);
 impl<const P: u8, const S: u8> Ordered for Decimal<P, S> {
     type Bound = Self;
 }

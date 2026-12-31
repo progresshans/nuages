@@ -15,6 +15,7 @@
   {% endfor %}
 </nav>
 {% endif %}
+{% if action_message %}<p class="receipt" role="status">{{ action_message }}</p>{% endif %}
 {% if results %}
 <section class="receipt" role="status" aria-labelledby="receipt-title">
   <h2 id="receipt-title">
@@ -116,6 +117,9 @@
   <span>{{ t("select_drafts" if publishing and not generic else "select_records") }}</span>
   {% for option in bulk_options or [none] %}
   <button class="button" type="submit"{% if option %} formaction="{{ option.url|local_url }}"{% endif %}>{{ ui.action_name(true, option) }}{% if option and option.atomic %} · {{ t("atomic") }}{% endif %}</button>
+  {% if option and option.across %}
+  <button class="button secondary" type="submit" name="across" value="1" formaction="{{ option.url|local_url }}">{{ t("all_matching") }} · {{ option.label }}</button>
+  {% endif %}
   {% endfor %}
 </form>
 {% endif %}

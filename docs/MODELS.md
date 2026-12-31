@@ -442,9 +442,8 @@ pub struct Talk {
     pub track: String,
     pub price_usd: Decimal<18, 2>,
     #[column(min = 1)]
-    pub capacity: i64,
-    #[column(min = 0)]
-    pub remaining: i64,
+    pub capacity: u32,
+    pub remaining: u32,
 }
 
 pub fn talk_form() -> Form {
@@ -453,7 +452,7 @@ pub fn talk_form() -> Form {
         .field(Input::for_create(t.title).non_blank())
         .field(Input::for_create(t.track).pattern(r"^[A-Za-z0-9_-]+$"))
         .field(Input::for_create(t.price_usd).non_negative())
-        .field(Input::for_create(t.capacity).json_u32())
+        .field(Input::for_create(t.capacity))
 }
 ```
 
@@ -466,7 +465,7 @@ pub fn talk_form() -> Form {
 | `non_negative()` | 고정 소수점의 음수를 거부한다. `"8"`과 `"8.5"`를 받고 소수 둘째 자리 금액으로 표시할 수 있다. 음수 0·초과 자릿수는 기존 소수 규칙에서도 허용하지 않는다. |
 | `json_u32()` | 정수 열의 모델 최솟값과 0 중 큰 값부터 4,294,967,295까지 받는다. HTML은 정규 십진 표기, JSON은 숫자 토큰을 사용한다. `Values::integer`로 읽거나 `u32`에 역직렬화한다. |
 
-일반 정수 입력은 기존대로 십진 **문자열**이다. 위의 `capacity`처럼 작은 숫자를 받기로 한 경로에만 `json_u32`를 사용한다. `"2"`, `2.0`과 `2e0`은 정수 토큰 `2`와 구분한다. `x-integer-token: true`로 이 요구를 표시한다. 표준 JSON Schema의 `integer`는 수학적으로 정수인 `2.0`도 인정할 수 있다.
+`i64` 입력은 기존대로 십진 **문자열**이다. 모델이 `i16`·`u16`·`i32`·`u32`를 선언하면 [해당 범위의 숫자](MODEL_FIELDS.md#정수의-범위와-저장-열)를 받는다. `i64` 저장 열에서 입력만 32비트 부호 없는 숫자로 제한할 때 `json_u32()`를 사용한다. `"2"`, `2.0`과 `2e0`은 정수 토큰 `2`와 구분한다. `x-integer-token: true`로 이 요구를 표시한다. 표준 JSON Schema의 `integer`는 수학적으로 정수인 `2.0`도 인정할 수 있다.
 
 `Form::json`과 `Form::encoded`는 같은 규칙으로 검증한다. HTML에서는 컨트롤이 보낸 문자열을 해석하고 JSON에서는 누락·빈 문자열·명시적 NULL·숫자·불리언을 구분한다. 예를 들어 `trim`을 켠 필드의 길이와 패턴은 정규화 후 검사한다. 클라이언트가 전송 전 검사를 한다면 `x-trim`부터 반영한다. [실제 HTML 제출과 JSON 요청 비교](../crates/nuages/tests/storage/forms/contracts.rs)
 
