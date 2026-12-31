@@ -120,8 +120,6 @@ impl<M> Controls<'_, M> {
 #[derive(Default)]
 pub(super) struct Inputs<'a> {
     required: Fields,
-    // Keep defaults distinct from an explicit sort or filter on the same field.
-    default_order: Fields,
     search: Option<(&'a str, Vec<Search>)>,
 }
 
@@ -145,17 +143,12 @@ impl Inputs<'_> {
         self.required.extend(fields);
     }
 
-    pub(super) fn clear_default_order(&mut self) {
-        self.default_order.clear();
-    }
-
     // The caller has already checked the actor's access to every input
     // (including sort and the actual search disjunction) before building SQL.
     pub(super) fn row_rule<M: Policy<Site>, Site>(&self) -> Option<super::RowAccess<M>> {
         let rule = super::mask::rule::<M, Site>()?;
         self.required
             .iter()
-            .chain(&self.default_order)
             .copied()
             .chain(
                 self.search
@@ -167,12 +160,7 @@ impl Inputs<'_> {
     }
 
     pub(super) fn permits<M: Model>(&self, row: &M, access: &FieldAccess<M>) -> bool {
-        if !self
-            .required
-            .iter()
-            .chain(&self.default_order)
-            .all(|f| access.permits(f))
-        {
+        if !self.required.iter().all(|f| access.permits(f)) {
             return false;
         }
         let Some((needle, fields)) = &self.search else {
@@ -504,7 +492,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn default_order_inputs(&self, inputs: &mut Inputs<'_>) {
         if M::ROW_ACCESS.is_some() {
             inputs
-                .default_order
+                .required
                 .extend(self.order.iter().map(|term| term.field()));
         }
     }
@@ -539,6 +527,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         } else {
             order
         };
+        self.ordered_query(actor, order)
+    }
+
+    // A record lookup must never evaluate a collection's default sort.
+    // Preserve visibility, membership and explicit caller inputs.
+    pub(super) fn key_query(&self, actor: Option<&Actor>) -> Result<QuerySet<M>> {
+        self.ordered_query(actor, &[Order::new(M::field("id")?, false)?])
+    }
+
+    fn ordered_query(&self, actor: Option<&Actor>, order: &[Order<M>]) -> Result<QuerySet<M>> {
         let access = M::fields(actor);
         let query = QuerySet::new(self.visibility(actor)?);
         for &term in order {
@@ -560,7 +558,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // Only the registered staff label selector can produce a related
         // order here. Regular resource queries still require local keys.
         let mut query = match criteria.order {
-            Some(term) if term.is_related() => self.query(ctx.actor())?.order_by_expr(term),
+            Some(term) if term.is_related() => self.key_query(ctx.actor())?.order_by_expr(term),
             _ => self.query_with_order(ctx.actor(), criteria.order.as_slice())?,
         };
         for filter in criteria.filters {

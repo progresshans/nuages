@@ -162,7 +162,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 {
                     let mut read = super::organization::Read::open(&ctx, member).await?;
                     let row = self
-                        .query(Some(actor))?
+                        .key_query(Some(actor))?
                         .get_on(read.connection(), id)
                         .await?;
                     if !row.allows(actor, Action::Edit) {
@@ -205,7 +205,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                 };
                 let row = self
-                    .query(ctx.actor())?
+                    .key_query(ctx.actor())?
                     .get_on(tx.connection_mut(), id)
                     .await?;
                 let file = media

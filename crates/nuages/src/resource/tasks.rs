@@ -63,7 +63,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceReader for Resource<M, Site> {
             }
             let id = M::Id::from_object_id(*object)?;
             let row = self
-                .query(Some(actor))?
+                .key_query(Some(actor))?
                 .get_on(tx.connection_mut(), id)
                 .await?;
             if row.revision().map(|v| v.get()) != Some(*revision) {
