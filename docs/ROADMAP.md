@@ -6,6 +6,8 @@
 
 **진행 중** · 기준은 [이전 A–D 통합본](https://github.com/progresshans/nuages/tree/5ec4b6d1bca90019f3d3a6a5c37f771f47559d4d)이다. 아래 표는 이번 목표와 완료 판단이며 이전 A–D와 별도다. [비교 근거](RESEARCH.md#모델과-직원-작업-비교) · [채택한 방향](DECISIONS.md#모델과-서비스-실행-규칙) · [설계](ARCHITECTURE.md#필드에서-서비스와-관리자로) · [병렬 통합](DELIVERY.md#모델과-직원-작업의-통합)
 
+**먼저 적용된 기능** · [값 선택과 복수 키](https://github.com/progresshans/nuages/pull/626), [서비스 실행](https://github.com/progresshans/nuages/pull/631), [사용자 저장 함수](https://github.com/progresshans/nuages/pull/643), [관리자 등록](https://github.com/progresshans/nuages/pull/628), [액션](https://github.com/progresshans/nuages/pull/632), [관계 편집](https://github.com/progresshans/nuages/pull/636)은 main에서 사용할 수 있다. [정수](https://github.com/progresshans/nuages/pull/627), [기본 값 타입](https://github.com/progresshans/nuages/pull/629), [입력 검증](https://github.com/progresshans/nuages/pull/635), [기본값](https://github.com/progresshans/nuages/pull/640), [기간별 중복 검사](https://github.com/progresshans/nuages/pull/642), [자동 다대다](https://github.com/progresshans/nuages/pull/630), [일대일](https://github.com/progresshans/nuages/pull/634), [모델 첨부](https://github.com/progresshans/nuages/pull/633)와 [직원 파일 처리](https://github.com/progresshans/nuages/pull/637)도 통합했다. 이 목록은 각 PR이 반영된 범위를 나타낸다. 결합된 서버 DB·기존 데이터와 독립 앱의 검증 상태는 [후보 검사](RELEASE.md)에서 별도로 구분한다.
+
 | 영역 | 완료할 동작 | 앱에서 확인할 결과 |
 | --- | --- | --- |
 | A 조회 | 모델·이름 있는 결과·값 선택에 같은 단건 및 복수 `get`을 적용한다. 스칼라, 튜플, 계산, 단일 관계와 허용된 리소스 열을 해당 조회 범위에서 처리한다. | Supply 또는 Shop에서 정수·UUID, 반복·누락·NULL과 묶음 경계를 확인한다. 키별 조회에서 필터·조직·권한을 잃지 않는다. |

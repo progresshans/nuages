@@ -1,6 +1,6 @@
 //! Each book represents one physical copy. A returned loan remains a receipt.
 //! NULL leaves the active slot free for another loan on all supported DBs.
-use super::book::{Book, librarian};
+use super::book::{BOOKS, Book, librarian};
 use nuages::dto;
 use nuages::prelude::*;
 
@@ -77,13 +77,9 @@ async fn availability(ctx: Context) -> Result<Availability> {
     let book = ctx.path_key::<Book>("id")?;
     ctx.read(async move {
         let actor = Actor::current()?;
-        let published = Command::with(async |db| {
-            db.resource::<Book>("library.books")?
-                .values(|b| b.is_public)
-                .get(book)
-                .await
-        })
-        .await?;
+        let published =
+            Command::with(async |db| BOOKS.read(db)?.values(|b| b.is_public).get(book).await)
+                .await?;
         let current = Loan::filter(|l| l.book.belongs_to(book) & l.active.eq(Some(true)))
             .first()
             .await?;

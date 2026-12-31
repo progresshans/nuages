@@ -479,8 +479,16 @@ async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_s
                 assert_eq!(view.previous().get("notes"), Some(&Value::Null));
                 assert_eq!(view.input().text("reason")?, "revise");
             }
-            view.insert(vec![Draft::LABEL.set(headline.clone())])
+            // App::commands enables ordinary model calls in this request.
+            // Inside the override they would use an independent transaction.
+            assert!(matches!(Draft::count().await, Err(Error::Schema(_))));
+            let draft = view
+                .insert(vec![Draft::LABEL.set(headline.clone())])
                 .await?;
+            assert_eq!(
+                view.one(&Draft::filter(|d| d.id.eq(draft.id))).await?.label,
+                headline
+            );
             view.after_commit(move || {
                 finished.fetch_add(1, Ordering::SeqCst);
             })?;
@@ -499,7 +507,10 @@ async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_s
         .notify_on_update()
         .admin(Admin::at("/admin/posts/"));
     let root = tempfile::tempdir()?;
-    let project = app(entries).model::<Draft>().project(root.path())?;
+    let project = app(entries)
+        .commands()
+        .model::<Draft>()
+        .project(root.path())?;
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let site = project.start().await?;

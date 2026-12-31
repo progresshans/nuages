@@ -35,7 +35,9 @@ impl<M> Default for Writers<M> {
 
 /// One bound write. Only the selected inputs are available, under their
 /// public names. The policy, session and any expected version have already
-/// been checked on the same connection. Keep network I/O out of this scope.
+/// been checked on the same connection. Use the supplied view for all
+/// reads and writes. Opening an independent connection or performing
+/// ambient model operations here fails before pool acquisition.
 pub struct WriteView<M> {
     tx: Transaction,
     actor: Actor,
@@ -200,7 +202,9 @@ impl<M: Model> Writers<M> {
             update: target.map(|(q, id, version)| (q.clone(), id.object_id(), version)),
             request: request.clone(),
         };
-        let saved = handler(view).await?;
+        // The view owns the authorized transaction. Guard both constructing
+        // and polling the callback, including writers called by staff actions.
+        let saved = crate::data::current::borrowed(async { handler(view).await }).await?;
         // An app can keep a receipt from another invocation. It cannot
         // exchange transactions or attach another actor to the audit.
         if !Arc::ptr_eq(&saved.request, &request) {
@@ -225,7 +229,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .is_some();
         self
     }
-    /// Replace the edit handler, leaving actions, delete and uploads intact.
+    /// Replace the edit handler, including edits from staff callbacks.
+    /// Named transitions, deletes and uploads keep their own handlers.
     pub fn on_update<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(WriteView<M>) -> Fut + Send + Sync + 'static,
