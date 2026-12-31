@@ -366,6 +366,7 @@ pub struct Resource<M, Site = ()> {
     pages_from_name: bool,
     api: Option<String>,
     api_from_name: bool,
+    audit: bool,
     admin: Option<Admin<M>>,
     pickers: Vec<picker::Picker>,
     child_plans: Vec<inline::Plan>,
@@ -410,6 +411,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             pages_from_name: false,
             api: None,
             api_from_name: false,
+            audit: false,
             admin: None,
             pickers: vec![],
             child_plans: vec![],
@@ -524,6 +526,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.read_only = true;
         self
     }
+    /// Include changes made through this resource in the transactional
+    /// change log. Other surfaces and direct ORM operations are unaffected.
+    /// Required model auditing and staff permissions are always honored.
+    pub fn audit(mut self) -> Self {
+        self.audit = true;
+        self
+    }
     pub fn action(mut self, action: Action, slug: &'static str, apply: Transition<M>) -> Self {
         self.transitions.push(Operation {
             action,
@@ -557,8 +566,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         M::FIELDS.iter().find(|f| f.kind == Kind::Revision)
     }
 
-    fn audited() -> bool {
-        M::AUDIT_REQUIRED || M::STAFF_PERMISSIONS
+    fn audited(&self) -> bool {
+        self.audit || M::AUDIT_REQUIRED || M::STAFF_PERMISSIONS
     }
 
     fn admin_allows(&self, actor: Option<&Actor>) -> bool {
@@ -620,7 +629,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if admin.label.is_some_and(|s| s.trim().is_empty()) {
                 return Err(fail("admin labels need visible text"));
             }
-            if admin.history && !Self::audited() {
+            if admin.history && !self.audited() {
                 return Err(fail("admin history requires an audited model"));
             }
             if !self.admin_writable() && (!admin.actions.is_empty() || !admin.bulk.is_empty()) {
@@ -728,7 +737,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         parent: Option<&'static str>,
     ) -> Result<()> {
         self.validate(embedded)?;
+        // Deleting an attachment owner must retire its data in the same
+        // transaction. Direct storage deletes cannot execute resource hooks.
+        #[cfg(feature = "files")]
+        if registry.independent && !self.attachments.is_empty() {
+            return Err(Error::Schema(
+                "attachment owners require App::mount for transactional cleanup".into(),
+            ));
+        }
+        if registry.independent && self.has_cover() {
+            return Err(Error::Schema(
+                "cover owners require App::mount for transactional cleanup".into(),
+            ));
+        }
         registry.mount::<M, Site>()?;
+        registry.resource_audit |= self.audited();
         let root = self.register_organization(registry, embedded, parent)?;
         if M::FIELDS
             .iter()

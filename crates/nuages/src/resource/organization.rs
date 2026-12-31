@@ -139,7 +139,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .as_ref()
                 .ok_or_else(invalid)?
                 .register(registry)?;
-            if Self::audited() {
+            if self.audited() {
                 registry.require_audit_scopes();
             }
         }

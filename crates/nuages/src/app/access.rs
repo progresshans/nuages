@@ -31,7 +31,7 @@ impl Registry {
     pub(super) fn resolve_storage(&mut self, issues: &mut Vec<Check>) -> Result<()> {
         let mut first = None;
         for (name, m) in &self.models {
-            let direct = m.policy_site.is_none() && !m.audit;
+            let direct = !m.protected && !m.audit;
             for field in m.fields {
                 let rule = match field.on_delete {
                     Some(OnDelete::Cascade) => "Cascade",
@@ -46,7 +46,7 @@ impl Registry {
                 let (code, reason, hint) = if !direct {
                     (
                         "nuages.model.restrict_delete",
-                        "A mounted or audited child requires Restrict.",
+                        "A protected or audited child requires Restrict.",
                         "Use Restrict and change dependents through their policy and audit before deleting the parent.",
                     )
                 } else if image_cascade {
@@ -81,7 +81,7 @@ impl Registry {
 
 impl Project {
     /// Whether this project accepts raw transaction operations for M.
-    /// A mounted or audited model requires its authorized entry point.
+    /// A protected or audit-required model needs its authorized entry point.
     pub fn has_direct_access<M: Model>(&self) -> bool {
         self.definition.storage.direct.contains(&TypeId::of::<M>())
     }

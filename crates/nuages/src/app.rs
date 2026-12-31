@@ -87,6 +87,7 @@ struct ModelPlan {
     rust_name: &'static str,
     projectable: &'static [&'static str],
     policy_site: Option<(TypeId, Registration)>,
+    protected: bool,
     staff_permissions: bool,
     explicit_model: Option<Registration>,
     reports: std::collections::BTreeSet<&'static str>,
@@ -142,6 +143,10 @@ pub(crate) struct Registry {
     #[cfg(feature = "files")]
     pub files: crate::attachments::Config,
     pub commands: bool,
+    // Only in effect during synchronous installation of an independent
+    // resource tree. A later protected mount can always tighten access.
+    pub independent: bool,
+    pub resource_audit: bool,
     audit_scopes: bool,
     #[cfg(feature = "images")]
     pub image_options: HashMap<&'static str, crate::ImageOptions>,

@@ -78,7 +78,7 @@ impl<M: Policy<Site>, Site: 'static> Entry for Resource<M, Site> {
                 add,
                 grants,
                 pages: self.admin_links(ctx)?,
-                history: admin.history && Self::audited(),
+                history: admin.history && self.audited(),
             }))
         })
     }

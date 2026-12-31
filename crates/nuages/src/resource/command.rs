@@ -514,7 +514,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     // Compare the locked row against the actual stored values,
                     // including when a browser submits every control.
                     let mut fields = Vec::new();
-                    if Self::audited() {
+                    if self.audited() {
                         for field in submitted {
                             if current.value(field) != updated.value(field) {
                                 fields.push(field.name);
@@ -545,7 +545,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             fields: &fields,
             revision: rev.map(|n| n.get()),
         }
-        .record(tx.connection_mut(), Self::audited(), notify, audit_scope)
+        .record(tx.connection_mut(), self.audited(), notify, audit_scope)
         .await?;
         for &(event, task) in &self.tasks {
             if event.name() == action {
