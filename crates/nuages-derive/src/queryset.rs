@@ -102,7 +102,7 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
                 member.output = syn::parse_quote!(-> #selected);
                 let output = &signature.output;
                 (
-                    quote!(#member where Self: #runtime::data::named_read::NamedRead<#model> #body),
+                    quote!(#member where Self: #runtime::named_read::NamedRead<#model> #body),
                     quote!(#output),
                 )
             }
@@ -118,7 +118,7 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
                 let member = if matches!(operation, Operation::Aggregate) {
                     quote! {
                         fn #function(#parameters) #future
-                            where Self: #runtime::data::named_read::NamedRead<#model>
+                            where Self: #runtime::named_read::NamedRead<#model>
                         { async move #body }
                     }
                 } else {
