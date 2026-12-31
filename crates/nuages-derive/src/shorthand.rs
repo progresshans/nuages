@@ -193,12 +193,34 @@ impl Projection {
                 #(#attrs)* #rename #vis #output: ()
             })?;
             let options = super::named::Options::shorthand(&mut field, relation.as_ref())?;
+            let mut wire = None;
+            let mut attributes = Vec::new();
+            for attr in field.attrs {
+                if attr.path().is_ident("projection") {
+                    if !sharing.dto || !options.display {
+                        return Err(Error::new_spanned(
+                            &attr,
+                            "wire requires a displayed DTO field",
+                        ));
+                    }
+                    attr.parse_nested_meta(|meta| {
+                        if !meta.path.is_ident("wire") || wire.is_some() {
+                            return Err(meta.error("expected a single wire = SchemaType"));
+                        }
+                        wire = Some(meta.value()?.parse::<Type>()?);
+                        Ok(())
+                    })?;
+                } else {
+                    attributes.push(attr);
+                }
+            }
+            field.attrs = attributes;
             let related = options.one.is_some() || options.many.is_some();
             if sharing.read || sharing.dto {
-                if related {
+                if related && sharing.read {
                     return Err(Error::new_spanned(
                         output,
-                        "shared projections require local scalar fields",
+                        "a resource read schema requires local scalar fields; use projection(dto) for a nested result and bind the resource's nested policy explicitly",
                     ));
                 }
                 if sharing.read && (options.column.is_some() || options.display) {
@@ -220,6 +242,8 @@ impl Projection {
                     column: column.clone(),
                     output: output.clone(),
                     display: options.display,
+                    relation: relation.clone(),
+                    wire,
                 });
             }
             let mut slot = None;
@@ -309,6 +333,8 @@ struct ResponseField {
     column: Ident,
     output: Ident,
     display: bool,
+    relation: Option<Type>,
+    wire: Option<Type>,
 }
 
 #[derive(Default)]
@@ -348,10 +374,26 @@ impl Sharing {
         }
         let selected = fields
             .iter()
-            .map(|f| descriptor(rt, model, &f.column, true))
+            .filter(|f| f.relation.is_none())
+            .map(|f| {
+                if self.read {
+                    return descriptor(rt, model, &f.column, true);
+                }
+                // DTO-only reads can be backed by a storage model without a
+                // resource schema. Slots exist only for projectable columns;
+                // require one even for display and wire-schema overrides.
+                let id = &f.column;
+                quote_spanned! {id.span()=> {
+                    let index = <<#model as #rt::HasColumns>::Columns>::#id;
+                    let field = &<#model as #rt::Model>::FIELDS[index];
+                    assert!(!field.kind.is_ref(), "a DTO relation needs a nested result type");
+                    assert!(field.readable || !<#model as #rt::Model>::READ_ALL,
+                        "read_all did not expose this DTO field");
+                    field
+                }}
+            })
             .collect::<Vec<_>>();
-        // Both opt-ins use the same checked descriptors, even when the
-        // projection is shared between a resource and a custom response.
+        // Shared responses also meet the resource's field constraints.
         let read = self.read.then(|| {
             let positions = (0..selected.len())
                 .map(|i| quote!(__NUAGES_FIELDS[#i]))
@@ -363,10 +405,31 @@ impl Sharing {
             let dto = quote!(#rt::projection_dto);
             let len = fields.len();
             let outputs: Vec<_> = fields.iter().map(|field| &field.output).collect();
-            let schema = fields.iter().enumerate().map(|(i, field)| {
+            let mut index = 0usize;
+            let schema = fields.iter().map(|field| {
                 let name = &field.output;
-                let display = field.display;
-                quote!((__NUAGES_FIELDS[#i], stringify!(#name), #display))
+                let value = if let Some(ty) = &field.relation {
+                    quote!(#dto::nested::<#ty>(__generator))
+                } else {
+                    let display = field.display;
+                    let i = index;
+                    index += 1;
+                    if let Some(ty) = &field.wire {
+                        quote!(#dto::nested::<#ty>(__generator))
+                    } else {
+                        quote!(#dto::scalar(__NUAGES_FIELDS[#i], #display))
+                    }
+                };
+                quote!((stringify!(#name), #value))
+            });
+            let values = fields.iter().map(|field| {
+                let name = &field.output;
+                if field.relation.is_some() {
+                    // Serialize the typed child result, never the parent's FK.
+                    quote!(&self.#name)
+                } else {
+                    quote!(&#rt::Store::json(&self.#name))
+                }
             });
             quote! {
                 impl #dto::Serialize for #name {
@@ -375,7 +438,7 @@ impl Sharing {
                         let mut record = serializer.serialize_struct(stringify!(#name), #len)?;
                         #(
                             #dto::SerializeStruct::serialize_field(
-                                &mut record, stringify!(#outputs), &#rt::Store::json(&self.#outputs),
+                                &mut record, stringify!(#outputs), #values,
                             )?;
                         )*
                         #dto::SerializeStruct::end(record)
@@ -388,8 +451,8 @@ impl Sharing {
                     fn schema_id() -> ::std::borrow::Cow<'static, str> {
                         concat!(module_path!(), "::", stringify!(#name)).into()
                     }
-                    fn json_schema(_: &mut #dto::SchemaGenerator) -> #dto::Schema {
-                        #dto::schema(&[#(#schema),*])
+                    fn json_schema(__generator: &mut #dto::SchemaGenerator) -> #dto::Schema {
+                        #dto::schema([#(#schema),*])
                     }
                 }
             }
