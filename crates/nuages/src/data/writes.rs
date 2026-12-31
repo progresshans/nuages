@@ -8,7 +8,8 @@ use crate::{Error, Result};
 use std::collections::HashMap;
 
 /// A lock plan built from an unrestricted or filtered storage query. Execute
-/// it inside [super::atomic], [super::Transaction::run] or [crate::Command::run].
+/// it inside [super::atomic()], a function marked with [attribute@super::atomic],
+/// [super::Transaction::run] or [crate::Command::run].
 /// The caller keeps the lock until the surrounding transaction finishes.
 ///
 /// ```no_run

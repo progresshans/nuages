@@ -17,6 +17,7 @@ on:
           - packages
           - apps
           - interfaces
+          - rustdoc
 
 permissions:
   contents: read
@@ -142,7 +143,7 @@ jobs:
           python3 -B dev/standalone.py --bundle "$RUNNER_TEMP/bundle"
 
   interfaces:
-    if: inputs.scope == 'interfaces' || inputs.scope == 'release'
+    if: inputs.scope == 'interfaces' || inputs.scope == 'release' || inputs.scope == 'rustdoc'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -151,12 +152,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Build default application descriptions together
+      - name: Record the interface source and toolchain
         run: |
           git rev-parse HEAD
           rustc -vV
+      - name: Build default application descriptions together
+        if: inputs.scope != 'rustdoc'
+        run: |
           cargo build --locked --profile verify -p board -p shop -p agenda -p supply --bins --example order_requests
       - name: Check five selected client contracts and the browser build
+        if: inputs.scope != 'rustdoc'
         working-directory: examples/react
         shell: bash
         run: |
