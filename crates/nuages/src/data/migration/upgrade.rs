@@ -483,7 +483,11 @@ fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column>
             && table.column(name)?.kind == Kind::UtcDateTime)
         && matches!(
             table.column(name)?.kind,
-            Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
+            Kind::Date
+                | Kind::LocalTime
+                | Kind::UtcDateTime
+                | Kind::Decimal { .. }
+                | Kind::WideDecimal { .. }
         )
     {
         return scalar(table, name);

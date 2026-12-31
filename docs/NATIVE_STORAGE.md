@@ -146,6 +146,8 @@ cargo run -p books --example quote_prices -- migrations backfill status library.
 - 금액은 정수 단위로 대조한다. 목적지에 이미 다른 값이 있으면 해당 구간을 롤백하고 키를 보고한다. MySQL 날짜 범위에 맞지 않는 값도 기록 전에 거절한다. 이력이나 변환 지문이 바뀌었을 때는 원인을 확인하고 처음부터 다시 대사한다.
 - 체크포인트는 완료를 보증하지 않는다. 기존 쓰기 프로세스를 모두 내리고 이중 쓰기도 잠시 멈춘 뒤에 `both` 버전에서 다시 전체 `status`를 확인한다. `pending`과 `mismatched`가 0이고 `complete`가 참이어야 한다. 차이가 있으면 해당 키와 원래 업무 결정을 확인하고 승인된 정정 작업으로 일치시킨다. 복사는 이미 저장한 값을 덮어쓰지 않는다.
 
+`WideDecimal<P, S>`도 같은 P와 S를 선언한 두 열 사이에서 양방향으로 옮길 수 있다. 예를 들어 필수 `quoted: WideDecimal<38, 30>`과 `#[column(native)] booked: Option<WideDecimal<38, 30>>`를 함께 쓰는 동안에는 `Backfill::copy::<Prices>("quoted", "booked")`로 구간을 나눠 복사한다. 쓰기를 중지한 상태에서는 `DataMigration::convert`로 같은 변환을 한 트랜잭션에 기록할 수도 있다. [양방향 이전 검사](../crates/nuages/src/data/migration/catalog/tests/managed/wide.rs)에서는 마지막 소수 자리만 다른 기존 값도 충돌로 판정하고, 정정 후 재개해 원본과 결과를 대조한다. MySQL에서는 네이티브 열의 S가 30 이하여야 한다.
+
 다음 버전에서는 **전체 대사를 통과한 뒤에만** `native_price`를 필수로 바꾼다. `--nullability`의 방향은 선언과 같아야 한다. `required`는 필수, `optional`은 선택이다. 이 옵션은 이력을 작성한다. 독립된 값 대사나 쓰기 중지를 대신하지 않는다.
 
 ```sh

@@ -30,6 +30,7 @@ impl Operation {
                     | Kind::LocalTime
                     | Kind::UtcDateTime
                     | Kind::Decimal { .. }
+                    | Kind::WideDecimal { .. }
             )
         {
             return Err(Error::Schema(format!(
@@ -66,8 +67,8 @@ impl Operation {
                 } else {
                     source_units.clone()
                 };
-                // Reconcile on signed units, not display text or an implicit
-                // floating point conversion. NULL targets stay pending.
+                // Reconcile in portable units (including a wide decimal's
+                // exact ordinal). NULL targets stay pending.
                 let different = format!(
                     "({target} IS NOT NULL AND ({target_units} IS NULL OR {target_units}<>{source_units}))"
                 );
