@@ -99,13 +99,15 @@ async fn receive(ctx: Context, values: Values) -> Result<Response> {
 }
 
 async fn inbox(ctx: &Context) -> Result<Page<Message>> {
-    ctx.read(async |db| {
-        if !editor(db.actor()) {
+    ctx.read(async {
+        let user = Actor::current()?;
+        if !editor(&user) {
             return Err(Error::Forbidden);
         }
         Inquiry::query()
             .order_by(|i| i.id)
-            .page_as::<Message>(db, ctx.page()?, 20)
+            .select::<Message>()
+            .page((ctx.page()?, 20))
             .await
     })
     .await

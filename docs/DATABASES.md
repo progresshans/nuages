@@ -263,7 +263,8 @@ async fn reserve(app: &Application, id: Key<Bin>) -> Result<i64> {
 
 - 작업 함수 안에서 현재 트랜잭션의 PostgreSQL `40P01`·`40001` 또는 MySQL `1213`을 확인하고 해당 오류를 반환해야 한다. 전체 롤백까지 성공한 경우에만 새 트랜잭션에서 처음부터 반복한다. 중첩 저장점에서 발생한 교착도 같은 기준이다. [PostgreSQL 직렬화 오류](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html) · [InnoDB 롤백 범위](https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html)
 - 성공하면 프레임워크가 커밋한다. 실패한 시도의 `after_commit` 콜백은 버린다. 네트워크 호출과 파일 저장처럼 롤백할 수 없는 부작용을 함수 안에 두지 않는다. 다른 서비스가 받아야 할 일은 같은 트랜잭션에 이벤트로 남긴다.
-- 요청에서는 `ctx.retry_command(policy, async move |cmd| { ... })`, 운영 명령에서는 `app.retry_command(user, policy, ...)`를 사용한다. 매번 현재 계정을 검증한다. 회원 자격, 조직과 업무 권한 검사는 함수 안에서 반복한다. [실제 주문](../examples/shop/src/routes.rs)
+- 모델 메서드로 작성한 서비스는 `retry_atomic(policy, async move || place_order(&input).await)`처럼 시도마다 새로 실행할 함수를 전달한다. [실제 주문](../examples/shop/src/routes/checkout.rs)은 계정·조직·구매 권한을 매번 다시 확인하고 재고를 잠근다. 현재 앱에서 새 트랜잭션으로 시작하므로 이미 열린 트랜잭션 안에서는 재시도를 시작할 수 없다. 읽기 전용 요청도 거절한다.
+- 명령을 직접 받는 기존 함수는 요청에서 `ctx.retry_command(policy, async move |cmd| { ... })`, 운영 도구에서 `app.retry_command(user, policy, ...)`를 쓴다. 로컬의 `app.retry_transaction`은 인증 없이 저장 트랜잭션을 빌려 준다. 빌린 동안에는 해당 명령이나 트랜잭션으로만 조회한다. 별도 연결을 얻거나 모델 이름으로 같은 연결을 동시에 빌릴 수 없다.
 - SQLite 쓰기 대기, 풀 획득 실패, 일반 잠금 충돌, 앱에서 직접 반환한 `Unavailable`, 재고 부족과 버전 충돌은 자동 재시도하지 않는다. 취소, 시간 초과와 커밋 오류도 그대로 반환한다. [교착 재현과 재시도 검사](../crates/nuages/tests/storage/nested/retry.rs)
 
 ### 결과 불명과 외부 부작용

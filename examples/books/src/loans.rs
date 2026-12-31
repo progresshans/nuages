@@ -55,6 +55,14 @@ struct Availability {
 }
 
 impl Loan {
+    async fn record(&self, action: &str, fields: &[&str]) -> Result<()> {
+        Command::with(async |cmd| {
+            cmd.record(self.id, action, fields, self.version.get(), false)
+                .await
+        })
+        .await
+    }
+
     fn receipt(&self) -> LoanReceipt {
         LoanReceipt {
             id: self.id,
@@ -67,54 +75,54 @@ impl Loan {
 
 async fn availability(ctx: Context) -> Result<Availability> {
     let book = ctx.path_key::<Book>("id")?;
-    let (available, loan) = ctx
-        .read(async move |db| {
-            let item = db.resource::<Book>("library.books")?.get(book).await?;
-            let active = Loan::filter(|l| l.book.belongs_to(book).and(l.active.eq(Some(true))));
-            let current = db.first(&active).await?;
-            let available = item["is_public"] == true && current.is_none();
-            let loan = current
-                .filter(|row| {
-                    librarian(db.actor()) || Some(row.reader.id()) == db.actor().key_for::<User>()
-                })
-                .map(|row| row.receipt());
-            Ok((available, loan))
+    ctx.read(async move {
+        let actor = Actor::current()?;
+        let published = Command::with(async |db| {
+            db.resource::<Book>("library.books")?
+                .values(|b| b.is_public)
+                .get(book)
+                .await
         })
         .await?;
-    Ok(Availability { available, loan })
+        let current = Loan::filter(|l| l.book.belongs_to(book) & l.active.eq(Some(true)))
+            .first()
+            .await?;
+        let available = published && current.is_none();
+        let loan = current
+            .filter(|row| librarian(&actor) || Some(row.reader.id()) == actor.key_for::<User>())
+            .map(|row| row.receipt());
+        Ok(Availability { available, loan })
+    })
+    .await
 }
 
 async fn borrow(ctx: Context, _: super::Empty) -> Result<dto::Creation<LoanReceipt>> {
     let book = ctx.path_key::<Book>("id")?;
-    let (receipt, created) = ctx
-        .retry_command(TransactionRetry::max_retries(2), async move |cmd| {
-            let reader = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
-            Book::require_visible(cmd, book, Book::IS_PUBLIC.eq(true)).await?;
-            let (loan, created) = cmd
-                .get_or_create(
-                    [Loan::BOOK.set(Ref::new(book)), Loan::ACTIVE.set(Some(true))],
-                    [
-                        Loan::READER.set(Ref::new(reader)),
-                        Loan::BORROWED_AT.set(UtcDateTime::now()?),
-                    ],
-                )
-                .await?;
-            if loan.reader.id() != reader {
-                return Err(Error::Conflict("already_on_loan"));
-            }
-            if created {
-                cmd.record(
-                    loan.id,
-                    "borrow",
-                    &["book", "reader", "borrowed_at", "active"],
-                    loan.version.get(),
-                    false,
-                )
-                .await?;
-            }
-            Ok((loan.receipt(), created))
-        })
+    ctx.require_user()?;
+    let (receipt, created) = retry_atomic(TransactionRetry::max_retries(2), async move || {
+        let reader = Actor::current()?
+            .key_for::<User>()
+            .ok_or(Error::Forbidden)?;
+        Command::with(async |cmd| Book::require_visible(cmd, book, Book::IS_PUBLIC.eq(true)).await)
+            .await?;
+        let (loan, created) = Loan::get_or_create(
+            [Loan::BOOK.set(Ref::new(book)), Loan::ACTIVE.set(Some(true))],
+            [
+                Loan::READER.set(Ref::new(reader)),
+                Loan::BORROWED_AT.set(UtcDateTime::now()?),
+            ],
+        )
         .await?;
+        if loan.reader.id() != reader {
+            return Err(Error::Conflict("already_on_loan"));
+        }
+        if created {
+            loan.record("borrow", &["book", "reader", "borrowed_at", "active"])
+                .await?;
+        }
+        Ok((loan.receipt(), created))
+    })
+    .await?;
     Ok(if created {
         dto::Creation::Created(receipt)
     } else {
@@ -125,19 +133,24 @@ async fn borrow(ctx: Context, _: super::Empty) -> Result<dto::Creation<LoanRecei
 async fn give_back(ctx: Context, _: super::Empty) -> Result<LoanReceipt> {
     let book = ctx.path_key::<Book>("id")?;
     let id = ctx.path_key::<Loan>("loan")?;
-    let mut cmd = ctx.command().await?;
+    ctx.require_user()?;
+    return_loan(book, id).await
+}
+
+#[atomic]
+async fn return_loan(book: Key<Book>, id: Key<Loan>) -> Result<LoanReceipt> {
+    let actor = Actor::current()?;
     // A borrower can always return their receipt after the owner hides a
     // book. Neither its title nor another reader's records are exposed.
     let mut loans = Loan::filter(|l| l.book.belongs_to(book));
-    if !librarian(cmd.actor()) {
-        let reader = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
+    if !librarian(&actor) {
+        let reader = actor.key_for::<User>().ok_or(Error::Forbidden)?;
         loans = loans.filter(|l| l.reader.belongs_to(reader));
     }
-    let mut row = cmd.lock(&loans, id).await?;
+    let mut row = loans.clone().for_update().get(id).await?;
     if row.returned_at.is_none() {
-        row = cmd
+        row = loans
             .update(
-                &loans,
                 id,
                 Some(row.version),
                 vec![
@@ -146,15 +159,7 @@ async fn give_back(ctx: Context, _: super::Empty) -> Result<LoanReceipt> {
                 ],
             )
             .await?;
-        cmd.record(
-            row.id,
-            "return",
-            &["returned_at", "active"],
-            row.version.get(),
-            false,
-        )
-        .await?;
+        row.record("return", &["returned_at", "active"]).await?;
     }
-    cmd.commit().await?;
     Ok(row.receipt())
 }
