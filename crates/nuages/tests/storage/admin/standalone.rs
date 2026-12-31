@@ -1,5 +1,6 @@
 //! End-to-end staff editor with the ordinary storage model and no Policy.
 mod operations;
+mod references;
 use super::start;
 use nuages::prelude::*;
 

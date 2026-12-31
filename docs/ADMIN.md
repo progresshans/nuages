@@ -68,6 +68,23 @@ site.register::<Item>()
 
 조회·수정 권한을 가진 직원이 현재 페이지에서 선택한 행에만 적용한다. 전송한 각 버전을 확인하고 수정 및 이력 저장을 한 트랜잭션으로 묶는다. 비공개 열 위조, 오래된 버전, 이력 저장 실패 시 일부만 반영되지 않는다. [격리된 테스트](../crates/nuages/tests/storage/admin/standalone/operations.rs)에서는 `App::test()`가 반환한 앱의 `staff::<Item>("operator", &[Permission::View, Permission::Change])`로 실제 로그인과 저장을 확인한다.
 
+### 분류 이름으로 상품 검색
+
+```rust
+site.register::<Product>()
+    .at("/desk/")
+    .list(|p| (p.id, p.title))
+    .search(|p| p.title)
+    .related(|p| p.category.name);
+site.register::<Category>().list(|c| c.name);
+```
+
+`related`는 목록과 상세에 분류 이름을 추가한다. `?q=Books`는 제목 또는 분류 이름에서 문자열을 찾고 `?category=Books`는 분류 이름 전체를 비교한다. `?sort=category`와 `?sort=-category`는 이름으로 정렬한다. SQL에서 조건과 순서를 적용하고 페이지가 결정된 뒤 그 페이지의 고유 분류 키를 묶어 표시할 이름을 읽는다. 분류가 없는 상품도 목록에 남는다.
+
+편집기 두 개를 등록한 뒤 각 모델에 조회 권한을 부여한다. 두 권한 중 하나라도 없으면 목록·검색·필터·정렬·상세를 포함한 해당 상품 관리 화면 전체가 열리지 않는다. 참조한 열을 대상 편집기 목록에서 제외하거나 비공개 필드를 지정하면 구성 단계에서 거부한다. 등록 순서는 자유롭다.
+
+이 선언은 한 외래키로 도달하는 일반 문자열 열을 사용한다. 관계 선택 입력을 추가하거나 JSON API의 필드를 바꾸지 않는다. 조직, 동적 행 정책이나 선택 가능한 대상 목록이 필요하면 기존 `Resource`의 `membership`, `nested`와 `picker`를 사용한다. [권한 회수와 일괄 읽기 검증](../crates/nuages/tests/storage/admin/standalone/references.rs)
+
 ### 권한과 변경 이력
 
 직원 자격과 모델 작업 권한은 따로 부여한다. 직원 등록만으로는 모델에 접근할 수 없다. 예를 들어 기존 직원에게 조회와 수정만 허용하려면 다음을 실행한다.

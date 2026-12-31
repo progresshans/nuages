@@ -1,5 +1,6 @@
 //! Per-application staff surfaces. The editor never installs a public API,
 //! selects the model's public policy, or registers a second storage model.
+mod references;
 use super::{Admin, Permission, Policy, Resource};
 use crate::{
     App, Error, Result,
@@ -10,9 +11,12 @@ use crate::{
         RecordKey, Revision, Row, Selection, TextRule, UuidKey,
     },
 };
+pub(super) use references::Reference;
 use std::marker::PhantomData;
 
 pub(super) struct Owner {
+    pub model: std::any::TypeId,
+    pub references: Vec<Reference>,
     pub register: fn(&mut Registry) -> Result<()>,
     #[cfg(feature = "cache")]
     pub invalidate: fn(&mut crate::data::Transaction),
@@ -115,6 +119,7 @@ struct Options {
     filters: Fields,
     sortable: Fields,
     order: Vec<Order<()>>,
+    references: Vec<Result<Reference>>,
     read_only: bool,
     history_names: bool,
     page_size: Option<u32>,
@@ -327,6 +332,8 @@ where
         }
         let mut resource = resource.admin(admin);
         resource.standalone = Some(Owner {
+            model: std::any::TypeId::of::<M>(),
+            references: options.references.into_iter().collect::<Result<_>>()?,
             register: Registry::standalone_admin::<M>,
             #[cfg(feature = "cache")]
             invalidate: crate::data::Transaction::cache_changed::<M>,
