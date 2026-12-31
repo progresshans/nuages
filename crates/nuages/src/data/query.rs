@@ -41,7 +41,7 @@ use crate::{
 };
 
 mod change;
-mod clock;
+pub(super) mod clock;
 pub use change::JsonLookup;
 use change::Node;
 pub use change::{SqlFunction, ValueExpr};

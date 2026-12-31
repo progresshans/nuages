@@ -80,6 +80,46 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         .await?;
     assert_eq!(after.created, one.created);
     assert!(after.changed >= instant);
+    // Both ends are regular MySQL groups. A collision in the middle can
+    // refresh that group's recovery writes, never the rest of the batch.
+    for (batch, conflict) in [(10, false), (11, true)] {
+        let rows = (0..400)
+            .map(|index| {
+                if conflict && index == 200 {
+                    row("one", batch)
+                } else {
+                    row(&format!("group-{batch}-{index:03}"), batch)
+                }
+            })
+            .collect();
+        assert_eq!(
+            tx.insert_many_on_conflict(rows, Log::CODE, OnConflict::Update)
+                .await?,
+            400
+        );
+        let inserted = tx
+            .all(
+                &Log::filter(|l| l.code.starts_with(&format!("group-{batch}-")))
+                    .order_by(|l| l.code.asc()),
+            )
+            .await?;
+        assert_eq!(inserted.len(), if conflict { 399 } else { 400 });
+        assert_eq!(
+            inserted.first().unwrap().created,
+            inserted.last().unwrap().created
+        );
+        assert!(inserted.iter().all(|log| log.created == log.changed));
+        if conflict {
+            let replaced = tx.get(&all, one.id).await?;
+            assert_eq!((replaced.amount, replaced.created), (batch, one.created));
+        } else {
+            assert!(
+                inserted
+                    .iter()
+                    .all(|log| log.created == inserted[0].created)
+            );
+        }
+    }
     tx.commit().await?;
 
     // Explicit storage assignments must fail even on filtered writes that

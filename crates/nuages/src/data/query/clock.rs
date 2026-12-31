@@ -5,10 +5,10 @@ use super::{Assignment, Dialect, Model, Node, PhantomData, Result, Sql, Store, b
 use crate::data::{AutoTimestamp, UtcDateTime};
 
 #[derive(Clone, Copy)]
-pub(super) struct WriteTime(Option<UtcDateTime>);
+pub(in crate::data) struct WriteTime(Option<UtcDateTime>);
 
 impl WriteTime {
-    pub(super) fn creation<M: Model>() -> Result<Self> {
+    pub(in crate::data) fn creation<M: Model>() -> Result<Self> {
         Ok(Self(
             M::FIELDS
                 .iter()
