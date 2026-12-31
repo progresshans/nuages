@@ -157,6 +157,15 @@ impl Column {
                 "{name} INTEGER DEFAULT 1 CHECK ({name} BETWEEN 1 AND {})",
                 Revision::MAX
             ),
+            Kind::WideDecimal { precision, scale } => {
+                let base = super::super::wide::offset(precision, scale)? as u128;
+                let width = usize::from(precision) + 1;
+                let zero = "0".repeat(width);
+                let end = base * 2;
+                format!(
+                    "{name} TEXT COLLATE BINARY CHECK (length({name}) = {width} AND instr({name},char(0)) = 0 AND {name} NOT GLOB '*[^0-9]*' AND {name} > '{zero}' AND {name} < '{end}')"
+                )
+            }
             Kind::Pg(_) => {
                 return Err(Error::Schema(
                     crate::data::postgres::REQUIRES_POSTGRES.into(),
@@ -633,6 +642,14 @@ impl Table {
                     "{}.{}: document and blob uniqueness is not supported",
                     self.name, column.name
                 )));
+            }
+            if let Kind::WideDecimal { precision, scale } = column.kind {
+                super::super::wide::offset(precision, scale).map_err(|_| {
+                    Error::Schema(format!(
+                        "{}.{} needs 1..=38 digits and scale <= precision",
+                        self.name, column.name
+                    ))
+                })?;
             }
             if let Kind::Decimal { precision, scale } = column.kind
                 && column.kind.encoded_range().is_err()

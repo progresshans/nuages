@@ -8,7 +8,7 @@ compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 extern crate self as nuages;
 mod db;
 mod deadline;
-pub use data::{Binary, Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+pub use data::{Binary, Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid, WideDecimal};
 pub use data::{Deferred, FetchMode, QuerySet, atomic};
 pub use data::{FileChoices, FilePath};
 pub use data::{PgArray, PgRange};
@@ -127,7 +127,7 @@ pub mod prelude {
     pub use crate::{
         AttachedFile, Attachment, AttachmentRef, AttachmentStream, File, FileField, FileStorage,
     };
-    pub use crate::{Binary, Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+    pub use crate::{Binary, Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid, WideDecimal};
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{ChildWrites, RelationView, TaskRetry, TransactionRetry};
