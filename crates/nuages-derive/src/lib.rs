@@ -567,7 +567,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `help`, `blank`, `editable`, `validate`, `error_messages`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `unique_for_date`, `unique_for_month`, `unique_for_year`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Use a field attribute such as `max_len`, `default` or `on_delete`. Multi-field constraints belong to #[model(...)]"
                     ))),
                 }
                 Ok(())
