@@ -780,6 +780,10 @@ impl Form {
                 }
             } else if input.required {
                 errors.push(f.input_error(FieldError::new(f.name, "required")))
+            } else if let Some((source, InputUse::Create(_))) = input.source
+                && let Some(error) = source.check_null(f.name, input.validator)
+            {
+                errors.push(error);
             }
         }
     }
@@ -844,9 +848,9 @@ impl Form {
                         // A submitted blank may override a nonempty default.
                         // Likewise a nullable default can be cleared explicitly.
                         (v.is_null()
-                            && !input.source.is_some_and(|(source, _)| {
-                                source.default.is_some() || source.literal_default.is_some()
-                            }))
+                            && !input
+                                .source
+                                .is_some_and(|(source, _)| !source.implicit_null()))
                             || (v == "" && !f.allows_blank())
                             || v.as_array().is_some_and(Vec::is_empty)
                             || (!f.nullable && f.kind == Kind::Bool && v == false)
