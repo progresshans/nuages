@@ -39,6 +39,8 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 
 ## 상품별 재고 이동 읽기
 
+[입출고 내역](src/inventory/movements.rs)은 권한이 있는 재고 조회와 이동 내역을 같은 스냅샷에서 읽고, `Page<MovementLine>`을 기존 응답의 최상위 필드로 펼친다. [스캐너](src/stock_check.rs)는 조회한 열을 `Vec<Option<Scan>>`으로 반환한다. 두 경로 모두 `Route::get_typed`가 반환 타입으로 응답 명세를 생성한다. 기존 URL과 십진 문자열, 비어 있는 자리의 `null`은 그대로다.
+
 기존 매장은 새 서버를 시작하기 전에 백업하고 `migrations make`, `migrations plan`, `migrations apply`로 `supply_movement`와 `supply_stock_operation`을 추가한다. 기존 상품의 현재 수량과 새 상품의 최초 수량은 기초 재고다. [기존 품번 이전 검사](tests/restock/rename.rs)처럼 저장된 수량은 유지하며 당시 입출고 내역을 추정해서 채우지 않는다.
 
 [재고 변경 처리](src/inventory/movements.rs)는 상품을 잠근 뒤 `view.previous().integer("on_hand")?`와 새 수량을 비교한다. 재고 변경 권한이 있는 직원이 API, 관리자 상세 화면 또는 목록에서 실제 수량을 바꾸면 상품 수정·이동 기록·감사가 함께 커밋된다. 같은 수량의 재저장과 이름 변경, 발주 승인에는 이동을 기록하지 않는다. 이동 내역을 남긴 상품은 외래키가 삭제를 막는다.
