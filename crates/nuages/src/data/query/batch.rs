@@ -113,13 +113,25 @@ pub(in crate::data) async fn insert_with_target<M: Model>(
 ) -> Result<usize> {
     // Preserve which columns are absent, including per-row DB defaults.
     // Adjacent rows with the same column set can share an INSERT.
+    // A supplied value and an omitted factory can produce the same set
+    // of INSERT columns but different ON CONFLICT UPDATE columns.
+    let track = conflict.is_some_and(|c| c.update) && M::FIELDS.iter().any(|f| f.factory);
+    let mut omitted = Vec::new();
     for row in &mut rows {
+        if track {
+            let missing: Vec<_> = M::FIELDS
+                .iter()
+                .filter(|f| f.factory && !row.iter().any(|a| a.field().name == f.name))
+                .map(|f| f.name)
+                .collect();
+            omitted.push(missing);
+        }
         let _ = prepare_insert(row, organization, clock)?;
         row.sort_unstable_by_key(|v| v.0.name);
     }
     let mut total = 0;
-    let mut next = rows.into_iter().peekable();
-    while let Some(row) = next.next() {
+    let mut next = rows.into_iter().enumerate().peekable();
+    while let Some((index, row)) = next.next() {
         if row.is_empty() {
             insert_scoped(conn, row, organization).await?;
             total += 1;
@@ -151,9 +163,10 @@ pub(in crate::data) async fn insert_with_target<M: Model>(
         write(&mut sql, row)?;
         let mut count = 1;
         while count < GROUP_BINDS / columns.len() {
-            let Some(next_row) =
-                next.next_if(|values| values.iter().map(|v| v.0).eq(columns.iter().copied()))
-            else {
+            let Some((_, next_row)) = next.next_if(|(j, values)| {
+                (!track || omitted[*j] == omitted[index])
+                    && values.iter().map(|v| v.0).eq(columns.iter().copied())
+            }) else {
                 break;
             };
             sql.push(",");
@@ -161,7 +174,11 @@ pub(in crate::data) async fn insert_with_target<M: Model>(
             count += 1;
         }
         if let Some(target) = conflict {
-            target.write(&mut sql, &columns)?;
+            let mut updates = columns;
+            if track {
+                updates.retain(|f| !omitted[index].contains(&f.name));
+            }
+            target.write(&mut sql, &updates)?;
         }
         let written = sql.execute(&mut *conn).await?.rows_affected();
         if written > count as u64 || (written != count as u64 && conflict.is_none_or(|t| t.update))

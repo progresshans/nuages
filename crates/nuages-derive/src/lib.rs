@@ -497,6 +497,8 @@ struct Column {
     from_actor: bool,
     timestamp: Option<Ident>,
     default: Option<Lit>,
+    factory: Option<Path>,
+    db_now: bool,
     on_delete: Option<Ident>,
     private: bool,
 }
@@ -547,6 +549,14 @@ impl Column {
                         col.timestamp = Some(meta.path.require_ident()?.clone());
                     }
                     "private" => col.private = true,
+                    "default_fn" => col.factory=Some(meta.value()?.parse()?),
+                    "db_default" => {
+                        let call:syn::ExprCall=meta.value()?.parse()?;
+                        if !matches!(&*call.func, syn::Expr::Path(path) if path.path.is_ident("now")) || !call.args.is_empty() {
+                            return Err(meta.error("expected now() for a database timestamp"));
+                        }
+                        col.db_now=true;
+                    }
                     "default" => col.default = Some(meta.value()?.parse()?),
                     "on_delete" => {
                         let action = meta.value()?.parse::<Ident>()?;
@@ -562,7 +572,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `help`, `blank`, `editable`, `validate`, `error_messages`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Choose from `label`, `help`, `blank`, `editable`, `validate`, `error_messages`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default`, `default_fn`, `db_default` and `on_delete`"
                     ))),
                 }
                 Ok(())
@@ -741,6 +751,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut readers = Vec::new();
     let mut text_rules = Vec::new();
     let mut validators = Vec::new();
+    let mut factories = Vec::new();
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
@@ -799,6 +810,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             from_actor,
             timestamp,
             default,
+            factory,
+            db_now,
             on_delete,
             private,
         } = Column::parse(field)?;
@@ -889,7 +902,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         let messages = messages
             .iter()
             .map(|(code, message)| quote!((#code,#message)));
-        if let Some(validate) = validate {
+        if let Some(validate) = &validate {
             if server || timestamp.is_some() {
                 return Err(Error::new_spanned(
                     ident,
@@ -902,6 +915,28 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                     #validate(&typed)
                 })
             });
+        }
+        let has_factory = factory.is_some();
+        if (db_now || has_factory)
+            && (server || timestamp.is_some() || default.is_some() || (db_now && has_factory))
+        {
+            return Err(Error::new_spanned(
+                ident,
+                "choose a single source of the inserted value",
+            ));
+        }
+        if let Some(factory) = factory {
+            factories.push(quote! { #key => Some(#rt::__insert_value::<#ty,_>(#factory())) });
+            checks.push(quote_spanned!{ident.span()=> const _:()=assert!(!#store::KIND.is_ref() && !matches!(#store::KIND,#rt::Kind::Revision),"default_fn requires a scalar");});
+        }
+        if db_now {
+            if validate.is_some() {
+                return Err(Error::new_spanned(
+                    ident,
+                    "database time cannot use a Rust validator",
+                ));
+            }
+            checks.push(quote_spanned!{ident.span()=> const _:()=assert!(matches!(#store::KIND,#rt::Kind::UtcDateTime),"db_default = now() requires UtcDateTime");});
         }
         let timestamp = if let Some(attr) = timestamp {
             if default.is_some() {
@@ -923,7 +958,11 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             quote!(None)
         };
         let mut boolean = quote!(None);
-        let mut literal = quote!(None);
+        let mut literal = if db_now {
+            quote!(Some(#rt::LiteralDefault::Now))
+        } else {
+            quote!(None)
+        };
         if let Some(default) = default {
             let expected = match &default {
                 Lit::Bool(b) => {
@@ -982,6 +1021,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 __nuages_field.unique = #unique;
                 __nuages_field.default = #boolean;
                 __nuages_field.literal_default = #literal;
+                __nuages_field.factory = #has_factory;
                 if let Some(rule) = #store::TEXT_RULE {
                     __nuages_field.text_format = rule.format;
                 }
@@ -1099,6 +1139,9 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             const COLUMN_READERS: &'static [#rt::ColumnReader] = &[#(#readers),*];
             fn text_rule(field: &str) -> Option<#rt::TextRule> {
                 match field { #(#text_rules,)* _ => None }
+            }
+            fn insert_default(field:&str)->Option<#rt::Result<#rt::Scalar>> {
+                match field { #(#factories,)* _=>None }
             }
             fn validator(field: &str)->Option<#rt::FieldValidator> {
                 match field { #(#validators,)* _ => None }

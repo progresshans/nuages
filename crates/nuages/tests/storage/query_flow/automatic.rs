@@ -14,8 +14,76 @@ struct Log {
     changed: UtcDateTime,
 }
 
+fn initial() -> Option<i64> {
+    Some(17)
+}
+
+#[derive(Model)]
+#[model(name = "stock.Ticket", table = "stock_timed_ticket")]
+struct Ticket {
+    id: Key<Self>,
+    #[column(unique, max_len = 40)]
+    code: String,
+    #[column(default_fn = Uuid::new_v4, max_len=36)]
+    reference: Uuid,
+    #[column(default_fn=initial)]
+    marker: Option<i64>,
+    #[column(db_default=now())]
+    issued: UtcDateTime,
+    #[column(native,db_default=now())]
+    received: UtcDateTime,
+    count: i64,
+}
+
 pub(super) fn register(app: App) -> App {
-    app.model::<Log>()
+    app.model::<Log>().model::<Ticket>()
+}
+
+async fn inserted_defaults(app: &Application) -> Result<()> {
+    let mut tx = app.transaction().await?;
+    let row = |code: &str, n| vec![Ticket::CODE.set(code.into()), Ticket::COUNT.set(n)];
+    let first = tx.insert(row("AA", 1)).await?;
+    assert_eq!(first.marker, Some(17));
+    assert_eq!(first.issued, first.received);
+    assert!(first.issued > "2020-01-01T00:00:00Z".parse()?);
+    let existing = tx
+        .get_or_create([Ticket::CODE.set("AA".into())], [Ticket::COUNT.set(5)])
+        .await?;
+    assert!(!existing.1);
+    assert_eq!(existing.0.reference, first.reference);
+    let mut explicit = row("BB", 2);
+    let stamp = "2000-04-01T12:00:00Z".parse()?;
+    explicit.extend([Ticket::ISSUED.set(stamp), Ticket::MARKER.set(None)]);
+    let second = tx.insert(explicit).await?;
+    assert!(second.marker.is_none());
+    assert_eq!(second.issued, stamp);
+    assert_ne!(second.reference, first.reference);
+    let mut previous = row("BB", 10);
+    previous.push(Ticket::MARKER.set(Some(6)));
+    let replacement = Uuid::new_v4()?;
+    previous.push(Ticket::REFERENCE.set(replacement));
+    tx.insert_many_on_conflict(
+        vec![row("AA", 9), previous, row("CC", 11)],
+        Ticket::CODE,
+        OnConflict::Update,
+    )
+    .await?;
+    let saved = tx.get(&Ticket::query(), first.id).await?;
+    assert_eq!(
+        (saved.count, saved.reference, saved.issued),
+        (9, first.reference, first.issued)
+    );
+    let changed = tx.get(&Ticket::query(), second.id).await?;
+    assert_eq!(
+        (
+            changed.count,
+            changed.reference,
+            changed.marker,
+            changed.issued
+        ),
+        (10, replacement, Some(6), stamp)
+    );
+    tx.commit().await
 }
 
 fn row(code: &str, amount: i64) -> Vec<Assignment<Log>> {
@@ -23,6 +91,7 @@ fn row(code: &str, amount: i64) -> Vec<Assignment<Log>> {
 }
 
 pub(super) async fn exercise(app: &Application) -> Result<()> {
+    inserted_defaults(app).await?;
     let start = UtcDateTime::now()?;
     let mut tx = app.transaction().await?;
     let one = tx.insert(row("one", 1)).await?;

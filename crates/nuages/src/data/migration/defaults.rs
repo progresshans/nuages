@@ -13,6 +13,7 @@ impl Column {
             |why: &str| Error::Schema(format!("invalid default on {table}.{}: {why}", self.name));
         match (self.kind, self.default, &self.literal_default) {
             (_, None, None) | (Kind::Bool, Some(_), None) => Ok(()),
+            (Kind::UtcDateTime, None, Some(LiteralDefault::Now)) => Ok(()),
             (Kind::Integer, None, Some(LiteralDefault::Integer(value))) => {
                 if self.min.is_some_and(|min| *value < min) {
                     return Err(invalid("below the minimum"));
@@ -41,6 +42,15 @@ impl Column {
                 self.default.map(|value| value.to_string())
             }
             None => self.default.map(|value| i64::from(value).to_string()),
+            Some(LiteralDefault::Now) => Some(match dialect {
+                // SQLite's clock is millisecond precision. Build exact integer
+                // microseconds without a floating-point Julian date round trip.
+                Dialect::Sqlite => "(CAST(strftime('%s','now') AS INTEGER) * 1000000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER) * 1000)",
+                Dialect::Postgres if self.native => "statement_timestamp()",
+                Dialect::Postgres => "(CAST(EXTRACT(EPOCH FROM statement_timestamp()) * 1000000 AS BIGINT))",
+                Dialect::MySql if self.native => "(UTC_TIMESTAMP(6))",
+                Dialect::MySql => "(TIMESTAMPDIFF(MICROSECOND,19700101000000,UTC_TIMESTAMP(6)))",
+            }.to_owned()),
             Some(LiteralDefault::Integer(value)) => Some(value.to_string()),
             Some(LiteralDefault::Text(text)) => Some(match dialect {
                 Dialect::Sqlite => format!("'{}'", text.replace('\'', "''")),
@@ -58,6 +68,17 @@ impl Column {
     #[cfg(feature = "mysql")]
     pub(super) fn mysql_default_matches(&self, meta: &serde_json::Value) -> bool {
         match &self.literal_default {
+            Some(LiteralDefault::Now) => {
+                let expected = if self.native {
+                    "utc_timestamp(6)"
+                } else {
+                    "timestampdiff(microsecond,19700101000000,utc_timestamp(6))"
+                };
+                meta[5] == "DEFAULT_GENERATED"
+                    && meta[3]
+                        .as_str()
+                        .is_some_and(|s| s.replace(' ', "").eq_ignore_ascii_case(expected))
+            }
             Some(LiteralDefault::Text(text)) => {
                 // MySQL 8.4 reprints nonempty hex strings as 0x..., but
                 // retains the two quotes for an empty binary literal.

@@ -69,6 +69,9 @@ where
     const UNIQUE: &'static [&'static [&'static str]] = M::UNIQUE;
     const INDEXES: &'static [&'static [&'static str]] = M::INDEXES;
 
+    fn insert_default(name: &str) -> Option<Result<crate::data::Scalar>> {
+        M::insert_default(name)
+    }
     fn validator(name: &str) -> Option<crate::data::FieldValidator> {
         M::validator(name)
     }
