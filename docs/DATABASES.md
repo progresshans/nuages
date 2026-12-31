@@ -129,6 +129,8 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 
 [WideDecimal](MODEL_FIELDS.md#38자리까지의-고정소수점)은 38자리까지 필요할 때 쓰는 별도 타입이다. 기존 정수 저장 열은 그대로 둔다. 서버에서 직접 읽을 금액은 [네이티브 저장](NATIVE_STORAGE.md)과 [기존 DECIMAL 열 연결](EXISTING_DATABASES.md#서버-db의-네이티브-열-읽기)을 구분한다. 아래 계산·반올림과 SQL 합계는 기존 `Decimal`의 동작이다.
 
+MySQL의 일반 `WideDecimal` 열은 순서가 보존되는 고정 폭 숫자 문자열을 사용한다. [중단된 열 이름 변경](../crates/nuages/src/data/migration/server/mysql.rs)을 재개할 때는 저장 타입과 범위 제약을 확인한다. `CHECK_CLAUSE`의 따옴표 표기는 DB에서 확인한 두 표현을 대조한다. MySQL의 네이티브 `DECIMAL`은 타입 자체가 자릿수를 정하므로 이 문자열용 제약을 요구하지 않는다.
+
 [Decimal<P, S>](../crates/nuages/src/data/decimal.rs)는 전체 P자리 가운데 소수 S자리를 저장한다. 세 엔진에서 부호 있는 64비트 정수에 모든 값을 정확히 담으려면 전체 18자리까지 가능하다. 19자리 일부만 지원하면 같은 선언에서 값에 따라 정수 범위를 벗어난다. `1 ≤ P ≤ 18`과 `0 ≤ S ≤ P`를 벗어난 모델은 이력 생성 전에 진단한다. 통화와 단위는 앱이 정한다. Agenda의 `fee_usd: Option<Decimal<18, 2>>`는 티켓 한 장의 USD 추가 요금 또는 할인이다. [Shop](../examples/shop/src/orders.rs)은 기존 정수 단위를 유지한다.
 
 폼과 JSON은 `"12.3"`을 받아 `"12.30"`으로 돌려준다. 부호 없는 0, 음수와 양수를 지원하며 부동 소수점 입력, 지수 표기, 앞자리 0, `-0`, 초과 소수 자리는 거부한다. `from_scaled(1230)`의 단위는 위 예에서 센트다. 크기순 정렬과 동등 조건은 저장 정수에 적용된다.
@@ -732,7 +734,7 @@ struct Hold {
 - 조직 기준 필드는 별도의 조직 모델을 가리키는 필수 참조다. 조직별 모델에서 범위 없는 대상으로 연결할 수 있는 경우는 이 조직 참조와 등록한 계정 참조다. 범위 없는 모델에서 조직별 모델을 직접 참조할 수 없다. 조직별 모델의 참조는 `on_delete = Restrict`를 사용한다.
 - `i64`는 SQLite의 `INTEGER`, 서버 DB의 부호 있는 `BIGINT`에 저장한다. 예를 들어 `#[column(min = 0)]`은 재고나 최소 통화 단위 금액에 음수를 저장하지 못하도록 DB에 `CHECK`를 만든다.
 
-MySQL의 일반·고유 인덱스에 들어가는 문자열에는 `max_len`이 필요하다. 열마다 utf8mb4 문자는 최대 4바이트, 정수와 참조는 8바이트로 계산해 키 하나가 3,072바이트 또는 16열을 넘으면 적용 전에 중단한다. 예를 들어 조직 키와 상품 코드를 함께 쓰면 코드의 최대 길이는 766자다. 접두사만 비교하는 인덱스로 바꾸지 않는다. 페이지 크기와 행 형식에 따라 실제 DB 한도가 더 작을 수 있다. [InnoDB 제한](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html)
+MySQL의 일반·고유 인덱스에 들어가는 문자열에는 `max_len`이 필요하다. utf8mb4 문자는 최대 4바이트, BIGINT와 정수 참조는 8바이트, UUID 참조는 36자 기준이다. [키의 전체 길이 검사](../crates/nuages/src/data/migration/server/plan.rs)는 네이티브 DECIMAL의 정수·소수 자릿수와 일반 `WideDecimal<P, S>`의 P+1자도 구분한다. 키 하나가 3,072바이트 또는 16열을 넘으면 적용 전에 중단한다. 예를 들어 정수 조직 키와 상품 코드를 함께 쓰면 코드의 최대 길이는 766자다. 접두사만 비교하는 인덱스로 바꾸지 않는다. 페이지 크기와 행 형식에 따라 실제 DB 한도가 더 작을 수 있다. [InnoDB 제한](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html)
 
 조직 기준, 조직별 참조에 필요한 `UNIQUE(organization_id, id)`와 복합 외래키는 테이블을 만들 때 설치한다. 기존 테이블의 조직 기준·정수 하한 변경이나 복합 외래키 열 추가에는 별도 전환이 필요하다. [세 DB의 공통 검사](../crates/nuages/src/data/migration/composite.rs)는 직접 SQL로 조직 간 연결, 코드 중복, 하한 위반의 거부와 인덱스 열 순서를 확인한다.
 

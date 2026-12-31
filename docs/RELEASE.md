@@ -16,6 +16,21 @@
 - [격리된 패키지 설치](https://github.com/progresshans/nuages/actions/runs/52959311315/job/163967979999)에서 소스·CLI·매크로 파일의 체크섬과 의존성을 확인하고, 로컬 시험 레지스트리에서 CLI를 설치한 뒤 모듈이 있는 API를 빌드했다. 공개 배포는 실행하지 않았다.
 - [인터페이스](https://github.com/progresshans/nuages/actions/runs/52959311315/job/163967980093)에서 Board, Shop, Agenda, Supply와 주문 요청용으로 선택한 다섯 클라이언트를 재생성해 비교했다. 브라우저 계약 테스트 60개, 타입 검사, 번들 빌드와 전체 기능을 켠 Rust 문서 링크 검사가 통과했다.
 
+[번역 기능 PR 검사](https://github.com/progresshans/nuages/actions/runs/52959864145/job/163969801788)는 폼과 리소스에 공통으로 쓰는 파일 선택 입력을 포함한 144개 검사와 Agenda의 SQLite 검사 1개를 통과했다. [수정 병합본](https://github.com/progresshans/nuages/tree/83b0e8828a07c63fda2e897a173f0525718ea1ad)에서는 실패했던 두 작업을 각각 `release-workspace`와 `orchard`로 선택했다.
+
+[수정 후 워크스페이스](https://github.com/progresshans/nuages/actions/runs/52960685710/job/163972573356)는 Rust 1.95.0에서 전체 기능과 문서 예제를 한 번 빌드했다. 기본 803건 통과, 별도 실행 40건이었다. PostgreSQL에서 격리된 검사 44회와 MySQL에서 21회가 통과했다. MySQL 열 변경 중단 시나리오에서 복구를 거부해 실행 전체는 실패로 남았다. 이 단계에서 실행되지 않은 나머지 검사와 외부 서비스 대역, 단일 드라이버 앱은 통과 수에 포함하지 않았다.
+
+[MySQL 8.4.13 격리 재현](https://github.com/progresshans/nuages/actions/runs/52963060438/job/163980405861)은 임시 진단 브랜치에서 합성 테이블의 열 이름을 바꾼 후 `information_schema.check_constraints`를 읽었다. 반환된 120바이트의 식에는 두 리터럴의 따옴표 네 곳이 각각 `5C 27`로 기록됐다. [복구 수정](https://github.com/progresshans/nuages/pull/657)은 기대한 식과 이 표기를 사용한 같은 식만 대조한다. DDL과 이력 지문을 변경하지 않는다. [열 이름·범위·연산자·부분 이스케이프 변경 검사](../crates/nuages/src/data/migration/server/mysql.rs)와 실제 중단 검사를 구별한다. 진단용 워크플로는 main에 포함하지 않는다.
+
+### 독립 앱의 중단·재개·복원
+
+[Orchard 재실행](https://github.com/progresshans/nuages/actions/runs/52960695687/job/163972577448)은 SQLite 3.45.1, PostgreSQL 17.12, MySQL 8.4.13에서 이전 버전과 수정 병합본으로 각각 같은 업무를 실행했다. 이 검사는 격리된 시험 DB를 사용했다.
+
+- 구버전 응답을 보존하고 수리비 조회를 추가했다. 각 DB의 쓰기 또는 이전 잠금이 이미 있는 상태에서는 적용이 중단되고 기존 이력이 유지됐다. 잠금 해제 후 한 건을 적용하고 다시 실행하면 적용 건수는 0이었다.
+- 구버전과 신버전이 함께 쓰는 동안 보류한 알림은 2건, 재개 후 실제 전달은 2건, 중복 전달은 0건이었다. 이전 완료 시점의 감사 기록 14건을 요청과 대조했다.
+- 별도 DB로 복원한 시점의 티켓은 3건, 알림은 대기 1건이었다. 복원본에서 새 티켓을 등록해 4건이 된 후 원본이 바뀌지 않았음을 확인했다.
+- P66에서 넘어오는 별도 경로는 HTTP 작업 28개와 이력 8건, 기존 세션 2개와 감사 5건을 확인했다. 호환할 수 있는 롤백은 허용하고 되돌릴 수 없는 변경은 거절했다. 중단한 이전은 한 번만 반영됐다.
+
 ### 데이터와 API에서 확인할 경계
 
 - [기존 Agenda 입장권](../examples/agenda/tests/types/talk_upgrade.rs)은 유효 범위 밖의 정원이 남아 있으면 이전을 거절한다. 기존 행과 결제 12.34·19.99, 최초 이력 파일을 대조하고 원본 열을 수정한 후 같은 변경을 재개한다. 기존 배지를 다시 제시하면 같은 영수증을 받고 참석 횟수와 합계 32.33은 그대로여야 한다.
