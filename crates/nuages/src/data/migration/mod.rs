@@ -23,6 +23,7 @@ pub use graph::{
 mod identity;
 mod keys;
 mod merge;
+mod metadata;
 pub use merge::{BranchPoint, BranchStep, MergeReview};
 mod modules;
 mod preflight;

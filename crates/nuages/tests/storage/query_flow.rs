@@ -117,6 +117,7 @@ fn run(url: Option<String>) -> Result<()> {
     assert!(project.migrations().make()?.is_some());
     assert_eq!(std::fs::read(first)?, original);
     steps.run(|| project.migration_command("apply"))?;
+    steps.run(|| automatic::annotations(&project, engine))?;
     let app = steps.run(|| project.start())?;
     steps.run(|| bounds::exercise(&app))?;
     steps.run(|| composite::exercise(&app))?;

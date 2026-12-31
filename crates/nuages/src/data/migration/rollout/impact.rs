@@ -155,6 +155,16 @@ impl Migration {
                     out.references(table);
                     out.risks.insert(DestructiveChange);
                 }
+                Change::ColumnMetadata { model, column } => {
+                    let after = &self.after.models[model];
+                    out.tables.insert(after.name.clone());
+                    if engine == Dialect::Postgres
+                        && self.before.models[model].column(column)?.db_tablespace
+                            != after.column(column)?.db_tablespace
+                    {
+                        out.risks.insert(IndexChange);
+                    }
+                }
                 Change::DropColumn { model, column } | Change::AddColumn { model, column } => {
                     let table = if matches!(op, Change::DropColumn { .. }) {
                         out.risks.insert(DestructiveChange);

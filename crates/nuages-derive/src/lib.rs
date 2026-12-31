@@ -488,6 +488,8 @@ struct Column {
     max: Option<i64>,
     index: bool,
     db_column: Option<LitStr>,
+    db_comment: Option<LitStr>,
+    db_tablespace: Option<LitStr>,
     blank: Option<bool>,
     editable: Option<bool>,
     help: Option<LitStr>,
@@ -543,6 +545,22 @@ impl Column {
                     "db_column" => col.db_column = Some(meta.value()?.parse()?),
                     "unique_for_date"|"unique_for_month"|"unique_for_year" => {
                         col.periods.push((meta.path.require_ident()?.clone(),meta.value()?.parse()?));
+                    }
+                    "db_comment" => {
+                        let text = meta.value()?.parse::<LitStr>()?;
+                        if text.value().trim().is_empty() || text.value().contains('\0') {
+                            return Err(Error::new_spanned(text, "db_comment requires nonempty text without NUL"));
+                        }
+                        col.db_comment=Some(text);
+                    }
+                    "db_tablespace" => {
+                        let name=meta.value()?.parse::<LitStr>()?;
+                        let raw=name.value();
+                        if raw.is_empty() || raw.len()>63 || raw.as_bytes()[0].is_ascii_digit() ||
+                            !raw.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'_') {
+                            return Err(Error::new_spanned(name,"db_tablespace requires one PostgreSQL identifier of up to 63 ASCII bytes"));
+                        }
+                        col.db_tablespace=Some(name);
                     }
                     "unique" => col.unique = true,
                     "multiline" => col.multiline = true,
@@ -845,6 +863,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             max,
             index: indexed,
             db_column,
+            db_comment,
+            db_tablespace,
             blank,
             editable,
             help,
@@ -973,6 +993,14 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         }
 
         let store = quote!(<#ty as #rt::Store>);
+        if !indexed && let Some(space) = &db_tablespace {
+            return Err(Error::new_spanned(
+                space,
+                "db_tablespace requires index on this field",
+            ));
+        }
+        let db_comment = db_comment.map_or(quote!(None), |text| quote!(Some(#text)));
+        let db_tablespace = db_tablespace.map_or(quote!(None), |name| quote!(Some(#name)));
         if indexed {
             let single = vec![key.clone()];
             if indexes.contains(&single) {
@@ -1120,6 +1148,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                     __nuages_field.text_format = rule.format;
                 }
                 __nuages_field.max_len = #max_len;
+                __nuages_field.db_comment = #db_comment;
+                __nuages_field.db_tablespace = #db_tablespace;
                 __nuages_field.__integer_bounds(#store::INTEGER_RANGE,#min,#max);
                 __nuages_field.target = #store::TARGET;
                 __nuages_field.target_columns = #store::TARGET_COLUMNS;
