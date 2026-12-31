@@ -80,6 +80,43 @@ pub struct Seed {
     pub product_ids: Vec<Key<Product>>,
 }
 
+/// Apply an exact, positive factor to the visible catalog prices. Keep the
+/// original currency, order, duplicate lines and missing slots. A price
+/// preview does not reserve stock or affect any historical receipt.
+#[derive(Serialize)]
+pub struct PricePreview {
+    pub currency: String,
+    pub adjusted_minor: WideDecimal<38, 12>,
+}
+
+pub async fn preview_prices(
+    mut cmd: Command,
+    org: Key<Organization>,
+    lines: &[Key<Product>],
+    factor: WideDecimal<38, 12>,
+) -> Result<Vec<Option<PricePreview>>> {
+    if factor.scaled() <= 0 {
+        return Err(Error::field("factor", "too_small"));
+    }
+    membership(&mut cmd, org).await?;
+    let prices = cmd
+        .run(Product::values(|p| (p.currency, p.price_minor)).get(lines))
+        .await?;
+    prices
+        .into_iter()
+        .map(|price| {
+            price
+                .map(|(currency, minor)| {
+                    Ok(PricePreview {
+                        currency,
+                        adjusted_minor: factor.checked_mul_int(minor)?,
+                    })
+                })
+                .transpose()
+        })
+        .collect()
+}
+
 /// Trusted CLI setup only. Repeating it can add another registered buyer
 /// but never restocks sold products or reverses an existing membership change.
 pub async fn seed(app: &Application, username: &str) -> Result<Seed> {

@@ -192,6 +192,10 @@ pub(crate) fn decode(
         Kind::Integer => {
             field.parse_integer(value)?;
         }
+        Kind::WideDecimal { precision, scale }
+            if value
+                .as_str()
+                .is_some_and(|s| crate::data::parse_wide(s, precision, scale).is_ok()) => {}
         Kind::Float if value.as_f64().is_some_and(f64::is_finite) => {}
         Kind::Binary
             if value
@@ -480,7 +484,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Kind::UuidRef => {
                         field["placeholder"] = "123e4567-e89b-42d3-a456-426614174000".into()
                     }
-                    Kind::Decimal { scale, .. } => {
+                    Kind::WideDecimal { scale, .. } | Kind::Decimal { scale, .. } => {
                         field["placeholder"] = if scale == 0 {
                             "0".into()
                         } else {

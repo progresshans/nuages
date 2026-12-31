@@ -119,6 +119,26 @@ pub(super) fn read(driver: Dialect, kind: Kind, col: &str) -> String {
         (MySql, LocalTime) => format!(
             "CAST(TIMESTAMPDIFF(MICROSECOND, TIMESTAMP '2000-01-01 00:00:00', ADDTIME(TIMESTAMP '2000-01-01 00:00:00', {col})) AS SIGNED)"
         ),
+        (Postgres | MySql, WideDecimal { precision, scale }) => {
+            // Keep the projected ordinal identical to the portable encoding.
+            let len = usize::from(precision) + 1;
+            let bias = format!("1{}", "0".repeat(usize::from(precision)));
+            let (units, text) = if driver == Postgres {
+                let unit = format!("1{}", "0".repeat(usize::from(scale)));
+                (format!("{col} * {unit}"), "TEXT")
+            } else {
+                // DECIMAL(38,30) times 10^30 can need 68 intermediate
+                // digits. MySQL keeps only 65. The fixed-scale decimal
+                // spelling preserves all signed units without division.
+                (
+                    format!(
+                        "REPLACE(CAST(CAST({col} AS DECIMAL({precision},{scale})) AS CHAR CHARACTER SET ascii), '.', '')"
+                    ),
+                    "CHAR CHARACTER SET utf8mb4",
+                )
+            };
+            format!("LPAD(CAST(CAST({units} AS DECIMAL(38,0)) + {bias} AS {text}), {len}, '0')")
+        }
         (Postgres | MySql, Decimal { scale, .. }) => {
             let ty = if driver == Postgres {
                 "BIGINT"
@@ -196,6 +216,21 @@ fn encoding(driver: Dialect, kind: Kind) -> Result<(&'static str, std::borrow::C
             "TIMESTAMPADD(MICROSECOND, CAST(",
             " AS SIGNED), TIMESTAMP '1970-01-01 00:00:00')",
         ),
+        (Postgres | MySql, WideDecimal { precision, scale }) => {
+            let base = super::wide::offset(precision, scale)?;
+            if driver == MySql && scale > 30 {
+                return Err(Error::Invalid("MySQL DECIMAL scale"));
+            }
+            let factor = if scale == 0 {
+                "1".to_owned()
+            } else {
+                format!("0.{}1", "0".repeat(usize::from(scale - 1)))
+            };
+            return Ok((
+                "( (CAST(",
+                format!(" AS DECIMAL(39,0)) - {base}) * {factor})").into(),
+            ));
+        }
         (Postgres | MySql, Decimal { scale, .. }) => {
             // MySQL DECIMAL division depends on div_precision_increment.
             // Multiply by a fixed-point literal to preserve every digit.

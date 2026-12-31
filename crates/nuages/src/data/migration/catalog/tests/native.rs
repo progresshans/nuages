@@ -44,6 +44,39 @@ struct Receipt {
     metadata: JsonDocument,
 }
 
+#[derive(Model)]
+#[model(name = "legacy.Quote", table = "legacy_wide_quote")]
+struct Quote {
+    id: Key<Self>,
+    amount: crate::WideDecimal<38, 10>,
+}
+
+async fn create_decimal(pool: &Pool) -> Result<()> {
+    db::query(
+        "CREATE TABLE legacy_wide_quote(id BIGINT PRIMARY KEY,amount DECIMAL(38,10) NOT NULL)",
+    )
+    .execute(pool)
+    .await?;
+    db::query("INSERT INTO legacy_wide_quote (id,amount) VALUES (1,9876543210123456789012345678.0000000001),(2,-9876543210123456789012345678.0000000002)").execute(pool).await?;
+    Ok(())
+}
+
+async fn external_decimal(project: &Project) -> Result<()> {
+    let source = project.existing().native::<Quote>().column(Quote::AMOUNT);
+    let rows = source
+        .all(&Quote::query().order_by(|q| q.amount.asc()))
+        .await?;
+    assert_eq!(
+        rows[0].amount.to_string(),
+        "-9876543210123456789012345678.0000000002"
+    );
+    assert_eq!(
+        rows[1].amount.to_string(),
+        "9876543210123456789012345678.0000000001"
+    );
+    Ok(())
+}
+
 fn editions(project: &Project) -> NativeRead<'_, Edition> {
     let e = Edition::cols();
     project
@@ -113,7 +146,9 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
         db::query(sql).execute(pool).await?;
     }
 
+    create_decimal(pool).await?;
     let before = catalog::read(pool).await?;
+    external_decimal(project).await?;
     let mapped = editions(project);
     let check = mapped.compare().await?;
     assert!(check.is_compatible(), "{check:?}");

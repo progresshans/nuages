@@ -74,8 +74,22 @@ struct Final {
     state: String,
 }
 
+#[derive(Model)]
+#[model(name = "literal.Quote", table = "literal_quote")]
+struct Quoted {
+    id: Key<Self>,
+    previous: crate::WideDecimal<38, 10>,
+}
+
+#[derive(Model)]
+#[model(name = "literal.Quote", table = "literal_quote")]
+struct Quote {
+    id: Key<Self>,
+    amount: crate::WideDecimal<38, 10>,
+}
+
 pub(super) fn register(app: App) -> App {
-    app.model::<Fresh>().model::<Final>()
+    app.model::<Fresh>().model::<Final>().model::<Quote>()
 }
 
 fn change<M: Model>() -> [Upgrade; 2] {
@@ -96,8 +110,12 @@ fn add(seats: i64) -> [Upgrade; 4] {
 }
 
 pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) -> Result<()> {
-    let app = || base().model::<Fresh>();
-    let first = app().model::<Before>().project(root)?;
+    let app = || base().model::<Fresh>().model::<Quote>();
+    let first = base()
+        .model::<Fresh>()
+        .model::<Quoted>()
+        .model::<Before>()
+        .project(root)?;
     let path = first.migrations().make()?.unwrap();
     let original = std::fs::read(&path)?;
     first.migration_command("apply").await?;
@@ -111,6 +129,35 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
     db::query("INSERT INTO literal_plan(amount,label) VALUES (NULL,NULL),(5,'')")
         .execute(pool)
         .await?;
+
+    // Force a non-indexed CHANGE COLUMN and disconnect after DDL.
+    // An equivalent-looking CHECK with a wider range must not pass.
+    let price = "199999999999999999999999999999999999999";
+    db::query(
+        "INSERT INTO literal_quote(previous) VALUES ('199999999999999999999999999999999999999')",
+    )
+    .execute(pool)
+    .await?;
+    let renamed = app().model::<Before>().project(root)?;
+    let m = renamed.migrations();
+    m.make_with(&[Upgrade::rename::<Quote>("previous", "amount")])?;
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if pool.dialect() != db::Dialect::Sqlite {
+        super::server::tests::interrupt_rename(pool, m).await?;
+    }
+    renamed.migration_command("apply").await?;
+    let (stored,): (String,) = db::query_as("SELECT amount FROM literal_quote")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(stored, price);
+    assert!(
+        db::query(
+            "INSERT INTO literal_quote(amount) VALUES ('200000000000000000000000000000000000000')"
+        )
+        .execute(pool)
+        .await
+        .is_err()
+    );
 
     let added = app().model::<Added>().project(root)?;
     let m = added.migrations();

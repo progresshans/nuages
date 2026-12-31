@@ -45,6 +45,9 @@ mod types;
 mod validation;
 pub use validation::{FieldValidator, ValidatedValue};
 mod values;
+mod wide;
+pub use wide::WideDecimal;
+pub(crate) use wide::parse as parse_wide;
 mod writes;
 pub use writes::ForUpdate;
 
@@ -254,6 +257,7 @@ pub enum Kind {
     LocalTime,
     UtcDateTime,
     Decimal { precision: u8, scale: u8 },
+    WideDecimal { precision: u8, scale: u8 },
     Revision,
 }
 
@@ -384,6 +388,7 @@ impl Kind {
                 | Self::LocalTime
                 | Self::UtcDateTime
                 | Self::Decimal { .. }
+                | Self::WideDecimal { .. }
                 | Self::UuidKey
                 | Self::UuidRef
                 | Self::Document

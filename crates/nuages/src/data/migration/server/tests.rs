@@ -697,6 +697,59 @@ fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result
     Ok(())
 }
 
+#[cfg(feature = "mysql")]
+#[test]
+fn mysql_key_budget_accounts_for_encoded_and_native_decimal_widths() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "test.Price", table = "price_budget", index(code, amount))]
+    struct Price {
+        id: Key<Self>,
+        #[column(max_len = 729)]
+        code: String,
+        amount: crate::WideDecimal<38, 12>,
+    }
+    let root = tempdir()?;
+    let mut schema = super::Migrations::new(root.path())
+        .model::<Price>()
+        .schema()?;
+    let table = schema.models.get_mut("test.Price").unwrap();
+    for (native, kind, limit) in [
+        // 39 four-byte characters in a utf8mb4 column.
+        (false, Price::AMOUNT.field().kind, 729),
+        // DECIMAL(38,12) occupies 12 + 6 bytes. DECIMAL(18,3) needs 7 + 2.
+        (true, Price::AMOUNT.field().kind, 763),
+        (
+            true,
+            crate::data::Kind::Decimal {
+                precision: 18,
+                scale: 3,
+            },
+            765,
+        ),
+    ] {
+        let amount = table
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "amount")
+            .unwrap();
+        amount.native = native;
+        amount.kind = kind;
+        for width in [limit, limit + 1] {
+            table
+                .columns
+                .iter_mut()
+                .find(|c| c.name == "code")
+                .unwrap()
+                .max_len = Some(width);
+            assert_eq!(
+                super::plan::validate_mysql_keys(table).is_ok(),
+                width == limit
+            );
+        }
+    }
+    Ok(())
+}
+
 enum Stage {
     Defaults,
     Units,
@@ -932,6 +985,22 @@ async fn interrupt_transform(
                 }
             }
 
+            if matches!(stage, Stage::Rename)
+                && let super::Target::Transform { column, .. } = &batch.steps[0].target
+                && matches!(column.kind, crate::data::Kind::WideDecimal { .. })
+            {
+                let table = &migrations.ready()?.latest.models["literal.Quote"];
+                let name = super::plan::constraint(&table.name, &column.name);
+                let (_, original) = super::plan::definition(Dialect::MySql, table, column)?;
+                let original = original.unwrap();
+                let weaker = original.replace("[01]", "[012]");
+                assert_ne!(original, weaker);
+                for (check, valid) in [(weaker, false), (original, true)] {
+                    let sql = format!("ALTER TABLE literal_quote DROP CHECK {name}, ADD {check}");
+                    sqlx::query(AssertSqlSafe(sql)).execute(p).await?;
+                    assert_eq!(pool.migrate(migrations, "status").await.is_ok(), valid);
+                }
+            }
             if matches!(stage, Stage::Units)
                 && let super::Target::Transform { column, .. } = &batch.steps[0].target
                 && matches!(column.kind, crate::data::Kind::Decimal { .. })

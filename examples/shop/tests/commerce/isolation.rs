@@ -87,8 +87,26 @@ pub(super) async fn check(
 
     // A single membership, the two visible products joined to their
     // categories, and their three tag links. Repeated IDs add no SQL rows.
-    let cmd = app.snapshot_for(fixture.buyer).await?;
     let lines = [fixture.pen, outside.id, fixture.notebook, fixture.notebook];
+    let factor = "1.000000000001".parse()?;
+    let preview = shop_app::catalog::preview_prices(
+        app.snapshot_for(fixture.buyer).await?,
+        fixture.org,
+        &lines,
+        factor,
+    )
+    .await?;
+    assert_eq!(
+        preview[0].as_ref().unwrap().adjusted_minor.to_string(),
+        "1200.000000001200"
+    );
+    assert!(preview[1].is_none());
+    for quote in &preview[2..] {
+        let quote = quote.as_ref().unwrap();
+        assert_eq!(quote.currency, "KRW");
+        assert_eq!(quote.adjusted_minor.to_string(), "4800.000000004800");
+    }
+    let cmd = app.snapshot_for(fixture.buyer).await?;
     let (cards, stats) = nuages::data::measure_queries(cart(cmd, fixture.org, &lines)).await;
     let cards = cards?;
     assert_eq!((stats.fetches, stats.rows_returned), (3, 6));

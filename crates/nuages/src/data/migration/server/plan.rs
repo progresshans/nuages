@@ -34,6 +34,17 @@ enum KeyDirection {
     Revert(usize),
 }
 
+// Match the spelling MySQL 8.4 prints in CHECK_CLAUSE so a renamed
+// column can be certified after an implicit commit. VARCHAR(p+1) bounds
+// the width. A biased ordinal has exactly p+1 digits, starts with 0 or
+// 1 and excludes zero, i.e. 0 < ordinal < 2 * 10^p.
+pub(super) fn mysql_wide_check(name: &str, precision: u8) -> String {
+    let zero = "0".repeat(usize::from(precision) + 1);
+    format!(
+        "(regexp_like({name},_utf8mb4'^[01][0-9]{{{precision}}}$') and ({name} > _utf8mb4'{zero}'))"
+    )
+}
+
 const UUID_LENGTH: usize = 36;
 const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
@@ -806,6 +817,23 @@ pub(super) fn validate_mysql_keys(table: &Table) -> Result<()> {
                         ))
                     })?,
                 Kind::UuidKey | Kind::UuidRef => UUID_LENGTH * 4,
+                Kind::WideDecimal { precision, scale } | Kind::Decimal { precision, scale }
+                    if column.native =>
+                {
+                    // MySQL 8.4 storage-requirements.html: integer and
+                    // fractional digits are packed separately.
+                    let packed = |digits: u8| {
+                        usize::from(digits / 9) * 4 + usize::from(digits % 9).div_ceil(2)
+                    };
+                    let whole = precision.checked_sub(scale).ok_or_else(|| {
+                        Error::Schema(format!("invalid precision for {}.{name}", table.name))
+                    })?;
+                    packed(whole) + packed(scale)
+                }
+                Kind::WideDecimal { precision, .. } => (usize::from(precision) + 1) * 4,
+                Kind::Bool if column.native => 1,
+                Kind::Date if column.native => 3,
+                Kind::LocalTime if column.native => 6,
                 _ => 8,
             };
             width = width.saturating_add(bytes);
@@ -878,6 +906,32 @@ pub(super) fn column_definition(
             } else {
                 checks.push(format!("{name} BETWEEN TIMESTAMPTZ '0001-01-01 00:00:00+00' AND TIMESTAMPTZ '9999-12-31 23:59:59.999999+00'"));
                 "TIMESTAMPTZ(6)".into()
+            }
+        }
+        Kind::WideDecimal { precision, scale } if c.native => {
+            if mysql && scale > 30 {
+                return Err(Error::Schema(format!(
+                    "{}.{} exceeds MySQL native DECIMAL scale 30",
+                    t.name, c.name
+                )));
+            }
+            if !mysql {
+                checks.push(format!("{name} <> CAST('NaN' AS NUMERIC)"));
+            }
+            format!("DECIMAL({precision},{scale})")
+        }
+        Kind::WideDecimal { precision, scale } => {
+            let width = usize::from(precision) + 1;
+            let limit = (crate::data::wide::offset(precision, scale)? as u128) * 2;
+            let zero = "0".repeat(width);
+            if mysql {
+                checks.push(mysql_wide_check(&name, precision));
+                format!("VARCHAR({width}) COLLATE utf8mb4_0900_bin")
+            } else {
+                checks.push(format!(
+                    "{name} ~ '^[0-9]{{{width}}}$' AND {name} > '{zero}' AND {name} < '{limit}'"
+                ));
+                "TEXT COLLATE \"C\"".into()
             }
         }
         Kind::Decimal { precision, scale } if c.native => {

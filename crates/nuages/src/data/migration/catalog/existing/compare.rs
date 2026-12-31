@@ -83,7 +83,11 @@ fn columns(
             Kind::Float => "f64",
             Kind::Bool if native_bool => "bool",
             Kind::Pg(kind) => kind.rust_type(),
-            Kind::Text | Kind::Document | Kind::UuidKey | Kind::UuidRef => "String",
+            Kind::WideDecimal { .. }
+            | Kind::Text
+            | Kind::Document
+            | Kind::UuidKey
+            | Kind::UuidRef => "String",
             _ => "i64",
         };
         let adapter = native.and_then(|layout| layout.fields.get(expected.name.as_str()));

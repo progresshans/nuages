@@ -28,7 +28,11 @@ impl Node {
                     sql.push("CAST(");
                     bind_value(sql, kind, "expression", value)?;
                     sql.push(match kind {
-                        Kind::Text | Kind::UuidRef | Kind::UuidKey | Kind::Document => {
+                        Kind::Text
+                        | Kind::UuidRef
+                        | Kind::UuidKey
+                        | Kind::Document
+                        | Kind::WideDecimal { .. } => {
                             " AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin"
                         }
                         Kind::Float => " AS DOUBLE)",
