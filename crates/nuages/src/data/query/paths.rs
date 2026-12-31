@@ -10,7 +10,9 @@ use super::{
 use crate::{Result, data::HasColumns};
 use std::{any::TypeId, marker::PhantomData, ops::Deref, sync::Arc};
 
+mod editor;
 pub(super) mod filters;
+pub(crate) use editor::LabelPath;
 mod joins;
 pub(in crate::data) use joins::ScalarJoins;
 mod order;
