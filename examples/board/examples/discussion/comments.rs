@@ -7,6 +7,7 @@ mod tags;
 
 const HIDE: Action = Action::named("board.hide_comment");
 const RESTORE: Action = Action::named("board.restore_comment");
+const COMMENTS: ResourceHandle<Comment> = ResourceHandle::new("board.comments");
 
 #[derive(Model)]
 #[model(name = "board.Comment", table = "board_comment", audit = Required, index(post))]
@@ -119,8 +120,8 @@ pub fn with_feed(key: CursorKey) -> App {
 
 /// The same discussion host can run its original notice-only migration.
 pub fn without_desk() -> App {
-    let comments = Resource::<Comment>::new()
-        .name("board.comments")
+    let comments = COMMENTS
+        .builder()
         .nested(Comment::POST, topic())
         .with_schema(Schema::new().field(Comment::BODY, FieldOptions::new().trim()))
         .api("/api/comments/")

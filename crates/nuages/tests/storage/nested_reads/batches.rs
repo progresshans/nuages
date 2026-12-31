@@ -36,7 +36,13 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
         Note::ID.count(),
     ))
     .await;
-    let batch = batch?.into_page();
+    let mut seen = Vec::new();
+    let mapped = batch?.try_map(|id, row| {
+        seen.push(id);
+        Ok(row)
+    })?;
+    assert_eq!(mapped.keys(), seen);
+    let batch = mapped.into_page();
     // One child window and one nested parent fetch, followed by the
     // aggregate's parent visibility and reduction. No per-talk statements.
     assert_eq!(stats.statements, 4);
@@ -57,6 +63,48 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     assert_eq!(replies.items[0], serde_json::json!({"body": "two"}));
     let (_, (_, (replies, count))) = &batch.items[2];
     assert!(replies.items.is_empty() && count.is_none());
+
+    // A smaller page keeps its own lookahead, separate from the child's
+    // preview. The callback cannot see or accidentally emit the next parent.
+    let single = tx
+        .resource::<Talk>("directory.Titles")?
+        .order_by(|t| t.id.asc())
+        .load_page((1, 1))
+        .await?;
+    let replies = tx.resource::<Note>(Note::NAME)?.order_by(|n| n.id);
+    let result = single
+        .attach_summary(
+            replies,
+            Note::TALK,
+            TextOnly::preview(1),
+            Note::ID.count(),
+            |id, _, preview, total| {
+                assert_eq!(id, data.first);
+                assert!(preview.has_next);
+                assert_eq!(preview.items[0], serde_json::json!({"body":"three"}));
+                Ok(total)
+            },
+        )
+        .await?
+        .into_rows();
+    assert!(result.has_next);
+    assert_eq!((result.page, result.items), (1, vec![Some(2)]));
+
+    let parents = tx
+        .resource::<Talk>("directory.Titles")?
+        .order_by(|t| t.id.asc())
+        .load_page(1)
+        .await?;
+    let mut visited = vec![];
+    let failed = parents.try_map(|id, row| {
+        visited.push(id);
+        if id == data.second {
+            return Err(Error::Invalid("link"));
+        }
+        Ok(row)
+    });
+    assert!(matches!(failed, Err(Error::Invalid("link"))));
+    assert_eq!(visited, [data.first, data.second]);
     let none = tx
         .resource::<Talk>("directory.Titles")?
         .filter_expr(Filter::none())

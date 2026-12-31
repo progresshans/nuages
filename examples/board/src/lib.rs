@@ -7,6 +7,7 @@ use articles::{PUBLISH, publish};
 use nuages::prelude::*;
 
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
+pub const CARDS: ResourceHandle<Article> = ResourceHandle::new("board.cards");
 
 pub fn app() -> App {
     let app = App::new("Board");
@@ -47,8 +48,8 @@ fn posts() -> Resource<Article> {
 }
 
 fn cards() -> Resource<Article> {
-    Resource::new()
-        .name("board.cards")
+    CARDS
+        .builder()
         .operation_prefix("cards")
         .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
