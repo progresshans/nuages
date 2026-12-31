@@ -4,6 +4,8 @@ mod bounded;
 mod choices;
 mod contracts;
 mod fields;
+#[cfg(feature = "sqlite")]
+mod file_paths;
 mod formset;
 mod guest;
 mod model_text;

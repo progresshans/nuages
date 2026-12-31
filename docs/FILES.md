@@ -4,6 +4,35 @@
 
 P0의 [Board](../examples/board/src/lib.rs)는 글 한 건에 **현재 대표 이미지 한 장**을 연결한다. 서버에는 화면용 이미지와 축소본을 저장한다. 업로드 원문은 공개하거나 영구 보관하지 않는다. 이미지 조회는 해당 글의 읽기 권한을, 교체와 해제는 글의 편집 권한을 따른다.
 
+## 기존 파일을 선택하는 입력
+
+이미 등록한 인쇄용 템플릿에서 하나를 선택할 때는 `FilePath`와 `FileChoices`를 사용할 수 있다. 파일의 내용이나 서버의 전체 경로를 응답에 포함하지 않는다.
+
+```rust
+#[derive(Model)]
+#[model(name = "print.Layout", table = "print_layout")]
+#[schema(fields(id, template))]
+struct Layout {
+    id: Key<Self>,
+    #[column(max_len = 60)]
+    template: FilePath,
+}
+
+let files = FileChoices::read_dir("templates")?
+    .matching(|path| path.ends_with(".html"));
+let input = Input::for_create(Layout::TEMPLATE).file_choices(files.clone());
+let form = Form::new().field(input);
+let editor = FieldOptions::new().file_choices(files);
+let app = App::new("Print").accounts(Accounts::username()).admin(|admin| {
+    admin.register::<Layout>().field(Layout::TEMPLATE, editor);
+});
+```
+
+- 목록은 앱을 시작할 때 신뢰하는 폴더에서 한 번 읽는다. 직속 일반 파일을 모으고 숨김 파일·하위 폴더·심볼릭 링크는 건너뛴다. 정렬한 상대 경로만 보유하며 폼마다 디렉터리를 다시 열지 않는다. 직접 만든 목록에는 `FileChoices::new`를 쓴다. 비어 있거나 필드 조건에 맞지 않는 목록은 구성 오류다.
+- 파일명은 상위 경로·절대 경로·역슬래시를 허용하지 않는다. [폼·리소스·관리자](../crates/nuages/tests/storage/forms/file_paths.rs)에서 제출값이 해당 목록에 있는지 확인한다. 공개 명세에는 파일 목록을 넣지 않는다. 사용 주체마다 목록이 다르면 기존 `choices_for`를 쓴다.
+- `FilePath` 자체는 이름의 표현만 검사한다. 파일을 열 권한, 디렉터리 변경, 삭제·교체와 심볼릭 링크 처리는 실제 파일을 사용하는 서비스 책임이다. 업로드와 저장소의 수명 주기는 아래 파일·이미지 필드에서 관리한다.
+- `FieldOptions`는 카탈로그를 공유하기 위해 Clone을 구현한다. 같은 설정을 여러 열에 넘길 때는 두 번째 사용 전까지 `.clone()`한다.
+
 ## 모델에서 파일과 이미지를 선언하기
 
 [Board 게시글](../examples/board/src/articles.rs)의 대표 이미지와 [Agenda 예약](../examples/agenda/src/reservations.rs)의 문서처럼 소유 모델에 필드를 선언한다. 문서는 `files`, 이미지는 `images` 기능을 선택한다. 아래 문서는 한 번에 두 개까지, 파일당 2 MiB까지 받는 앱의 예다.

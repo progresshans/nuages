@@ -1,7 +1,9 @@
 //! Typed storage for application services. Request permissions and audit records
 //! belong to the service that owns the transaction, never to a SQL column.
 mod builtin;
-pub use builtin::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+mod file_path;
+pub use builtin::{Email, FilePath, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+pub use file_path::FileChoices;
 mod calendar;
 pub(crate) mod current;
 pub use current::atomic;
