@@ -268,6 +268,19 @@ def main(base, preview=False):
     if not paths:
         print("Documentation change. No Rust build selected.")
         return
+    # A syntax experiment needs the actual benchmark binary, not another
+    # storage-suite link. Any simultaneous product change still runs below.
+    bench = {"crates/nuages/benches/deferred_paths.rs", "dev/deferred_paths.py"}
+    if bench.intersection(paths) and all(Path(p).is_file() for p in bench):
+        if preview:
+            print("Deferred path SQLite smoke")
+        else:
+            sp.run(["python3", "-B", "dev/deferred_paths.py", "--smoke"], check=True)
+        if set(paths) <= bench | {"dev/pr-check", ".github/workflows/candidate.yml"}:
+            if not preview:
+                check_tools([p for p in paths if p == "dev/pr-check"])
+                sp.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
+            return
     if preview:
         print("Common base:", base)
         print("Inputs:", *sorted(paths), sep="\n")

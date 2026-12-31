@@ -1,5 +1,15 @@
 # ORM 성능과 공개 API 사용성
 
+## 두 단계 관계에서 load 생략 비교
+
+수동 후보 `paths`는 Linux의 [전용 테스트](../crates/nuages/benches/deferred_paths.rs)를 세 드라이버와 최적화한 bench 프로필로 한 번 빌드한다. [실행기](../dev/deferred_paths.py)는 `./db up pg mysql`로 준비한 서버의 격리된 DB와 임시 SQLite를 사용한다. PR에서는 이 실험 자체를 변경할 때만 SQLite 한 조건을 검사한다.
+
+상품 512개가 한 분류와 진열대를 공유하거나 모두 다른 대상을 참조한다. 4 KiB 진열대 이름을 첫 상품 또는 모든 상품에서 소비한다. 같은 DB에서 각 방식을 별도 프로세스와 읽기 스냅샷으로 실행하고 예열 후 7회 중앙값을 비교한다. 실제로 소비한 상품 순서·전체 문자열의 해시, SQL·수신 행·바인드 수와 프로세스 최고 RSS를 구분한다. 프로세스 최고치에는 드라이버와 런타임도 포함된다.
+
+- load는 일반 모델의 `p.load(|p| p.category.shelf.name).await?`다. field는 부모를 빌려 `p.category.shelf.name.await?`를 지원하는 단일 필드 실험이다. 페이지의 모든 행에 한 번의 접근을 준비하는 별도 벡터의 바이트 수를 표시한다. 더 많은 필드·캐시·순환 경로를 자동 생성했을 때의 크기를 뜻하지 않는다.
+- method는 호출하는 시점에만 경로를 만드는 `p.category().shelf().name().await?`다. 두 시제품은 같은 ORM의 지연 조회를 사용한다. 계산·SQL 생략 없이 문법과 준비 비용을 비교한다.
+- with는 관계 모델을 미리 읽고 values는 위치와 이름만 선택한다. 접근한 열과 결과가 같아도 앞서 읽어야 하는 양과 SQL 수가 다르다. 빌드 시간은 다섯 방식을 포함한 실행 파일 전체다.
+
 ## 실제 QuerySet에서 관계를 읽는 비용
 
 [원격 워크스페이스 52b3f4f4](https://github.com/progresshans/nuages/actions/runs/52768071987/job/163325503453) · [48개 조건의 SQL·행·바인드·시간·RSS](reference/queryset-read-cost.csv) · [Rust 측정 코드](../crates/nuages/tests/storage/peer_cost.rs) · [별도 프로세스와 대조 방법](../dev/workloads.py)
