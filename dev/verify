@@ -61,6 +61,7 @@ def run(targets, features):
         for pattern in filters:
             if pattern and not any(pattern in test for test in passed):
                 raise SystemExit(f"{target}: no passing test matched {pattern}")
+    return binaries
 
 
 def main():

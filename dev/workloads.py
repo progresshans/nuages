@@ -40,7 +40,7 @@ def report(title, text):
 
 
 def listing(engine, lines):
-    expected = {(p, m) for p in ("callback", "sql") for m in ("search", "page", "cursor")}
+    expected = {(p, m) for p in ("callback", "sql") for m in ("search", "page", "cursor", "admin")}
     results = []
     for line in lines:
         data = json.loads(line)
@@ -51,7 +51,10 @@ def listing(engine, lines):
         n, sql, rows, actor, calls, median, p95 = (count(data[field]) for field in
             ("n", "statements", "rows", "actor_fields", "callbacks", "median_ns", "p95_ns"))
         require(n == 21 and sql > 0 and rows >= 21 and actor > 0)
-        if key[0] == "sql":
+        if key[1] == "admin":
+            # Includes authentication and the staff-grant lookup.
+            require(calls == (0 if key[0] == "sql" else 4573))
+        elif key[0] == "sql":
             require((sql, rows, calls) == (1, 21, 0))
         else:
             require(0 < calls <= rows)

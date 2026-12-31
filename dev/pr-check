@@ -314,7 +314,16 @@ def main(base, preview=False):
     # The default features of all selected apps already include SQLite.
     # No server credentials, new build matrix or second Cargo invocation.
     print("Selected:", ", ".join(t for _, t, _ in targets), flush=True)
-    runpy.run_path("dev/verify")["run"](targets, features)
+    binaries = runpy.run_path("dev/verify")["run"](targets, features)
+    # The ignored fixture is otherwise only exercised on release candidates.
+    # Reuse the same storage executable when the measurement itself changes.
+    profile = "crates/nuages/tests/storage/listing/profile.rs"
+    if profile in paths and Path(profile).is_file():
+        workloads = runpy.run_path("dev/workloads.py")
+        case = next(c for c in workloads["CASES"] if c[0] == "storage" and c[1].startswith("listing::"))
+        target, name, marker, parse, _ = case
+        with runpy.run_path("db")["isolated"]("sqlite") as (url, _, _):
+            print(workloads["run_case"](binaries[target], name, marker, "sqlite", url, parse))
 
 
 if __name__ == "__main__":
