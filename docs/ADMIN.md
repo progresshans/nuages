@@ -233,6 +233,7 @@ async fn restore(mut items: AdminSelection<Item>) -> Result<AdminResult> {
 - `.allow_all()`은 현재 검색·필터에 맞는 모든 페이지를 한 번에 선택할 수 있게 한다. 선택 전체의 키와 버전을 확인한 뒤 다시 조회해 변경되면 거절한다. 이 옵션은 모든 대상 행을 메모리에 올리고 쓰기에서 한 트랜잭션 동안 잠근다. 규모가 큰 업무는 조건을 좁히거나 별도 배치 작업으로 나눈다.
 - `.confirm(...)`과 `.form(...)`은 실행 전에 한 단계를 더 표시한다. 일반 폼의 단일 값 입력과 검증을 재사용한다. 전송용 `selected`, `across`, `confirmed`, `version`, `csrf`는 입력 이름으로 쓸 수 없다. 확인 화면에 표시한 대상은 현재 계정의 세션과 경로에 묶인다. `Revision`이 없는 모델은 버전 충돌을 감지할 수 없으며 잠근 시점의 값으로 처리한다.
 - 쓰기는 현재 직원과 조직, 화면, 행별 수정 권한, 입력 필드 규칙과 버전을 다시 확인한다. `.permit(...)`은 기존 권한에 조건을 더한다. 작업 함수가 보조 저장 모델에 `insert`한 행, 기존 편집 처리기, 대상별 이력과 큐 등록은 한 번에 확정하거나 함께 취소한다. 별도 연결에서 모델을 쓰거나 외부 통신을 실행하지 않는다.
+- 액션 폼의 값은 `items.input()`에서 읽는다. `items.update(...)`는 선택한 열의 값만 [리소스 수정 처리기](API.md#p10-자동-처리를-교체하는-경계)에 전달한다. 예를 들어 리소스의 `update_inputs`에 모델 열이 아닌 필수 `reason`이 있으면 액션 폼에서 같은 이름을 받아도 수정 요청은 거절된다. 이 경우 해당 입력을 받는 수정 화면을 사용한다.
 - `items.after_commit(...)`은 성공 뒤 로컬에서 실행할 일에 사용한다. `AdminAction::enqueue(task_key)`는 버전이 있는 대상마다 [작업 큐](TASKS.md)에 현재 리비전의 참조를 등록한다. 작업자는 읽기 전에 현재 자격을 재확인한다.
 - `.read_only()`는 조회 권한과 읽기 스냅샷만 사용한다. [Board의 제목 다운로드](../examples/board/src/admin.rs)는 선택한 업무 값과 `items.respond(Response::json_attachment(...)?)`로 파일을 반환한다. `items.success(...)`는 결과 메시지와 함께 목록으로 돌아간다. `items.respond(Response::redirect(...)?)`도 가능하다.
 
