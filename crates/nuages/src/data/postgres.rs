@@ -300,7 +300,7 @@ impl PgType {
         if self.range() {
             json!({"type":"array","description":"A half-open [lower, upper) pair. A null bound is unbounded. [] is empty.",
                 "items":{"anyOf":[element,{"type":"null"}]},
-                "oneOf":[{"maxItems":0},{"minItems":2,"maxItems":2}]})
+                "anyOf":[{"maxItems":0},{"minItems":2,"maxItems":2}]})
         } else {
             json!({"type":"array","items":element})
         }
@@ -472,6 +472,40 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn optional_range_schemas_admit_sql_null_empty_and_unbounded_ends() {
+        let span = ArchiveFilter::SPAN.field();
+        for read in [true, false] {
+            let schema = crate::spec::field_type(span, read);
+            let validate = jsonschema::draft202012::new(&schema).unwrap();
+            for value in [
+                json!(null),
+                json!([]),
+                json!([null, null]),
+                json!([null, "2028-03-01"]),
+                json!(["2028-02-01", null]),
+            ] {
+                assert!(validate.is_valid(&value), "{schema} rejected {value}");
+                assert!(serde_json::from_value::<Option<PgRange<Date>>>(value).is_ok());
+            }
+            for value in [
+                json!(["2028-03-01"]),
+                json!([null, null, null]),
+                json!([1, null]),
+                json!("empty"),
+            ] {
+                assert!(!validate.is_valid(&value), "{schema} permitted {value}");
+                assert!(serde_json::from_value::<Option<PgRange<Date>>>(value).is_err());
+            }
+            let mut required = span.clone();
+            required.nullable = false;
+            let validator =
+                jsonschema::draft202012::new(&crate::spec::field_type(&required, read)).unwrap();
+            assert!(!validator.is_valid(&json!(null)));
+            assert!(validator.is_valid(&json!([null, null])));
+        }
     }
 
     #[test]
