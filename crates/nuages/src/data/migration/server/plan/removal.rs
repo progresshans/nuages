@@ -76,7 +76,7 @@ pub(super) fn column(
         target: Target::DropColumn(Box::new(DroppedColumn {
             name: name.into(),
             #[cfg(feature = "mysql")]
-            auto_increment: table.column("id")?.kind == super::Kind::Key,
+            auto_increment: table.generated_integer_id(),
             #[cfg(feature = "mysql")]
             check,
             #[cfg(feature = "mysql")]

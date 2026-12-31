@@ -463,6 +463,7 @@ fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column>
     if matches!(edit, Edit::Rename { .. }) {
         let field = table.column(name)?;
         if field.kind.is_key()
+            || table.primary_member(name)
             || field.kind == Kind::Revision
             || table.scope.as_deref() == Some(name)
         {
@@ -503,6 +504,7 @@ pub(super) fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
 pub(super) fn scalar<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     let c = table.column(name)?;
     if c.kind.is_key()
+        || table.primary_member(name)
         || c.kind.is_ref()
         || c.kind == Kind::Revision
         || c.unique
@@ -865,6 +867,14 @@ fn validate_dependencies(model: &str, old: &Table, edit: &Edit) -> Result<()> {
         Edit::Rename { from, .. } => from,
         _ => edit.destination(),
     };
+    // Validate the historical key before transforming the comparison
+    // snapshot. This also covers account and foreign-key conversions.
+    if old.primary_member(modified) {
+        return Err(invalid(
+            model,
+            "cannot edit a composite primary key member in place",
+        ));
+    }
     if old.conditional_uses(modified) {
         return Err(invalid(
             model,

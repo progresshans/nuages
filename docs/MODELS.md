@@ -231,6 +231,48 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 - `Restrict`, `Cascade`, `SetNull`과 서비스 수준 보호를 구분한다. `SetNull`은 nullable 외래키에서만 가능하다. DB 전파 삭제와 앱의 이벤트·감사 대상이 다르면 계획 단계에서 드러낸다.
 - 일반 모델에 작성자, 게시 여부, 버전, 생성·수정 시각, 소프트 삭제를 요구하지 않는다. 그중 하나를 켰을 때 기본 조회·고유성·복구·감사에 어떤 영향을 주는지 해당 기능이 설명해야 한다.
 
+### 여러 열을 기본 키로 쓰는 저장 모델
+
+[Supply](../examples/supply/src/shelves.rs)에서는 창고마다 같은 선반 번호를 다시 사용한다. 두 값을 함께 지정해야 한 행을 찾을 수 있다.
+
+```rust
+use nuages::prelude::*;
+
+#[derive(Model)]
+#[model(name = "supply.Shelf", table = "supply_shelf", primary_key(warehouse, bin))]
+struct Shelf {
+    #[column(max_len = 32)]
+    warehouse: String,
+    #[column(min = 1)]
+    bin: i32,
+    #[column(max_len = 80)]
+    label: String,
+}
+
+let app = App::new("Supply").composite::<Shelf>();
+```
+
+기본 키를 선언하면 derive가 저장 전용 `CompositeModel`을 구현한다. `App::composite` 또는 오프라인 이력의 `Migrations::composite`에 등록한다. 쿼리 실행 전까지 현재 연결이 필요하지 않다.
+
+```rust
+let shelf = Shelf::create([
+    Shelf::WAREHOUSE.set("West".into()),
+    Shelf::BIN.set(1),
+    Shelf::LABEL.set("Paper".into()),
+]).await?;
+let key = shelf.pk();
+let label = Shelf::get(key.clone()).await?.label;
+let keys = [key.clone(), ("East".to_owned(), 1), key.clone()];
+let rows = Shelf::get(&keys).await?;
+let matching = Shelf::filter(|s| s.warehouse.eq("West")).all().await?;
+Shelf::update(key.clone(), [Shelf::LABEL.set("Notebooks".into())]).await?;
+Shelf::delete(key).await?;
+```
+
+키 타입은 선언 순서의 튜플이다. 한 건이 없으면 `Error::NotFound`, 배열·벡터·슬라이스는 요청 순서대로 `Vec<Option<Shelf>>`를 받는다. SQL 실행 시 키의 중복을 제거하고 바인딩 여유에 맞춰 분할한다. `all`은 키 순서대로 읽고 `count`는 행 개수를 센다. `filter`에 일반 모델과 같은 열 조건을 쓴다. 생성할 때 키를 전부 지정한다. 기존 행의 키를 바꾸는 `update`는 거절한다. 여러 쓰기를 묶으려면 같은 `atomic` 안에서 호출한다.
+
+이 경로는 일반 저장과 직접 호출하는 서비스에 쓰인다. 단일 객체 키에 의존하는 리소스·관리자·조직 범위·필수 감사·파일·버전 및 역참조 선언은 지원하지 않는다. 이 기능들이 필요한 경우 단일 정수 또는 UUID 키를 유지하고 업무 키에 `unique(warehouse, bin)`을 선언한다. [물리 기본 키와 기존 이력](DATABASES.md#복합-기본-키와-데이터-보존) · [재시작과 롤백 검사](../crates/nuages/tests/storage/query_flow/composite.rs)
+
 ### 조직 범위와 복합 참조
 
 `#[model(scope = organization, unique(organization, code), index(organization, category))]`에서 이름은 Rust 필드명이다. 첫 필드는 등록된 조직 모델을 가리키는 필수 참조다. 각 상품은 한 조직에 속하고 같은 상품 코드를 서로 다른 조직에서 사용할 수 있다. [Shop 상품·분류·중간 모델](../examples/shop/src/models.rs)

@@ -7,7 +7,6 @@ use super::super::super::{
     schema::ident,
 };
 use super::{Dialect, Error, PgConnection, Plan, Result, catalog, inspect, lock, record_applied};
-use crate::data::Kind;
 use sqlx::{AssertSqlSafe, Connection};
 
 impl History {
@@ -107,7 +106,7 @@ async fn validate(conn: &mut PgConnection, schema: &Schema) -> Result<Checked> {
                 .await?;
             link.verify(orphan.map(crate::db::Row::Postgres))?;
         }
-        if table.column("id")?.kind == Kind::Key {
+        if table.generated_integer_id() {
             // Read the owned identity sequence, never call nextval or setval.
             let (namespace, sequence):(String,String) = sqlx::query_as(
                 "SELECT ns.nspname::text, s.relname::text FROM pg_class s

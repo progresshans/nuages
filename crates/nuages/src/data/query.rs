@@ -49,6 +49,7 @@ pub use change::JsonLookup;
 use change::Node;
 pub use change::{SqlFunction, ValueExpr};
 mod comparison;
+pub mod composite;
 use comparison::Operand;
 pub use comparison::{Compare, Ordered, QueryLiteral};
 
@@ -1234,6 +1235,52 @@ fn predicate(
     Ok(())
 }
 
+fn validate_literal(
+    field: &Field,
+    value: &Scalar,
+    text_rule: Option<super::TextRule>,
+    validator: Option<super::FieldValidator>,
+) -> Result<()> {
+    match (field.kind, value) {
+        (_, Scalar::Null) if field.nullable => (),
+        (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
+        (Kind::Text, Scalar::Text(text)) => {
+            field.validate_text(text)?;
+            // Explicit storage() and expression literals can supply a
+            // plain String. Do not let them bypass the model's rule.
+            if text_rule.is_some_and(|rule| !rule.accepts_stored(text)) {
+                return Err(Error::Invalid(field.name));
+            }
+        }
+        (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => (),
+        (Kind::Binary, Scalar::Binary(_)) => (),
+        (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
+        (Kind::Integer, Scalar::Integer(n)) => field
+            .validate_integer(*n)
+            .map_err(|_| Error::Invalid(field.name))?,
+        (
+            Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
+            Scalar::Integer(n),
+        ) => {
+            let (min, max) = field.kind.encoded_range()?;
+            if !(min..=max).contains(n) {
+                return Err(Error::Invalid(field.name));
+            }
+        }
+        (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
+        (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
+        _ => return Err(Error::Invalid(field.name)),
+    }
+    if let Some(validate) = validator {
+        validate(value).map_err(|code| {
+            Error::Validation(vec![
+                field.input_error(crate::FieldError::new(field.name, code)),
+            ])
+        })?;
+    }
+    Ok(())
+}
+
 fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     let mut seen = BTreeSet::new();
     for Assignment(field, node, _) in values {
@@ -1262,43 +1309,12 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             }
             continue;
         };
-        match (field.kind, value) {
-            (_, Scalar::Null) if field.nullable => (),
-            (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
-            (Kind::Text, Scalar::Text(text)) => {
-                field.validate_text(text)?;
-                // Explicit storage() and expression literals can supply a
-                // plain String. Do not let them bypass the model's rule.
-                if M::text_rule(field.name).is_some_and(|rule| !rule.accepts_stored(text)) {
-                    return Err(Error::Invalid(field.name));
-                }
-            }
-            (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => (),
-            (Kind::Binary, Scalar::Binary(_)) => (),
-            (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
-            (Kind::Integer, Scalar::Integer(n)) => field
-                .validate_integer(*n)
-                .map_err(|_| Error::Invalid(field.name))?,
-            (
-                Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
-                Scalar::Integer(n),
-            ) => {
-                let (min, max) = field.kind.encoded_range()?;
-                if !(min..=max).contains(n) {
-                    return Err(Error::Invalid(field.name));
-                }
-            }
-            (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
-            (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
-            _ => return Err(Error::Invalid(field.name)),
-        }
-        if let Some(validate) = M::validator(field.name) {
-            validate(value).map_err(|code| {
-                Error::Validation(vec![
-                    field.input_error(crate::FieldError::new(field.name, code)),
-                ])
-            })?;
-        }
+        validate_literal(
+            field,
+            value,
+            M::text_rule(field.name),
+            M::validator(field.name),
+        )?;
     }
     for Assignment(field, node, _) in values {
         if !matches!(node, Node::Literal(_)) {
@@ -1306,19 +1322,30 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         }
     }
     if insert {
-        for f in M::FIELDS {
-            if seen.contains(f.name) {
-                continue;
-            }
-            if let Some(error) = f.check_null(f.name, M::validator(f.name)) {
-                return Err(Error::Validation(vec![error]));
-            }
-            if f.required_on_create() && !f.kind.is_key() && f.kind != Kind::Revision {
-                return Err(Error::Invalid(f.name));
-            }
-        }
+        validate_omissions(M::FIELDS, &seen, M::validator)?;
     } else if values.is_empty() && !M::FIELDS.iter().any(|f| f.kind == Kind::Revision) {
         return Err(Error::Invalid("empty update"));
+    }
+    Ok(())
+}
+
+// Scalar and tuple identities share omission semantics. A missing nullable
+// value is validated as NULL only when no default supplies a value.
+fn validate_omissions(
+    fields: &[Field],
+    seen: &BTreeSet<&str>,
+    validator: fn(&str) -> Option<super::FieldValidator>,
+) -> Result<()> {
+    for field in fields {
+        if seen.contains(field.name) {
+            continue;
+        }
+        if let Some(error) = field.check_null(field.name, validator(field.name)) {
+            return Err(Error::Validation(vec![error]));
+        }
+        if field.required_on_create() && !field.kind.is_key() && field.kind != Kind::Revision {
+            return Err(Error::Invalid(field.name));
+        }
     }
     Ok(())
 }
@@ -1328,6 +1355,25 @@ pub(super) use unique::Unique;
 mod batch;
 mod through;
 pub(super) use batch::{GROUP_BINDS, insert_with_target};
+
+// Factories run only on omitted values, inside the actual write unit.
+// The resulting assignments still pass ordinary storage validation.
+fn apply_factories<M>(
+    values: &mut Vec<Assignment<M>>,
+    fields: &'static [Field],
+    generate: fn(&str) -> Option<Result<Scalar>>,
+) -> Result<()> {
+    for field in fields.iter().filter(|field| field.factory) {
+        if !values.iter().any(|a| a.0.name == field.name) {
+            values.push(Assignment(
+                field,
+                Node::Literal(generate(field.name).ok_or(Error::Invalid(field.name))??),
+                PhantomData,
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn prepare_insert<M: Model>(
     values: &mut Vec<Assignment<M>>,
@@ -1342,17 +1388,7 @@ fn prepare_insert<M: Model>(
             Some(_) => return Err(Error::Forbidden),
         }
     }
-    // Fill only absent slots. Explicit NULL is not an omitted value.
-    // Generated values still pass through normal bounds and validation.
-    for f in M::FIELDS.iter().filter(|f| f.factory) {
-        if !values.iter().any(|a| a.field().name == f.name) {
-            values.push(Assignment(
-                f,
-                Node::Literal(M::insert_default(f.name).ok_or(Error::Invalid(f.name))??),
-                PhantomData,
-            ));
-        }
-    }
+    apply_factories(values, M::FIELDS, M::insert_default)?;
     // Reject caller-supplied primary keys before inserting our own. An
     // integer key is left to the engine, including in multi-row inserts.
     validate(values, true)?;

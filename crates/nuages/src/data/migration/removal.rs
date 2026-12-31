@@ -76,6 +76,7 @@ pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Res
                 .ok_or_else(|| Error::Schema(format!("no stored model named {model}")))?;
             let old = table.column(column)?;
             if old.kind.is_key()
+                || table.primary.contains(column)
                 || old.kind == Kind::Revision
                 || table.scope.as_ref() == Some(column)
             {

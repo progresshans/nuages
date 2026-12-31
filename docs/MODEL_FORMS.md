@@ -53,6 +53,8 @@ struct Post {
 
 이 규칙은 [Django의 날짜별 검증](https://docs.djangoproject.com/en/6.1/ref/models/fields/#unique-for-date)처럼 동시 요청을 직렬화하는 DB 제약을 설치하지 않는다. 각 트랜잭션에 보이는 행을 검사하므로 업무에서 반드시 유일해야 하면 기간 키를 모델에 두고 데이터베이스의 복합 고유 제약으로 보장한다. 조건부 일괄 변경과 직접 SQL에 자동 적용하지 않는다.
 
+복합 기본 키를 가진 저장 모델에서는 `unique_for_date`, `unique_for_month`, `unique_for_year`를 선언할 수 없다. 이 검증은 단일 객체 키를 기준으로 현재 행을 제외한다. 여러 열이 한 행을 식별한다면 필요한 기간을 별도 열로 저장하고 업무 조건에 맞는 `unique(...)` 제약을 선언한다.
+
 ## 입력받을 열 고르기
 
 ```rust
