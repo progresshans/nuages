@@ -263,6 +263,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     actor,
                     &selected,
                     ListWindow::exact(batch.len() as u32, 0),
+                    columns,
                 )
                 .await?
                 .items;
@@ -271,7 +272,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     item.access.permits(key) && inputs.permits(&item.row, &item.access)
                 });
             }
-            self.expand(conn, actor, &mut rows).await?;
+            self.expand(conn, actor, &mut rows, columns).await?;
             for item in rows {
                 publish(item.row.id().object_id(), item.select(self, columns));
             }
@@ -446,19 +447,32 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.nested.iter().any(|n| n.via.name == field.name)
     }
 
+    pub(super) fn expands(&self, columns: Option<&[&Field]>) -> bool {
+        match columns {
+            None => !self.nested.is_empty() || self.has_pickers(),
+            Some(fields) => fields
+                .iter()
+                .any(|f| self.is_nested(f) || self.has_picker(f)),
+        }
+    }
+
     // Only a registered, single-valued, fully SQL-scoped edge qualifies.
     // Keep per-row masks, scalar pickers and deeper graphs on the batch path.
     pub(super) fn joined_leaf(
         &self,
         actor: Option<&Actor>,
+        columns: Option<&[&Field]>,
     ) -> Option<(JoinedLeaf<'_>, super::FieldAccess<M>)> {
-        let [edge] = self.nested.as_slice() else {
-            return None;
-        };
-        if !edge.valid
+        let mut needed = self
+            .nested
+            .iter()
+            .filter(|edge| columns.is_none_or(|fields| fields.contains(&edge.via)));
+        let edge = needed.next()?;
+        if needed.next().is_some()
+            || !edge.valid
             || !self.readable(edge.via)
             || super::mask::rule::<M, Site>().is_some()
-            || self.has_scalar_pickers()
+            || self.has_scalar_pickers(columns)
         {
             return None;
         }
@@ -474,8 +488,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         conn: &mut Conn,
         actor: Option<&Actor>,
         items: &mut [Visible<M>],
+        columns: Option<&[&Field]>,
     ) -> Result<()> {
-        self.expand_matching(conn, actor, items, |_| true).await
+        self.expand_matching(conn, actor, items, |field| {
+            columns.is_none_or(|fields| fields.contains(&field))
+        })
+        .await
     }
 
     pub(super) async fn expand_matching(

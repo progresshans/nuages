@@ -56,7 +56,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         }
         let rule = mask::rule::<M, Site>();
         let mut page = cursor
-            .joined(db, &resource.username_joins(), |row| {
+            .joined(db, &resource.username_joins(columns), |row| {
                 let access = match rule {
                     Some(rule) => Arc::new(base.with_row(row, self.actor, rule)),
                     None => base.clone(),
@@ -65,7 +65,9 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
             })
             .await?
             .map(|(pair, access)| Visible::new(pair, access));
-        resource.expand(db, self.actor, &mut page.items).await?;
+        resource
+            .expand(db, self.actor, &mut page.items, columns)
+            .await?;
         Ok(page.map(|row| row.select(resource, columns)))
     }
 }

@@ -796,8 +796,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let page = ctx.page()?;
         let window = crate::data::ListWindow::page(page, self.size)?;
         // Additional windows and related reads must observe one snapshot.
-        let expands =
-            !self.nested.is_empty() || self.has_pickers() || (ctx.form && self.has_cover());
+        let columns = if ctx.form {
+            None
+        } else {
+            self.responses.columns(Output::List)
+        };
+        let expands = self.expands(columns) || (ctx.form && self.has_cover());
         if snapshot.is_none() && (inputs.row_rule::<M, Site>().is_some() || expands) {
             snapshot = Some(
                 ctx.state
@@ -809,19 +813,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let db = read.connection();
         if !ctx.form {
             let value = self
-                .projected_page(
-                    db,
-                    ctx.actor(),
-                    &query,
-                    &inputs,
-                    window,
-                    self.responses.columns(Output::List),
-                )
+                .projected_page(db, ctx.actor(), &query, &inputs, window, columns)
                 .await?;
             return ctx.json(value.into_json());
         }
         let rows = self
-            .listed(db, ctx.actor(), &query, &inputs, window)
+            .listed(db, ctx.actor(), &query, &inputs, window, None)
             .await?;
         let mut layout = self.layout(ctx)?;
         #[cfg(feature = "images")]
