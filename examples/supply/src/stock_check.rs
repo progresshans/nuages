@@ -28,7 +28,7 @@ struct ScanResult {
 
 pub(super) fn route() -> Route {
     Route::get_typed("supply.stock_check", "/api/stock-check/", check)
-        .query(QueryParam::text("id").required().repeated())
+        .query(QueryParam::key::<Product>("id").required().repeated())
 }
 
 async fn check(ctx: Context) -> Result<ScanResult> {

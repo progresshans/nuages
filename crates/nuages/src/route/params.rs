@@ -1,6 +1,10 @@
 //! Arguments shared by named links, inbound service views and the API description.
 use super::Contract;
-use crate::{Error, Result, input};
+use crate::{
+    Error, Result,
+    data::{Kind, Model, Store},
+    input,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -129,6 +133,7 @@ pub(crate) enum QueryKind {
     Text,
     Integer,
     Bool,
+    Key(PathKind),
 }
 
 impl QueryKind {
@@ -137,6 +142,9 @@ impl QueryKind {
         let raw = value.as_str().ok_or_else(invalid)?;
         *value = match self {
             Self::Text => return Ok(()),
+            // The same wire spelling is used in URLs, OpenAPI, and the
+            // typed key deserializer. Never round a large key to a number.
+            Self::Key(kind) => return kind.accepts(raw).then_some(()).ok_or_else(invalid),
             Self::Integer => Value::from(raw.parse::<i64>().map_err(|_| invalid())?),
             Self::Bool => Value::Bool(raw.parse::<bool>().map_err(|_| invalid())?),
         };
@@ -168,6 +176,21 @@ impl QueryParam {
             kind: QueryKind::Text,
             required: false,
             repeated: false,
+        }
+    }
+    /// Accept the canonical integer or UUID key of a model, as a string.
+    /// With `QueryParam::key::<Product>("id").required().repeated()`, use
+    /// `ctx.query::<Vec<Key<Product>>>("id")?` for an integer-keyed product.
+    /// This validates only the key format. The handler still checks access.
+    pub const fn key<M: Model>(name: &'static str) -> Self {
+        // RecordKey is sealed to Key and UuidKey.
+        let shape = match M::Id::KIND {
+            Kind::UuidKey => PathKind::Uuid,
+            _ => PathKind::Key,
+        };
+        Self {
+            kind: QueryKind::Key(shape),
+            ..Self::text(name)
         }
     }
     /// A signed 64-bit integer.
