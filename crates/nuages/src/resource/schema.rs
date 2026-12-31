@@ -296,10 +296,17 @@ impl Rules {
     }
 
     pub(crate) fn options(&self, f: &Field) -> FieldOptions {
-        self.columns
+        let mut options = self
+            .columns
             .get(f.name)
             .map(|(_, r)| *r)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if (options.readable(f) || options.plain_entry(f))
+            && (options.writable(f, true) || options.writable(f, false))
+        {
+            options.control.inherit_choices(f);
+        }
+        options
     }
     pub(crate) fn name(&self, f: &Field) -> &'static str {
         self.options(f).alias.unwrap_or(f.name)
@@ -397,11 +404,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ));
                 }
             }
-            options.control.validate(
-                &options.descriptor(f, false, self.is_nested(f)),
-                options.trim,
-                M::text_rule(f.name),
-            )?;
+            let control = rules.options(f).control;
+            let mut input = options.descriptor(f, false, self.is_nested(f));
+            if options.plain_entry(f)
+                && control.select()
+                && !options.control.select()
+                && control.widget.is_none()
+            {
+                // An inferred enum select is a normal intake control. Only
+                // validate its choices as visible; response projection and
+                // prefill/redisplay still use the unmodified descriptor.
+                input.readable = true;
+            }
+            control.validate(&input, options.trim, M::text_rule(f.name))?;
             if options.control.select() && (self.read_only || !(create || update)) {
                 return Err(bad("requires a writable field for choices"));
             }

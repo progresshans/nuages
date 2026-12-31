@@ -15,7 +15,8 @@ Keep the Nuages source at the path in `Cargo.toml` or use a compatible
 reviewed Git revision. Commit this app's `Cargo.lock` and migrations.
 The same commands work through `cargo run -- <command>`.
 
-The model, access policy and routes are in [src/lib.rs](src/lib.rs).
+[src/models.rs](src/models.rs) defines the data. [src/routes.rs](src/routes.rs)
+keeps owner checks next to the collection. [src/lib.rs](src/lib.rs) assembles the app.
 After changing storage fields, review `nuages migrations make --dry-run`,
 then make, review and apply the migration. To add a module, include the
 crate in your dependencies and call its installer from `app()`. See the

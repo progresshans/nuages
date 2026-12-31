@@ -4,6 +4,13 @@ use serde_json::{Map, Value};
 
 pub(crate) type Fields = Map<String, Value>;
 
+/// Slug routing and stored slug values accept the same bytes.
+pub(crate) fn valid_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
 pub(crate) fn json(bytes: &[u8]) -> Result<Fields> {
     match JsonDocument::from_slice(bytes).map(JsonDocument::into_value) {
         Ok(Value::Object(fields)) => Ok(fields),

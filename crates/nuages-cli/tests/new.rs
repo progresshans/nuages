@@ -130,7 +130,19 @@ fn notes_starters_select_only_their_own_features_and_work_offline() {
         let pin = tmp.path().join(pinned);
         let pinned_manifest = fs::read_to_string(pin.join("Cargo.toml")).unwrap();
         assert!(pinned_manifest.contains(commit) && !pinned_manifest.contains("path ="));
-        for file in ["src/lib.rs", "src/main.rs", "tests/ownership.rs"] {
+        let mut modules = vec![
+            "src/lib.rs",
+            "src/models.rs",
+            "src/routes.rs",
+            "src/main.rs",
+            "tests/ownership.rs",
+        ];
+        if template != "api" {
+            modules.push("src/admin.rs");
+        } else {
+            assert!(!dir.join("src/admin.rs").exists());
+        }
+        for file in modules {
             assert_eq!(
                 fs::read(dir.join(file)).unwrap(),
                 fs::read(pin.join(file)).unwrap()

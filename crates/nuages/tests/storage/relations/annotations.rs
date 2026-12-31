@@ -34,6 +34,8 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
         });
     assert_eq!(calls.get(), 1);
     tx.run(async {
+        metric_pages(schedule).await?;
+        named_records(schedule).await?;
         let totals = Show::annotate(|s| s.tickets.count())
             .order_by(|s| s.id.asc())
             .limit(1)
@@ -202,5 +204,186 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
     })
     .await?;
     assert_eq!(calls.get(), 1);
+    Ok(())
+}
+
+async fn metric_pages(schedule: &Schedule) -> Result<()> {
+    let [opening, preview, workshop, closing] = schedule.ids;
+    let base = Show::annotate(|s| {
+        (
+            s.tickets.count(),
+            s.speakers.count(),
+            s.tickets.seat.sum().named("total"),
+        )
+    });
+    let ranked = base
+        .clone()
+        .filter_metric(|(tickets, _, _)| tickets.gte(1))
+        .order_by_metric(|(tickets, _, _)| (tickets, Show::NAME.asc()));
+    let (rows, stats) = measure_queries(ranked.all()).await;
+    let rows = rows?;
+    // Parent scope, two ticket reductions, scoped through + speaker,
+    // and the threshold. Reusing the count does not repeat its binds.
+    assert_eq!(
+        (stats.statements, stats.rows_returned, stats.bind_count),
+        (1, 3, 6)
+    );
+    assert_eq!(
+        rows.iter().map(|(s, _)| s.id).collect::<Vec<_>>(),
+        [opening, closing, preview]
+    );
+    assert_eq!(rows[0].1, (3, 3, Some(6)));
+    assert_eq!(ranked.page((2, 2)).await?.items[0].0.id, preview);
+    assert_eq!(ranked.clone().limit(1).await?[0].0.id, opening);
+    assert_eq!(
+        ranked
+            .clone()
+            .order_by(|s| s.name.asc())
+            .first()
+            .await?
+            .unwrap()
+            .0
+            .id,
+        closing
+    );
+    assert!(matches!(ranked.get(workshop).await, Err(Error::NotFound)));
+    assert!(matches!(ranked.one().await, Err(Error::MultipleObjects)));
+    let (count, stats) = measure_queries(ranked.count()).await;
+    assert_eq!((count?, stats.statements, stats.bind_count), (3, 1, 3));
+    let (exists, stats) = measure_queries(ranked.exists()).await;
+    assert!(exists?);
+    assert_eq!((stats.statements, stats.bind_count), (1, 3));
+    // A bare SUM remains numeric in SQL: "6" must never sort above "10".
+    let none = base.clone().filter_metric(|(_, _, total)| total.gte(10));
+    assert!(!none.exists().await?);
+    assert_eq!(none.count().await?, 0);
+    let empty = base.filter_metric(|(tickets, _, total)| tickets.eq(0) & total.is_null());
+    let (parent, (_, _, sum)) = empty.one().await?;
+    assert_eq!((parent.id, sum), (workshop, None));
+
+    let s = Show::filter_columns();
+    let alias = Show::query()
+        .alias_expr((s.tickets.count(), s.tickets.seat.sum()))
+        .filter_metric(|(tickets, amount)| tickets.eq(0) | amount.gt(4))
+        .order_by_metric(|(_, amount)| amount.desc().nulls_first());
+    let parents: Vec<Show> = assert_queries(1, alias.all()).await?;
+    assert_eq!(
+        parents.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [workshop, opening, closing]
+    );
+
+    // Even a non-returned, unused alias must be authorized.
+    let hidden = Show::query()
+        .alias_expr((s.tickets.count(), s.speakers.notes.count()))
+        .filter_metric(|(tickets, _)| tickets.gte(1));
+    assert!(matches!(
+        assert_queries(0, hidden.exists()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, hidden.all()).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+#[derive(Annotations)]
+struct Programme {
+    #[source]
+    show: Show,
+    #[count(tickets)]
+    ticket_count: i64,
+    #[count(speakers)]
+    speaker_count: i64,
+    #[sum(tickets.seat)]
+    seat_total: Option<i64>,
+    #[measure(tickets.seat.sum().filter(|t| t.valid))]
+    valid_total: Option<i64>,
+}
+
+#[derive(Annotations)]
+struct FullSpeaker {
+    #[source]
+    speaker: Speaker,
+    // This result is intentionally rejected before decoding.
+    #[allow(dead_code)]
+    #[count(owner.shows)]
+    appearances: i64,
+}
+
+#[derive(Annotations)]
+struct Shadow {
+    #[source]
+    show: Show,
+    // Deliberate collision with a parent column.
+    #[allow(dead_code)]
+    #[count(tickets)]
+    name: i64,
+}
+
+async fn named_records(schedule: &Schedule) -> Result<()> {
+    let [opening, preview, workshop, closing] = schedule.ids;
+    let source = Show::annotate_as::<Programme>();
+    let ranked = source
+        .clone()
+        .filter(|s| s.ticket_count.gte(1) & s.seat_total.is_not_null())
+        .order_by(|s| (s.ticket_count, s.name.asc()));
+    let rows: Vec<Programme> = assert_queries(1, ranked.clone().limit(2)).await?;
+    assert_eq!(
+        (rows[0].id, rows[0].name.as_str(), rows[1].id),
+        (opening, "Opening", closing)
+    );
+    assert_eq!(
+        (
+            rows[0].ticket_count,
+            rows[0].speaker_count,
+            rows[0].seat_total,
+            rows[0].valid_total
+        ),
+        (3, 3, Some(6), Some(4))
+    );
+    assert_eq!(ranked.page((2, 2)).await?.items[0].show.id, preview);
+    assert_eq!(ranked.count().await?, 3);
+    // The revocation exercise already closed Opening. Verify its omission
+    // on a separate branch, without changing the original ordered page.
+    let open = ranked.clone().filter(|s| s.open);
+    assert_eq!(open.count().await?, 2);
+    assert_eq!(open.first().await?.unwrap().id, closing);
+    assert!(matches!(open.get(opening).await, Err(Error::NotFound)));
+    assert!(matches!(ranked.get(workshop).await, Err(Error::NotFound)));
+    let absent = source.filter(|s| s.ticket_count.eq(0)).one().await?;
+    assert_eq!((absent.id, absent.seat_total), (workshop, None));
+
+    let aliases = Show::filter(|s| s.id.ne(preview))
+        .alias::<Programme>()
+        .filter(|s| s.ticket_count.gte(1))
+        .order_by(|s| s.valid_total);
+    let (rows, stats) = measure_queries(aliases.all()).await;
+    let rows: Vec<Show> = rows?;
+    assert_eq!(
+        rows.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [closing, opening]
+    );
+    // Parent filter + scope, ticket scope + threshold, and only the
+    // conditional total's scope and condition. Speaker and seat sum omitted.
+    assert_eq!((stats.statements, stats.bind_count), (1, 6));
+    let (count, stats) = measure_queries(aliases.count()).await;
+    assert_eq!((count?, stats.bind_count), (2, 4));
+
+    assert_queries(0, async {
+        let shadow = Show::annotate_as::<Shadow>();
+        assert!(matches!(shadow.count().await, Err(Error::Invalid(_))));
+        assert!(matches!(shadow.first().await, Err(Error::Invalid(_))));
+        // The parent itself has a private field which the result would
+        // expose via Deref, even though the measure uses a public path.
+        let hidden = Speaker::annotate_as::<FullSpeaker>();
+        assert!(matches!(hidden.all().await, Err(Error::Forbidden)));
+        assert!(matches!(hidden.exists().await, Err(Error::Forbidden)));
+        assert!(matches!(
+            Speaker::alias::<FullSpeaker>().count().await,
+            Err(Error::Forbidden)
+        ));
+    })
+    .await;
     Ok(())
 }

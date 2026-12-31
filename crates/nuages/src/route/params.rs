@@ -113,11 +113,7 @@ impl PathKind {
             Self::FileId => {
                 s.len() == 32 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
             }
-            Self::Slug => {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            }
+            Self::Slug => input::valid_slug(s),
             Self::Segment => {
                 !s.is_empty()
                     && !matches!(s, "." | "..")

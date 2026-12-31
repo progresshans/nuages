@@ -117,6 +117,10 @@ pub struct Term<M> {
 }
 
 impl Spec {
+    pub(super) fn wide_sum(self) -> bool {
+        self.op == Reduction::Sum
+    }
+
     pub(super) fn name(&self, index: usize) -> Result<String> {
         match self.alias {
             None => Ok(format!("$metric{index}")),
@@ -213,7 +217,7 @@ impl<M: Model> Term<M> {
         Ok(())
     }
 
-    fn value(&self, sql: &mut Sql, level: usize, dialect: Dialect) -> Result<()> {
+    pub(super) fn value(&self, sql: &mut Sql, level: usize, dialect: Dialect) -> Result<()> {
         self.reduction(sql, level, dialect, self.spec.op)
     }
 

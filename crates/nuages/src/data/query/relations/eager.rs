@@ -433,17 +433,34 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
         }
     }
 
-    fn attach<T>(
+    fn assemble<T, U>(
         self,
         mut by_key: HashMap<M::Id, Vec<T>>,
-    ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<T>)>> {
+        mut combine: impl FnMut(V, Vec<T>) -> Result<U>,
+    ) -> Result<RelatedPage<'t, 'q, M, U>> {
         Ok(RelatedPage {
             tx: self.tx,
             query: self.query,
             parents: self
                 .parents
-                .attach(|id| Ok(by_key.remove(&id).unwrap_or_default()))?,
+                .try_map(|id, row| combine(row, by_key.remove(&id).unwrap_or_default()))?,
         })
+    }
+
+    /// Combine a loaded parent and its batch of children into an application
+    /// row. The page retains its rank, order and lookahead. The callback
+    /// never receives a hidden key used internally to group the children.
+    pub async fn attach_children<C: Model, S: BatchProjection<C>, U>(
+        self,
+        via: Column<C, impl Relation<M> + Store + 'static>,
+        children: S,
+        combine: impl FnMut(V, Vec<S::Output>) -> Result<U>,
+    ) -> Result<RelatedPage<'t, 'q, M, U>> {
+        let rows = self
+            .tx
+            .prefetch(self.query, self.parents.keys(), via, children)
+            .await?;
+        self.assemble(rows, combine)
     }
 
     /// Attach children matching the supplied query. An empty relation is
@@ -453,11 +470,8 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
         via: Column<C, impl Relation<M> + Store + 'static>,
         children: S,
     ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<S::Output>)>> {
-        let rows = self
-            .tx
-            .prefetch(self.query, self.parents.keys(), via, children)
-            .await?;
-        self.attach(rows)
+        self.attach_children(via, children, |row, children| Ok((row, children)))
+            .await
     }
 
     /// Attach targets of the visible link rows. Link and target predicates,
@@ -473,7 +487,7 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
             .tx
             .prefetch_through(self.query, self.parents.keys(), links, from, to, targets)
             .await?;
-        self.attach(rows)
+        self.assemble(rows, |row, children| Ok((row, children)))
     }
 
     pub fn into_page(self) -> Page<V> {
@@ -505,20 +519,28 @@ impl<M: Model, V> KeyedPage<M, V> {
         &self.keys
     }
 
-    // Keep the exact page, key order and lookahead through each attachment.
-    pub(crate) fn attach<T>(
+    /// Change each public item while retaining the same authorized keys,
+    /// page number, order and lookahead for the next batch. A failed mapping
+    /// returns an error instead of a partial page.
+    pub fn try_map<U>(
         self,
-        mut related: impl FnMut(M::Id) -> Result<T>,
-    ) -> Result<KeyedPage<M, (V, T)>> {
+        mut transform: impl FnMut(M::Id, V) -> Result<U>,
+    ) -> Result<KeyedPage<M, U>> {
         let mut keys = self.keys.iter().copied();
         let rows = self.rows.try_map(|row| {
             let id = keys.next().ok_or(Error::Storage)?;
-            Ok::<_, Error>((row, related(id)?))
+            transform(id, row)
         })?;
         Ok(KeyedPage {
             keys: self.keys,
             rows,
         })
+    }
+
+    /// Finish an assembled page when the caller no longer needs grouping
+    /// keys. Only the application's row shape is returned.
+    pub fn into_rows(self) -> Page<V> {
+        self.rows
     }
 
     /// Finish the batch. Each public key remains paired with its own item.

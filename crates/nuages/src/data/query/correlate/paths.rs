@@ -83,7 +83,9 @@ impl<P: Related, T: Summable + 'static, const N: usize> FieldPath<P, T, N> {
 impl AnnotationList<'_> {
     fn path<P: Path>(
         &mut self,
-        project: impl FnOnce(&mut Sql, usize, Dialect) -> Result<()>,
+        alias: String,
+        sum: bool,
+        project: impl FnOnce(&mut Sql, usize, Dialect, bool) -> Result<()>,
     ) -> Result<()> {
         let mut edges = Vec::new();
         P::edges(&mut edges);
@@ -102,30 +104,31 @@ impl AnnotationList<'_> {
             .transaction
             .organization()
             .map(|(table, key)| Scope { table, key });
-        let sql = &mut *self.sql;
-        sql.push(", (SELECT ");
-        project(sql, edges.len(), self.dialect)?;
-        for (parent, edge) in edges.iter().enumerate().rev() {
-            let level = parent + 1;
-            sql.push(" FROM ")
-                .push(ident(edge.table))
-                .push(format!(" AS q{level} WHERE "));
-            if let Some((field, key)) = (edge.restriction)(scope)? {
-                sql.push(format!("q{level}.{} = ", ident(field.column)));
-                bind_key(sql, key, self.dialect, field.native);
-                sql.push(" AND ");
+        self.expression(alias, sum, |_, sql, dialect, native| {
+            sql.push(", (SELECT ");
+            project(sql, edges.len(), dialect, native)?;
+            for (parent, edge) in edges.iter().enumerate().rev() {
+                let level = parent + 1;
+                sql.push(" FROM ")
+                    .push(ident(edge.table))
+                    .push(format!(" AS q{level} WHERE "));
+                if let Some((field, key)) = (edge.restriction)(scope)? {
+                    sql.push(format!("q{level}.{} = ", ident(field.column)));
+                    bind_key(sql, key, dialect, field.native);
+                    sql.push(" AND ");
+                }
+                let (source, target) = if edge.forward {
+                    (edge.via.column, "id")
+                } else {
+                    ("id", edge.via.column)
+                };
+                sql.push(format!("q{level}.{}", ident(target)));
+                sql.push(if parent == 0 { " = " } else { " IN (SELECT " });
+                sql.push(format!("q{parent}.{}", ident(source)));
             }
-            let (source, target) = if edge.forward {
-                (edge.via.column, "id")
-            } else {
-                ("id", edge.via.column)
-            };
-            sql.push(format!("q{level}.{}", ident(target)));
-            sql.push(if parent == 0 { " = " } else { " IN (SELECT " });
-            sql.push(format!("q{parent}.{}", ident(source)));
-        }
-        sql.push(")".repeat(edges.len()));
-        Ok(())
+            sql.push(")".repeat(edges.len()));
+            Ok(())
+        })
     }
 }
 
@@ -135,12 +138,19 @@ where
     P::Target: Declared<T, I>,
 {
     type Output = i64;
+    type Keys<D> = Metric<P::Root, D, i64>;
+    fn keys<D>(slots: &mut MetricSlots) -> Self::Keys<D> {
+        slots.next()
+    }
     fn append(&self, list: &mut AnnotationList<'_>) -> Result<()> {
-        list.path::<Collection<P, T, I>>(|sql, _, _| {
-            sql.push("COUNT(*)");
-            Ok(())
-        })?;
-        list.finish(format!("$metric{}", list.aliases.len()))
+        list.path::<Collection<P, T, I>>(
+            format!("$metric{}", list.aliases.len()),
+            false,
+            |sql, _, _, _| {
+                sql.push("COUNT(*)");
+                Ok(())
+            },
+        )
     }
     fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<i64> {
         i64::read(row, aliases.next().ok_or(Error::Internal)?)
@@ -152,10 +162,23 @@ impl<P: Path, T: Send, I: Clone + Into<AggregateInput<P::Target>> + Send + Sync>
     Annotations<P::Root> for PathMeasure<P, T, I>
 {
     type Output = T;
+    type Keys<D> = Metric<P::Root, D, T>;
+    fn keys<D>(slots: &mut MetricSlots) -> Self::Keys<D> {
+        slots.next()
+    }
     fn append(&self, list: &mut AnnotationList<'_>) -> Result<()> {
         let term = self.metric.term();
-        list.path::<P>(|sql, level, dialect| term.project(sql, level, dialect))?;
-        list.finish(term.spec.name(list.aliases.len())?)
+        list.path::<P>(
+            term.spec.name(list.aliases.len())?,
+            term.spec.wide_sum(),
+            |sql, level, dialect, native| {
+                if native {
+                    term.value(sql, level, dialect)
+                } else {
+                    term.project(sql, level, dialect)
+                }
+            },
+        )
     }
     fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
         (self.metric.read)(row, aliases.next().ok_or(Error::Internal)?)

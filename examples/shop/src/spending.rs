@@ -53,10 +53,7 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
         .partition_by(Purchase::CURRENCY, Ranking::Rank)
         .load_page(cmd, page, PAGE_SIZE)
         .await?
-        .prefetch(Line::PURCHASE, &lines)
-        .await?
-        .into_page()
-        .try_map(|(row, lines)| {
+        .attach_children(Line::PURCHASE, &lines, |row, lines| {
             let (id, amount, acknowledged) = row.value;
             let mut units = 0_i64;
             let mut products = Vec::with_capacity(lines.len());
@@ -78,7 +75,9 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
                 products,
                 acknowledged: acknowledged.unwrap_or(false),
             })
-        })?;
+        })
+        .await?
+        .into_page();
     Ok(Report {
         totals,
         items: expenses.items,

@@ -14,6 +14,30 @@ async fn status(client: &mut Client) -> Result<Value> {
 }
 
 pub(super) async fn fresh(staff: &mut Client) -> Result<()> {
+    let spec = staff
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let paths = &spec["paths"];
+    let authors = &paths["/api/books/{id}/authors/"];
+    let page = &authors["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+    let credit = &authors["post"]["responses"]["201"]["content"]["application/json"]["schema"];
+    let listed = &page["properties"]["items"]["items"];
+    assert_eq!(listed["properties"], credit["properties"]);
+    assert_eq!(listed["properties"].as_object().unwrap().len(), 3);
+    for key in ["id", "author_id", "name"] {
+        assert_eq!(credit["properties"][key]["type"], "string");
+    }
+    let loans = &paths["/api/books/{id}/loans/"]["post"];
+    let receipt = &loans["responses"]["201"]["content"]["application/json"]["schema"];
+    assert_eq!(receipt["properties"]["book_id"]["type"], "string");
+    assert_eq!(receipt["properties"]["borrowed_at"]["format"], "date-time");
+    assert!(receipt["properties"].get("reader").is_none());
+    assert_eq!(
+        loans["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"],
+        false
+    );
     let first = attach(staff, AUTHORS, "R-1", 201).await?;
     assert_eq!(
         staff.get(AUTHORS).await?.expect_status(200).json()?["items"],

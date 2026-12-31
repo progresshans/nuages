@@ -112,6 +112,7 @@ Content-Type: application/json
 
 - [재고 목록 수정](http://127.0.0.1:18789/admin/inventory/edit-list/)은 선택한 수량을 한 번에 저장한다. 한 행의 버전이 오래되면 모든 행의 수량 변경·이동 기록·감사를 취소한다. 최신 재고를 다시 확인하고 제출한다.
 - [승인 대기 발주](http://127.0.0.1:18789/admin/purchases/?status=pending)에서 여러 발주를 선택해 승인하면 발주별로 결과를 보여준다. 오래된 행이 있어도 성공한 승인은 유지한다. 승인은 입고량에 영향을 주지 않는다.
+- [발주 상태](src/purchasing.rs)는 Rust 열거형이다. DB와 API에는 기존 `pending`, `approved`, `rejected`를 그대로 쓰고 상태 변경은 승인·반려 작업으로만 받는다.
 - 상품 상세에서 **변경 이력**을 열면 처리 계정 ID와 UTC 시각, 작업, 요청 번호와 실제로 바뀐 공개 항목을 확인할 수 있다. 부족 수량은 저장하는 열이 아니므로 변경 이력에 추가되지 않는다.
 
 [직원별 화면과 저장 검사](tests/restock/desk.rs)는 [재고 이동 검사](tests/restock/movements.rs)와 같은 DB에서 실행된다. 저장소 루트에서 `cargo test --locked -p supply --test restock movements::supply_on_project_sqlite`로 SQLite 흐름을 확인한다.

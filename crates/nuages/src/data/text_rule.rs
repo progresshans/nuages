@@ -4,8 +4,31 @@ use super::{Error, FieldError, Result, Row, Scalar, Store};
 
 type Check<T> = std::result::Result<T, &'static str>;
 
+/// Reusable wire formats for text-backed values. Formats do not change
+/// physical columns, collations or the spelling of an existing record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextFormat {
+    Email,
+    Slug,
+    Choices(&'static [(&'static str, &'static str)]),
+}
+
+impl TextFormat {
+    fn check(self, value: &str) -> Check<()> {
+        match self {
+            Self::Email if !crate::mail::valid_address(value) => Err("invalid_email"),
+            Self::Slug if !crate::input::valid_slug(value) => Err("invalid_value"),
+            Self::Choices(entries) if !entries.iter().any(|(key, _)| *key == value) => {
+                Err("invalid_value")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct TextRule {
+    pub format: Option<TextFormat>,
     pub(crate) raw_max_len: Option<usize>,
     pub(crate) canonical_input_max_len: Option<usize>,
     pub(crate) trim: bool,
@@ -21,12 +44,18 @@ impl TextRule {
         validate: Option<fn(&str) -> Check<()>>,
     ) -> Self {
         Self {
+            format: None,
             raw_max_len,
             canonical_input_max_len: None,
             trim,
             normalize,
             validate,
         }
+    }
+
+    pub const fn with_format(mut self, format: TextFormat) -> Self {
+        self.format = Some(format);
+        self
     }
 
     // A longer wire spelling is valid only if it already represents an
@@ -75,6 +104,9 @@ impl TextRule {
     pub(crate) fn canonical(self, text: &str) -> Check<()> {
         if text.contains('\0') {
             return Err("invalid_value");
+        }
+        if let Some(format) = self.format {
+            format.check(text)?;
         }
         if let Some(validate) = self.validate {
             validate(text)?;

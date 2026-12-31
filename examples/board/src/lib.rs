@@ -1,4 +1,6 @@
 //! A user application. All framework imports come from the public facade.
+#[cfg(feature = "html")]
+mod admin;
 mod articles;
 mod views;
 
@@ -7,6 +9,7 @@ use articles::{PUBLISH, publish};
 use nuages::prelude::*;
 
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
+pub const CARDS: ResourceHandle<Article> = ResourceHandle::new("board.cards");
 
 pub fn app() -> App {
     let app = App::new("Board");
@@ -40,15 +43,15 @@ fn posts() -> Resource<Article> {
     let posts = posts
         .default_pages()
         .editorial(post_layout())
-        .admin(post_admin());
+        .admin(admin::posts());
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
     posts
 }
 
 fn cards() -> Resource<Article> {
-    Resource::new()
-        .name("board.cards")
+    CARDS
+        .builder()
         .operation_prefix("cards")
         .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
@@ -61,16 +64,4 @@ fn post_layout() -> nuages::Editorial<Article> {
         .byline(Article::AUTHOR)
         .aside(Article::REVIEW_NOTE)
         .publication(Article::PUBLISHED, PUBLISH)
-}
-
-#[cfg(feature = "html")]
-fn post_admin() -> Admin<Article> {
-    Admin::default()
-        .group("Board")
-        .history_with_names()
-        .column(Article::TITLE)
-        .column(Article::AUTHOR)
-        .column(Article::PUBLISHED)
-        .action(PUBLISH)
-        .bulk_action(PUBLISH)
 }

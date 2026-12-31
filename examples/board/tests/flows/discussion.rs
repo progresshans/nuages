@@ -214,20 +214,31 @@ async fn digest(app: &Application, writer: &mut Client, editor: &mut Client) -> 
         .post_json(links, link("1", "1"))
         .await?
         .expect_status(409);
-    let tags = app
+    let listed = app
         .client()
         .get("/api/articles/1/tags/")
         .await?
         .expect_status(200)
         .json()?;
-    assert_eq!(tags["items"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
     assert!(
-        tags["items"]
+        listed["items"]
             .as_array()
             .unwrap()
             .iter()
             .any(|item| item["tag"] == json!({"id":"1","name":"Rust"}))
     );
+    for name in ["Cargo", "Queries", "Forms", "Outside preview"] {
+        let tag = editor
+            .post_json(tags, json!({"name":name}))
+            .await?
+            .expect_status(201)
+            .json()?;
+        editor
+            .post_json(links, link("1", tag["id"].as_str().unwrap()))
+            .await?
+            .expect_status(201);
+    }
     for (post, body) in [("1", "Middle"), ("1", "Newest"), ("2", "Separate reply")] {
         writer
             .post_json("/api/comments/", json!({"post_id":post,"body":body}))
@@ -249,6 +260,19 @@ async fn digest(app: &Application, writer: &mut Client, editor: &mut Client) -> 
     assert!(second.contains("Separate reply") && !second.contains("Newest"));
     assert!(first.find("Newest").unwrap() < first.find("Middle").unwrap());
     assert!(first.contains("All comments (3)"));
+    assert!(first.contains("#Forms") && !text.contains("Outside preview"));
+    assert_eq!(text.matches("All tags").count(), 1);
+    let urls = text.replace("&#x2f;", "/");
+    for url in [
+        "/articles/1/",
+        "/articles/1/comments/",
+        "/api/articles/1/tags/",
+    ] {
+        assert!(
+            urls.contains(&format!(r#"href="{url}""#)),
+            "missing link to {url}"
+        );
+    }
     assert!(second.contains("View thread (1)"));
     assert!(second.contains("View thread (0)"));
     let empty = writer.get("/discussions/?page=2").await?.expect_status(200);
