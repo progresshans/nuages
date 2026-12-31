@@ -11,11 +11,78 @@ struct Sample {
     reading: f64,
     packet: Option<Binary>,
 }
+type Amount = WideDecimal<38, 12>;
+#[derive(Model)]
+#[model(name = "sensor.Reading", table = "sensor_exact", index(price))]
+#[schema(fields(id, price, comparison))]
+struct Reading {
+    id: Key<Self>,
+    price: Amount,
+    #[column(native)]
+    comparison: Option<Amount>,
+}
+
+async fn high_precision() -> Result<()> {
+    let form = Form::for_model::<Reading>().fields(|r| (r.price, r.comparison));
+    let numbers = [
+        "-99999999999999999999999999.999999999999",
+        "-0.000000000001",
+        "0.000000000000",
+        "12345678901234567890123456.000000000001",
+        "12345678901234567890123456.000000000002",
+        "99999999999999999999999999.999999999999",
+    ];
+    let amounts = numbers.map(|s| s.parse::<Amount>().unwrap());
+    for value in numbers.into_iter().rev() {
+        let data = serde_json::to_vec(&json!({"price":value,"comparison":value}))?;
+        let saved = Reading::create(form.json(&data)?.create_assignments::<Reading>()?).await?;
+        assert_eq!(saved.price.to_string(), value);
+        assert_eq!(saved.comparison, Some(saved.price));
+    }
+    assert_eq!(
+        Reading::query()
+            .order_by(|r| r.price.asc())
+            .values(|r| r.price)
+            .all()
+            .await?,
+        amounts
+    );
+    assert_eq!(
+        Reading::filter(|r| r.comparison.gt(amounts[3]))
+            .order_by(|r| r.comparison.asc())
+            .values(|r| r.price)
+            .all()
+            .await?,
+        amounts[4..]
+    );
+    assert_eq!(
+        Reading::query().aggregate(|r| r.price.min()).await?,
+        Some(amounts[0])
+    );
+    assert_eq!(
+        Reading::filter(|r| r.price.eq(amounts[4]))
+            .one()
+            .await?
+            .comparison,
+        Some(amounts[4])
+    );
+    let missing = Reading::create([
+        Reading::PRICE.set(amounts[3]),
+        Reading::COMPARISON.set(None),
+    ])
+    .await?;
+    assert!(missing.comparison.is_none());
+    assert!(form.json(br#"{"price":1.25}"#).is_err());
+    assert!(form.json(br#"{"price":"-0.0000000000001"}"#).is_err());
+    Ok(())
+}
+
 pub(super) fn register(app: App) -> App {
-    app.model::<Sample>()
+    app.model::<Sample>().model::<Reading>()
 }
 pub(super) async fn exercise(app: &Application) -> Result<()> {
     app.scope(async {
+        high_precision().await?;
         let form = Form::for_model::<Sample>().fields(|s| (s.reading, s.packet));
         let schema = form.schema()?;
         assert_eq!(schema["properties"]["reading"]["type"], "number");

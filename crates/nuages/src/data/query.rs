@@ -164,6 +164,12 @@ pub(crate) fn scalar(field: &Field, value: Json) -> Result<Scalar> {
         (Kind::Date, Json::String(s)) => Ok(s.parse::<super::Date>()?.scalar()),
         (Kind::LocalTime, Json::String(s)) => Ok(s.parse::<super::LocalTime>()?.scalar()),
         (Kind::UtcDateTime, Json::String(s)) => Ok(s.parse::<super::UtcDateTime>()?.scalar()),
+        (Kind::WideDecimal { precision, scale }, Json::String(value)) => super::wide::encode(
+            super::wide::parse(&value, precision, scale)?,
+            precision,
+            scale,
+        )
+        .map(Scalar::Text),
         (Kind::Decimal { precision, scale }, Json::String(value)) => {
             super::decimal::parse_scaled(&value, precision, scale).map(Scalar::Integer)
         }
@@ -227,6 +233,10 @@ impl<M: Model> Assignment<M> {
             (Kind::Date, Scalar::Integer(v)) => super::Date::from_raw(*v)?.json(),
             (Kind::LocalTime, Scalar::Integer(v)) => super::LocalTime::from_raw(*v)?.json(),
             (Kind::UtcDateTime, Scalar::Integer(v)) => super::UtcDateTime::from_raw(*v)?.json(),
+            (Kind::WideDecimal { precision, scale }, Scalar::Text(raw)) => Json::String(
+                super::decimal::Scaled(super::wide::decode(raw, precision, scale)?, scale)
+                    .to_string(),
+            ),
             (Kind::Decimal { scale, .. }, Scalar::Integer(v)) => {
                 Json::String(super::decimal::Scaled(*v, scale).to_string())
             }
@@ -1089,7 +1099,11 @@ fn bind_value(sql: &mut Sql, kind: Kind, name: &'static str, value: &Scalar) -> 
         Scalar::Null
             if matches!(
                 kind,
-                Kind::Text | Kind::Document | Kind::UuidRef | Kind::UuidKey
+                Kind::Text
+                    | Kind::Document
+                    | Kind::UuidRef
+                    | Kind::UuidKey
+                    | Kind::WideDecimal { .. }
             ) =>
         {
             sql.push_bind(None::<String>)
@@ -1275,6 +1289,9 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             }
             (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => (),
             (Kind::Binary, Scalar::Binary(_)) => (),
+            (Kind::WideDecimal { precision, scale }, Scalar::Text(s)) => {
+                super::wide::decode(s, precision, scale)?;
+            }
             (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
             (Kind::Integer, Scalar::Integer(n)) => field
                 .validate_integer(*n)

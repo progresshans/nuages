@@ -19,6 +19,11 @@ pub enum HistoricalValue {
     Integer(i64),
     Binary(Vec<u8>),
     Float(f64),
+    WideDecimal {
+        scaled: i128,
+        precision: u8,
+        scale: u8,
+    },
     Bool(bool),
     Date(Date),
     LocalTime(LocalTime),
@@ -44,6 +49,16 @@ impl HistoricalValue {
             | (Kind::UtcDateTime, Self::UtcDateTime(_))
             | (Kind::Document, Self::Document(_))
             | (Kind::Revision, Self::Revision(_)) => true,
+            (
+                Kind::WideDecimal { precision, scale },
+                Self::WideDecimal {
+                    scaled,
+                    precision: p,
+                    scale: s,
+                },
+            ) if (precision, scale) == (*p, *s) => {
+                crate::data::wide::encode(*scaled, precision, scale).is_ok()
+            }
             (Kind::Binary, Self::Binary(_)) => true,
             (Kind::Float, Self::Float(v)) => v.is_finite(),
             (Kind::Text, Self::Text(s)) => {
@@ -104,7 +119,10 @@ impl HistoricalValue {
             // PostgreSQL needs the correct parameter type even when it is NULL.
             match self {
                 Self::Null
-                    if matches!(column.kind, Kind::Text | Kind::UuidRef | Kind::Document) =>
+                    if matches!(
+                        column.kind,
+                        Kind::Text | Kind::UuidRef | Kind::Document | Kind::WideDecimal { .. }
+                    ) =>
                 {
                     sql.push_bind(None::<String>)
                 }
@@ -112,6 +130,11 @@ impl HistoricalValue {
                 Self::Null if column.kind == Kind::Float => sql.push_bind(None::<f64>),
                 Self::Binary(bytes) => sql.push_bind(bytes.as_slice()),
                 Self::Float(v) => sql.push_bind(*v),
+                Self::WideDecimal {
+                    scaled,
+                    precision,
+                    scale,
+                } => sql.push_bind(crate::data::wide::encode(*scaled, *precision, *scale)?),
                 Self::Null => sql.push_bind(None::<i64>),
                 Self::Key(ObjectId::Integer(key)) => sql.push_bind(key.get()),
                 Self::Key(ObjectId::Uuid(key)) => sql.push_bind(key.to_string()),
@@ -150,6 +173,15 @@ impl HistoricalValue {
                 }
                 Kind::Decimal { precision, scale } => Self::Decimal {
                     scaled: row.try_get(position)?,
+                    precision,
+                    scale,
+                },
+                Kind::WideDecimal { precision, scale } => Self::WideDecimal {
+                    scaled: crate::data::wide::decode(
+                        &row.try_get::<String>(position)?,
+                        precision,
+                        scale,
+                    )?,
                     precision,
                     scale,
                 },

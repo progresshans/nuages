@@ -311,7 +311,7 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
         Kind::UtcDateTime => {
             json!({"type":"string","format":"date-time","x-fractional-digits":6,"example":"2027-05-03T10:30:00Z"})
         }
-        Kind::Decimal { precision, scale } => {
+        Kind::WideDecimal { precision, scale } | Kind::Decimal { precision, scale } => {
             let whole = match precision.saturating_sub(scale) {
                 0 => "0".to_string(),
                 n => format!("(?:0|[1-9][0-9]{{0,{}}})", n - 1),

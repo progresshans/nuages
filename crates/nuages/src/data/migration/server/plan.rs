@@ -844,6 +844,32 @@ pub(super) fn column_definition(
                 "TIMESTAMPTZ(6)".into()
             }
         }
+        Kind::WideDecimal { precision, scale } if c.native => {
+            if mysql && scale > 30 {
+                return Err(Error::Schema(format!(
+                    "{}.{} exceeds MySQL native DECIMAL scale 30",
+                    t.name, c.name
+                )));
+            }
+            if !mysql {
+                checks.push(format!("{name} <> CAST('NaN' AS NUMERIC)"));
+            }
+            format!("DECIMAL({precision},{scale})")
+        }
+        Kind::WideDecimal { precision, scale } => {
+            let width = usize::from(precision) + 1;
+            let limit = (crate::data::wide::offset(precision, scale)? as u128) * 2;
+            let zero = "0".repeat(width);
+            if mysql {
+                checks.push(format!("CHAR_LENGTH({name}) = {width} AND {name} REGEXP '^[0-9]+$' AND {name} > '{zero}' AND {name} < '{limit}'"));
+                format!("VARCHAR({width}) COLLATE utf8mb4_0900_bin")
+            } else {
+                checks.push(format!(
+                    "{name} ~ '^[0-9]{{{width}}}$' AND {name} > '{zero}' AND {name} < '{limit}'"
+                ));
+                "TEXT COLLATE \"C\"".into()
+            }
+        }
         Kind::Decimal { precision, scale } if c.native => {
             if mysql {
                 format!("DECIMAL({precision},{scale})")

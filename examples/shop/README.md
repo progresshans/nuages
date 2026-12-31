@@ -72,6 +72,10 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 
 성공하면 구매자 전용 영수증 `/organizations/{org}/orders/{id}/`로 이동한다. 같은 번호와 같은 품목·수량을 JSON으로 다시 보내도 원래 영수증을 받는다. 상품 순서는 관계없다. 다른 주문 내용이나 첨부 파일로 번호를 재사용하면 409다. [재고·영수증·감사 검사](tests/commerce/checkout/browser.rs)
 
+## 단가 조정 미리 보기
+
+`cargo run -- preview-price buyer 1 1 1.000000000001`은 첫 번째 조직과 첫 번째 상품을 예로 든다. 실제 `seed` 결과의 두 ID를 사용한다. 이 명령은 지정한 계정의 현재 조직 회원 자격을 확인한다. [단가 조회](src/catalog.rs)는 허용되는 상품의 통화와 최소 화폐 단위 가격만 가져와 `WideDecimal<38, 12>` 배수를 곱한다. 4,800원 노트의 예측값은 `"4800.000000004800"`이다. 실제 판매 금액·재고·주문 이력을 변경하지 않는다. 결제에 적용할 반올림 규칙은 미리 보기와 별도로 정한다.
+
 ## API와 권한
 
 [경로 등록](src/routes.rs)과 [주문 폼](src/routes/checkout.rs)에서 [OpenAPI 문서](http://127.0.0.1:8000/openapi.json)를 만든다. 아래 표는 `/api/organizations/{org}/` 뒤에 붙는 주소다. 변경 요청에는 같은 세션의 쿠키, 등록한 `Origin`과 현재 `X-CSRF-Token`을 보낸다. 로그인하면 CSRF 값도 바뀐다.

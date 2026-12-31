@@ -38,6 +38,12 @@ pub(crate) fn limit(precision: u8, scale: u8) -> Result<i64> {
 
 pub(crate) fn parse_scaled(value: &str, precision: u8, scale: u8) -> Result<i64> {
     let max = limit(precision, scale)?;
+    parse_units(value, i128::from(max), scale).map(|n| n as i64)
+}
+
+// Parse once into signed units. The caller picks an inclusive magnitude
+// bound that fits the destination storage width.
+pub(super) fn parse_units(value: &str, max: i128, scale: u8) -> Result<i128> {
     let negative = value.starts_with('-');
     let magnitude = value.strip_prefix('-').unwrap_or(value);
     let (whole, fraction) = match magnitude.split_once('.') {
@@ -55,14 +61,14 @@ pub(crate) fn parse_scaled(value: &str, precision: u8, scale: u8) -> Result<i64>
         .bytes()
         .chain(fraction.bytes())
         .chain(std::iter::repeat_n(b'0', padding));
-    let mut scaled = 0_i64;
+    let mut scaled = 0_i128;
     for digit in digits {
         if !digit.is_ascii_digit() {
             return Err(INVALID);
         }
         scaled = scaled
             .checked_mul(10)
-            .and_then(|n| n.checked_add(i64::from(digit - b'0')))
+            .and_then(|n| n.checked_add(i128::from(digit - b'0')))
             .ok_or(OUT_OF_RANGE)?;
     }
     if scaled > max {
@@ -160,13 +166,14 @@ impl<const P: u8, const S: u8> fmt::Display for Decimal<P, S> {
 
 // Historical snapshots carry the scale at runtime. Render their values with
 // the same exact sign handling and trailing zeroes as today's typed models.
-pub(super) struct Scaled(pub(super) i64, pub(super) u8);
+pub(super) struct Scaled<T = i64>(pub(super) T, pub(super) u8);
 
-impl fmt::Display for Scaled {
+impl<T: Copy + Into<i128>> fmt::Display for Scaled<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let magnitude = self.0.unsigned_abs();
-        let divisor = 10_u64.pow(u32::from(self.1));
-        if self.0 < 0 {
+        let units: i128 = self.0.into();
+        let magnitude = units.unsigned_abs();
+        let divisor = 10_u128.pow(u32::from(self.1));
+        if units < 0 {
             f.write_str("-")?;
         }
         write!(f, "{}", magnitude / divisor)?;

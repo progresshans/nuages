@@ -203,6 +203,7 @@ pub(super) enum Adapter {
     Instant,
     NaiveUtc,
     Decimal(u8, u8),
+    WideDecimal(u8, u8),
     Json,
 }
 
@@ -219,6 +220,10 @@ impl Adapter {
             Kind::LocalTime => Self::Time,
             Kind::UtcDateTime if assume_utc => Self::NaiveUtc,
             Kind::UtcDateTime => Self::Instant,
+            Kind::WideDecimal { precision, scale } => {
+                crate::data::wide::offset(precision, scale)?;
+                Self::WideDecimal(precision, scale)
+            }
             Kind::Decimal { precision, scale } => {
                 decimal::limit(precision, scale)?;
                 Self::Decimal(precision, scale)
@@ -253,7 +258,7 @@ impl Adapter {
             (MySql, Instant) => kind == "timestamp",
             (Postgres, NaiveUtc) => kind == "timestamp",
             (MySql, NaiveUtc) => kind == "datetime",
-            (engine, Decimal(p, s)) => {
+            (engine, Decimal(p, s) | WideDecimal(p, s)) => {
                 let base = if engine == Postgres {
                     "numeric"
                 } else {
@@ -280,7 +285,7 @@ impl Adapter {
                 }
                 NaiveUtc => "PostgreSQL timestamp without time zone or MySQL DATETIME",
                 Json => "json or PostgreSQL jsonb",
-                Decimal(..) => unreachable!(),
+                Decimal(..) | WideDecimal(..) => unreachable!(),
             };
             return Err(format!(
                 "expected {expected}, found {}",
@@ -303,6 +308,9 @@ impl Adapter {
             (Postgres | MySql, Date) => Kind::Date,
             (Postgres | MySql, Time) => Kind::LocalTime,
             (Postgres | MySql, Instant | NaiveUtc) => Kind::UtcDateTime,
+            (Postgres | MySql, WideDecimal(precision, scale)) => {
+                Kind::WideDecimal { precision, scale }
+            }
             (Postgres | MySql, Decimal(precision, scale)) => Kind::Decimal { precision, scale },
             _ => return Err(Error::Invalid("unsupported native projection")),
         };

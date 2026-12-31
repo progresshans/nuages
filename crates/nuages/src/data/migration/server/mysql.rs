@@ -600,7 +600,7 @@ impl Step {
         let mut column_found = false;
         let mut constraint_found = false;
         let needs_check = match expected.kind {
-            Kind::Decimal { .. } if expected.native => false,
+            Kind::Decimal { .. } | Kind::WideDecimal { .. } if expected.native => false,
             Kind::Binary | Kind::Float | Kind::Document => false,
             Kind::Integer => expected.min.is_some(),
             _ => true,
@@ -621,8 +621,14 @@ impl Step {
                     Kind::UtcDateTime if expected.native => {
                         meta[0] == "datetime(6)" && meta[4].is_null()
                     }
-                    Kind::Decimal { precision, scale } if expected.native => {
+                    Kind::Decimal { precision, scale } | Kind::WideDecimal { precision, scale }
+                        if expected.native =>
+                    {
                         meta[0] == format!("decimal({precision},{scale})") && meta[4].is_null()
+                    }
+                    Kind::WideDecimal { precision, .. } => {
+                        meta[0] == format!("varchar({})", precision + 1)
+                            && meta[4] == "utf8mb4_0900_bin"
                     }
                     Kind::Binary => meta[0] == "longblob" && meta[4].is_null(),
                     Kind::Float => meta[0] == "double" && meta[4].is_null(),

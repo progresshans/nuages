@@ -496,7 +496,8 @@ impl Input {
             || (self.json_u32
                 && (f.kind != Kind::Integer || f.min.is_some_and(|n| n > i64::from(u32::MAX))))
             || (self.positive_i64 && (self.json_u32 || f.min != Some(1)))
-            || (self.non_negative && !matches!(f.kind, Kind::Decimal { .. }))
+            || (self.non_negative
+                && !matches!(f.kind, Kind::Decimal { .. } | Kind::WideDecimal { .. }))
             || ((self.trim
                 || self.non_blank
                 || self.pattern.is_some()
@@ -560,6 +561,12 @@ impl Input {
         let decoded = bind::decode(f, &value, self.text_rule)?;
         if decoded.is_null() {
             return Ok(decoded);
+        }
+        if self.non_negative
+            && matches!(f.kind, Kind::WideDecimal { .. })
+            && decoded.as_str().is_some_and(|s| s.starts_with('-'))
+        {
+            return Err(FieldError::new(f.name, "too_small"));
         }
         if self.non_blank && decoded.as_str().is_some_and(|s| s.trim().is_empty()) {
             return Err(invalid());

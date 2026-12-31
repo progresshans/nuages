@@ -32,6 +32,21 @@ struct Entry {
 
 이미 있는 필수 `UtcDateTime`에 옵션을 추가해도 테이블과 기존 이력 지문은 그대로다. 필수 열을 새로 추가한다면 기존 데이터에 어떤 시각을 부여할지 결정하고 단계별로 이전한다. [Agenda 문의](../examples/agenda/src/inquiries.rs)는 재제출을 판별하는 입력과 서버가 기록하는 시각을 분리한다. [구버전 행과 보호된 입력](../crates/nuages/tests/storage/defaults.rs) · [일괄 쓰기와 충돌 갱신](../crates/nuages/tests/storage/query_flow/automatic.rs)
 
+## 38자리까지의 고정소수점
+
+`Decimal<P, S>`가 지원하는 정밀도는 18자리까지다. 그보다 큰 금액이나 수량을 다룰 때는 `WideDecimal<P, S>`를 선택한다. 두 타입 모두 전체 자릿수 P에 소수점 아래 S자리를 포함한다. JSON은 고정 소수점 문자열을 쓴다.
+
+```rust
+type Amount = WideDecimal<38, 12>;
+let unit: Amount = "12345678901234567890123456.000000000001".parse()?;
+let total = unit.checked_mul_int(2)?;
+assert_eq!(total.to_string(), "24691357802469135780246912.000000000002");
+```
+
+- 부호 있는 i128 단위로 1~38자리를 표현한다. 초과 자릿수·범위·음수 0을 거절한다. `checked_add`·`checked_sub`·`checked_mul_int`·`checked_mul`·`checked_sum`은 오류를 반환하며 곱셈에서 임의로 반올림하지 않는다.
+- 일반 열은 10의 P제곱을 더하고 P+1자리 숫자로 맞춘다. 이 표현은 음수와 양수의 순서를 보존하고 SQLite에서도 실수 변환을 피한다. `#[column(native)]`는 PostgreSQL과 MySQL에서 정확한 NUMERIC/DECIMAL 열을 사용한다. MySQL 네이티브 소수 자릿수는 30까지다. 기존 DB에 같은 정밀도·스케일의 열이 있으면 [명시적인 기본 타입 연결](../crates/nuages/src/data/migration/catalog/tests/native.rs)을 사용한다.
+- [직접 조회와 입력](../crates/nuages/tests/storage/query_flow/physical.rs)에서 값 비교, 순서, NULL과 최솟값을 다룬다. 64비트 단위에 의존하는 기존 SQL 합계·평균과 식 연산은 WideDecimal에 노출하지 않는다. 고정 폭의 기존 열을 바꾸려면 별도 새 열과 검증된 데이터 변환을 사용한다.
+
 ## 부동소수점과 바이트
 
 ```rust
