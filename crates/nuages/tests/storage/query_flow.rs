@@ -18,6 +18,7 @@ use nuages::prelude::*;
 
 mod automatic;
 mod bounds;
+mod composite;
 mod current;
 #[cfg(feature = "html")]
 #[path = "permissions.rs"]
@@ -48,6 +49,7 @@ fn run(url: Option<String>) -> Result<()> {
         let app = automatic::register(app);
         let app = bounds::register(app, published);
         let app = comparisons::register(app);
+        let app = composite::register(app, published);
         let app = expr_update::register(app);
         let app = nested::register(app);
         let app = nested_reads::register(app, published);
@@ -86,6 +88,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| legacy.migration_command("apply"))?;
     let app = steps.run(|| legacy.start())?;
     steps.run(|| bounds::seed(&app))?;
+    steps.run(|| composite::seed(&app))?;
     let prior = steps.run(|| audit_scope::seed(&app))?;
     let directory = steps.run(|| nested_reads::seed(&app))?;
     steps.run(|| listing::seed(&app))?;
@@ -98,6 +101,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| project.migration_command("apply"))?;
     let app = steps.run(|| project.start())?;
     steps.run(|| bounds::exercise(&app))?;
+    steps.run(|| composite::exercise(&app))?;
     steps.run(|| comparisons::exercise(&app, root.path()))?;
     steps.run(|| expr_update::exercise(&app, engine))?;
     steps.run(|| nested::exercise(&app, root.path(), engine))?;

@@ -408,6 +408,7 @@ impl Plan {
                             }
                         }
                         fields.extend(checks);
+                        fields.extend(t.primary_sql());
                         fields.extend(t.unique_sql());
                         fields.extend(t.checks.iter().map(|rule| rule.declaration(t, dialect)));
                         let engine = if dialect == Dialect::MySql {
@@ -755,7 +756,7 @@ pub(super) fn constraint(table: &str, column: &str) -> String {
 // InnoDB indexes are limited by total key bytes, including all leading
 // organization and relation columns. Never replace a key with a prefix.
 pub(super) fn validate_mysql_keys(table: &Table) -> Result<()> {
-    for key in table.unique.iter().chain(&table.indexes) {
+    for key in table.keys() {
         let mut width = 0usize;
         for name in key {
             let column = table.column(name)?;
@@ -924,12 +925,7 @@ pub(super) fn column_definition(
             }
             if mysql {
                 checks.push(format!("INSTR({name}, X'00') = 0"));
-                if c.unique
-                    || t.unique
-                        .iter()
-                        .chain(&t.indexes)
-                        .any(|key| key.contains(&c.name))
-                {
+                if c.unique || t.keys().any(|key| key.contains(&c.name)) {
                     // The full utf8mb4 key must fit InnoDB's 3072-byte index.
                     // A prefix index would change the meaning of equality.
                     let n = c.max_len.filter(|n| *n <= 768).ok_or_else(|| {

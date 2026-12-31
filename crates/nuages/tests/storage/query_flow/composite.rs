@@ -1,0 +1,145 @@
+//! Exercise natural identities through a real migration and restart on each
+//! database selected by the storage runner.
+use nuages::{data::measure_queries, prelude::*};
+
+#[derive(Model)]
+#[model(name = "rack.Slot", table = "rack_slot", primary_key(zone, number))]
+struct Before {
+    #[column(min = 1, db_column = "slot_no")]
+    number: i64,
+    #[column(max_len = 40)]
+    zone: String,
+    #[column(min = 0)]
+    units: i32,
+}
+
+#[derive(Model)]
+#[model(name = "rack.Slot", table = "rack_slot", primary_key(zone, number))]
+struct Slot {
+    #[column(min = 1, db_column = "slot_no")]
+    number: i64,
+    #[column(max_len = 40)]
+    zone: String,
+    #[column(min = 0)]
+    units: i32,
+    note: Option<String>,
+}
+
+#[derive(Model)]
+#[model(name = "rack.Slot", table = "rack_slot", primary_key(number, zone))]
+struct Reordered {
+    #[column(min = 1, db_column = "slot_no")]
+    number: i64,
+    #[column(max_len = 40)]
+    zone: String,
+    #[column(min = 0)]
+    units: i32,
+}
+
+#[test]
+fn do_not_implicitly_replace_an_existing_primary_key() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let migrations = Migrations::new(root.path());
+    let path = migrations.clone().composite::<Before>().make()?.unwrap();
+    let original = std::fs::read(&path)?;
+    assert!(matches!(
+        migrations.composite::<Reordered>().make(),
+        Err(Error::Schema(_))
+    ));
+    assert_eq!(std::fs::read(path)?, original);
+    Ok(())
+}
+
+pub(super) fn register(app: App, current: bool) -> App {
+    if current {
+        app.composite::<Slot>()
+    } else {
+        app.composite::<Before>()
+    }
+}
+
+pub(super) async fn seed(app: &Application) -> Result<()> {
+    let existing = app
+        .scope(Before::create([
+            Before::UNITS.set(4),
+            Before::ZONE.set("A".into()),
+            Before::NUMBER.set(1),
+        ]))
+        .await?;
+    assert_eq!(existing.pk(), ("A".into(), 1));
+    Ok(())
+}
+
+pub(super) async fn exercise(app: &Application) -> Result<()> {
+    app.scope(async {
+        let a = ("A".to_owned(), 1i64);
+        let b = ("B".to_owned(), 1i64);
+        let missing = ("A".to_owned(), 2i64);
+        assert!(matches!(
+            Before::get(a.clone()).await,
+            Err(Error::Forbidden)
+        ));
+        let prior = Slot::get(a.clone()).await?;
+        assert_eq!((prior.units, prior.note), (4, None));
+        let add = || {
+            Slot::create([
+                Slot::ZONE.set("B".into()),
+                Slot::NUMBER.set(1),
+                Slot::UNITS.set(7),
+            ])
+        };
+        assert_eq!(add().await?.pk(), b);
+        assert!(matches!(add().await, Err(Error::Duplicate)));
+        let keys = [b.clone(), missing.clone(), a.clone(), b.clone()];
+        let (rows, stats) = measure_queries(Slot::get(&keys)).await;
+        let rows = rows?
+            .into_iter()
+            .map(|r| r.map(|s| s.units))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [Some(7), None, Some(4), Some(7)]);
+        assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+        let mut many = (1..=901).map(|n| ("A".to_owned(), n)).collect::<Vec<_>>();
+        many.push(a.clone());
+        let (rows, stats) = measure_queries(Slot::get(many)).await;
+        let rows = rows?;
+        assert_eq!(rows[901].as_ref().unwrap().units, 4);
+        assert!(rows[1..901].iter().all(Option::is_none));
+        assert!(stats.statements > 1 && stats.rows_returned == 1);
+        let (empty, stats) = measure_queries(Slot::get([])).await;
+        assert!(empty?.is_empty() && stats.statements == 0);
+        let allowed = Slot::filter(|s| s.units.gt(5));
+        assert_eq!(allowed.count().await?, 1);
+        assert!(matches!(allowed.get(a.clone()).await, Err(Error::NotFound)));
+        assert_eq!(Slot::all().await?[0].pk(), a);
+        assert_eq!(
+            Slot::update(a.clone(), [Slot::UNITS.set(9)]).await?.units,
+            9
+        );
+        assert!(
+            Slot::update(a.clone(), [Slot::ZONE.set("X".into())])
+                .await
+                .is_err()
+        );
+        assert!(
+            Slot::update(a.clone(), [Slot::UNITS.set(-1)])
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            Slot::update(missing.clone(), [Slot::UNITS.set(0)]).await,
+            Err(Error::NotFound)
+        ));
+        let cancelled: Result<()> = atomic(async {
+            Slot::delete(a.clone()).await?;
+            Err(Error::Conflict("cancel"))
+        })
+        .await;
+        assert!(cancelled.is_err());
+        assert_eq!(Slot::get(a).await?.units, 9);
+        Slot::delete(b).await?;
+        assert_eq!(Slot::count().await?, 1);
+        assert!(matches!(Slot::delete(missing).await, Err(Error::NotFound)));
+        Ok(())
+    })
+    .await
+}

@@ -49,6 +49,7 @@ pub use change::JsonLookup;
 use change::Node;
 pub use change::{SqlFunction, ValueExpr};
 mod comparison;
+pub mod composite;
 use comparison::Operand;
 pub use comparison::{Compare, Ordered, QueryLiteral};
 
@@ -1216,6 +1217,42 @@ fn predicate(
     Ok(())
 }
 
+fn validate_literal(
+    field: &Field,
+    value: &Scalar,
+    text_rule: Option<super::TextRule>,
+) -> Result<()> {
+    match (field.kind, value) {
+        (_, Scalar::Null) if field.nullable => (),
+        (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
+        (Kind::Text, Scalar::Text(text)) => {
+            field.validate_text(text)?;
+            // Explicit storage() and expression literals can supply a
+            // plain String. Do not let them bypass the model's rule.
+            if text_rule.is_some_and(|rule| !rule.accepts_stored(text)) {
+                return Err(Error::Invalid(field.name));
+            }
+        }
+        (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
+        (Kind::Integer, Scalar::Integer(n)) => field
+            .validate_integer(*n)
+            .map_err(|_| Error::Invalid(field.name))?,
+        (
+            Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
+            Scalar::Integer(n),
+        ) => {
+            let (min, max) = field.kind.encoded_range()?;
+            if !(min..=max).contains(n) {
+                return Err(Error::Invalid(field.name));
+            }
+        }
+        (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
+        (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
+        _ => return Err(Error::Invalid(field.name)),
+    }
+    Ok(())
+}
+
 fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     let mut seen = BTreeSet::new();
     for Assignment(field, node, _) in values {
@@ -1241,34 +1278,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             }
             continue;
         };
-        match (field.kind, value) {
-            (_, Scalar::Null) if field.nullable => (),
-            (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
-            (Kind::Text, Scalar::Text(text)) => {
-                field.validate_text(text)?;
-                // Explicit storage() and expression literals can supply a
-                // plain String. Do not let them bypass the model's rule.
-                if M::text_rule(field.name).is_some_and(|rule| !rule.accepts_stored(text)) {
-                    return Err(Error::Invalid(field.name));
-                }
-            }
-            (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
-            (Kind::Integer, Scalar::Integer(n)) => field
-                .validate_integer(*n)
-                .map_err(|_| Error::Invalid(field.name))?,
-            (
-                Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
-                Scalar::Integer(n),
-            ) => {
-                let (min, max) = field.kind.encoded_range()?;
-                if !(min..=max).contains(n) {
-                    return Err(Error::Invalid(field.name));
-                }
-            }
-            (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
-            (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
-            _ => return Err(Error::Invalid(field.name)),
-        }
+        validate_literal(field, value, M::text_rule(field.name))?;
     }
     for Assignment(field, node, _) in values {
         if !matches!(node, Node::Literal(_)) {
