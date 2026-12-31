@@ -183,7 +183,23 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                     .max_rows
                     .unwrap_or(usize::MAX)
                     .min(r.size as usize);
-                let page = query.page_on(db, 1, limit as u32).await?;
+                // New forms use the child resource's order, unlike draft
+                // redisplay which follows the submitted identities above.
+                let mut inputs = crate::resource::listing::Inputs::default();
+                r.default_order_inputs(&mut inputs);
+                let page = if let Some(rule) = inputs.row_rule::<M, Site>() {
+                    let base = M::fields(Some(&actor));
+                    let window = crate::data::ListWindow::page(1, limit as u32)?;
+                    query
+                        .permitted_page(db, window, &[], |row| {
+                            let access = base.with_row(row, Some(&actor), rule);
+                            inputs.permits(row, &access).then_some(())
+                        })
+                        .await?
+                        .map(|((row, _), ())| row)
+                } else {
+                    query.page_on(db, 1, limit as u32).await?
+                };
                 more = page.has_next;
                 page.items
             };

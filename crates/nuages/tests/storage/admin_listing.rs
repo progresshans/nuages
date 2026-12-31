@@ -152,6 +152,9 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
         Admin::at(ADMIN).filter_by(Session::INTERNAL),
         Admin::at(ADMIN).filter_by(Session::HOST),
         Admin::at(ADMIN).sortable(Session::DATA),
+        Admin::at(ADMIN)
+            .column(Session::TITLE)
+            .sortable(Session::ROOM),
         Admin::at(ADMIN).list_edit(Session::DATA),
         Admin::at(ADMIN).list_edit(Session::HOST),
         Admin::at(ADMIN).list_edit(Session::OFFICE),
@@ -161,6 +164,13 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
             Err(Error::Schema(_))
         ));
     }
+    let limited = sessions()
+        .order_by(|s| (s.title, s.room))
+        .admin(Admin::at(ADMIN).column(Session::TITLE));
+    assert!(matches!(
+        site().mount(limited).project(root.path()),
+        Err(Error::Schema(reason)) if reason.contains("room")
+    ));
     // Replacing the default may reuse a column. Appending it is invalid.
     site()
         .mount(directory().order_by(|s| s.title))

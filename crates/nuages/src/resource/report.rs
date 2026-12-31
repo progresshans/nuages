@@ -263,6 +263,9 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
             .filter_expr(filter.clone());
         let mut inputs = Inputs::default();
         inputs.require::<M, Site>(&mut query, fields);
+        if order.is_empty() {
+            resource.default_order_inputs(&mut inputs);
+        }
         Ok(Self {
             resource,
             actor,

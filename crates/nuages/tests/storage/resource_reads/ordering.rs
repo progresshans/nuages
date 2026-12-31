@@ -128,6 +128,15 @@ fn hidden_model_order_needs_an_explicit_public_replacement() -> Result<()> {
         App::new("Schedule").resource(masked()).project(dir.path()),
         Err(Error::Schema(reason)) if reason.contains("priority")
     ));
+    for declared in [
+        masked().order_by(|item| item.priority),
+        masked().order_by(|item| (item.visible, item.priority.asc())),
+    ] {
+        assert!(matches!(
+            App::new("Schedule").resource(declared).project(dir.path()),
+            Err(Error::Schema(reason)) if reason.contains("priority")
+        ));
+    }
     App::new("Schedule")
         .resource(masked().order_by(|item| item.id))
         .project(dir.path())?;
