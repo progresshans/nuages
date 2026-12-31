@@ -4,22 +4,24 @@
 
 ### A–E · 모델에서 서비스와 직원 작업까지
 
-**진행 중** · 기준은 [이전 A–D 통합본](https://github.com/progresshans/nuages/tree/5ec4b6d1bca90019f3d3a6a5c37f771f47559d4d)이다. 아래 표는 이번 목표와 완료 판단이며 이전 A–D와 별도다. [비교 근거](RESEARCH.md#모델과-직원-작업-비교) · [채택한 방향](DECISIONS.md#모델과-서비스-실행-규칙) · [설계](ARCHITECTURE.md#필드에서-서비스와-관리자로) · [병렬 통합](DELIVERY.md#모델과-직원-작업의-통합)
+**모델·서비스·직원 작업을 통합했다.** [이전 A–D 기준](https://github.com/progresshans/nuages/tree/5ec4b6d1bca90019f3d3a6a5c37f771f47559d4d)에서 출발한 별도 작업이다. [Django 대조](RESEARCH.md#모델과-직원-작업-비교) · [채택한 방향](DECISIONS.md#모델과-서비스-실행-규칙) · [구조](ARCHITECTURE.md#필드에서-서비스와-관리자로) · [기존 앱 이전](UPGRADING.md#모델과-서비스-호출-이전) · [병렬 개발과 리뷰](DELIVERY.md#모델과-직원-작업의-통합) · [후보별 실행 결과](RELEASE.md#모델-필드와-직원-작업-통합-검증)
 
-**먼저 적용된 기능** · [값 선택과 복수 키](https://github.com/progresshans/nuages/pull/626), [서비스 실행](https://github.com/progresshans/nuages/pull/631), [사용자 저장 함수](https://github.com/progresshans/nuages/pull/643), [관리자 등록](https://github.com/progresshans/nuages/pull/628), [액션](https://github.com/progresshans/nuages/pull/632), [관계 편집](https://github.com/progresshans/nuages/pull/636)은 main에서 사용할 수 있다. [정수](https://github.com/progresshans/nuages/pull/627), [기본 값 타입](https://github.com/progresshans/nuages/pull/629), [입력 검증](https://github.com/progresshans/nuages/pull/635), [기본값](https://github.com/progresshans/nuages/pull/640), [기간별 중복 검사](https://github.com/progresshans/nuages/pull/642), [자동 다대다](https://github.com/progresshans/nuages/pull/630), [일대일](https://github.com/progresshans/nuages/pull/634), [모델 첨부](https://github.com/progresshans/nuages/pull/633)와 [직원 파일 처리](https://github.com/progresshans/nuages/pull/637)도 통합했다. 이 목록은 각 PR이 반영된 범위를 나타낸다. 결합된 서버 DB·기존 데이터와 독립 앱의 검증 상태는 [후보 검사](RELEASE.md)에서 별도로 구분한다.
-
-| 영역 | 완료할 동작 | 앱에서 확인할 결과 |
+| 영역 | 앱 개발자가 쓰는 기능 | 확인한 업무와 경계 |
 | --- | --- | --- |
-| A 조회 | 모델·이름 있는 결과·값 선택에 같은 단건 및 복수 `get`을 적용한다. 스칼라, 튜플, 계산, 단일 관계와 허용된 리소스 열을 해당 조회 범위에서 처리한다. | Supply 또는 Shop에서 정수·UUID, 반복·누락·NULL과 묶음 경계를 확인한다. 키별 조회에서 필터·조직·권한을 잃지 않는다. |
-| A 서비스 | 일반 조건부 변경은 한 작업으로 확정한다. 스냅샷과 쓰기·재시도 안의 서비스는 모델 메서드를 그대로 호출한다. | Books 대출 가용성과 Shop 재고·주문·승인을 확인한다. 중첩 실패와 취소 시 감사·알림도 되돌린다. 첨부파일 소비와 결과 불명은 자동 재실행하지 않는다. |
-| B 저장 | 정수 폭·범위, 실수, UUID 값, IP, 부호 있는 기간, 바이트, 이메일·URL·슬러그를 타입으로 고른다. | Agenda의 인원·가격·기간과 기존 데이터, 범위 축소 실패, 세 DB의 저장·읽기·조건·입력·명세를 확인한다. |
-| B 규칙 | 빈 값과 생략, 검증·표시·오류 설정, 열 이름·색인·주석, 상수·함수·DB 기본값을 구분한다. | 같은 입력을 폼·JSON·직원 페이지에서 비교한다. 표시 설정 변경만으로 DDL이 생기거나 과거 이력이 달라지지 않는다. |
-| C 등록 | 독립 모델과 보호 리소스의 관리자 구성을 공유하고 홈 경로를 상속한다. | Books에서 등록 순서, 별도 경로, 직원 CRUD와 필수 정책을 확인한다. 공개 API는 바뀌지 않는다. |
-| C 액션 | 목록과 단건에서 비동기 Rust 함수를 실행한다. 선택 행·필터 전체, 확인·추가 입력, 메시지·이동·다운로드·작업 등록을 처리한다. | Board 게시, Supply 일괄 작업에서 실행 시점의 범위·권한·버전, 변경 이력, 원자적 실패와 명시적 부분 성공을 구분한다. |
-| D 관계 | 일대일과 자동 연결 테이블, 기존 명시적 through, 관계 선택·자동완성·인라인을 연결한다. | Shop 태그와 Books 편집에서 중복·교체·삭제, 권한과 업그레이드 후의 기존 연결을 확인한다. |
-| D 파일·계산 | 파일 및 이미지 필드의 입력·교체·보기·실패 보상, DB 생성 열을 제공한다. | 표지·첨부파일을 실제 저장소에 연결하고 저장 실패를 재현한다. 생성 열은 쓰기에서 제외하고 이전 후 재계산을 확인한다. |
-| E 확장 | 복합 기본 키, 기존 18자리를 넘는 정확한 소수, PostgreSQL 배열·범위 등 전용 필드와 저장 설정, 기존 DB 연동을 확장한다. | 복합 고유 제약과 기본 키를 구분한다. 기존 테이블 인식, 새 설치와 이전, 부정확한 변환 거절, 엔진별 기능을 해당 DB에서 확인한다. |
-| 통합 | 독립 앱과 주요 소비 앱에서 API 이관·데이터 보존·복구를 확인한다. | Orchard 등 독립 소비자가 설치한 소스로 수행한 결과와 워크스페이스 검사를 구분한다. 배포·발행은 별도다. |
+| A 조회 | [모델·이름 있는 결과·값 선택](QUERYSET.md#통합한-공개-계약)에 같은 `get(id)`와 `get(ids)`를 쓴다. | [Supply 스캐너](../examples/supply/src/stock_check.rs)와 [보호 조회](../crates/nuages/tests/storage/reports/resource/values.rs)에서 정수·UUID, 계산, 관계, 중복·누락과 NULL을 구분한다. 가린 필드와 필터를 유지한다. |
+| A 실행 | 단일 변경은 자동 확정하고 서비스에는 [읽기 스냅샷·atomic·재시도](MODELS.md#현재-앱과-트랜잭션-고르기)를 붙인다. | [Books 대출](../examples/books/src/loans.rs)과 [Shop 주문](../examples/shop/src/orders.rs)에서 같은 문맥으로 조회·변경한다. [실패·취소](../crates/nuages/tests/storage/query_flow/current.rs)와 외부 부수 효과, 결과가 불명확한 커밋을 구분한다. |
+| B 저장 값 | [정수 범위·실수·바이트·정확한 소수](MODEL_FIELDS.md)와 [UUID 값·IP·기간·이메일·주소·슬러그](TEXT_FIELDS.md)를 고른다. | [Agenda의 정원 축소와 재개](../examples/agenda/tests/types/talk_upgrade.rs)에서 결제 내역과 좌석을 보존한다. [고정소수점·빈 바이트·NULL](../crates/nuages/tests/storage/query_flow/physical.rs)과 [사용자 정의 JSON](../crates/nuages/tests/storage/dto.rs)을 대조한다. |
+| B 필드 규칙 | [폼](MODEL_FORMS.md)과 JSON·관리자가 검증, 표시·오류 문구와 쓰기 방향을 공유한다. [상수·함수·DB 기본값](MODEL_FIELDS.md#생략한-값-채우기)과 자동 시각을 구분한다. | [Supply 이동](../examples/supply/src/inventory/movements.rs), [기존 행](../crates/nuages/tests/storage/defaults.rs), [기간별 중복 검사](../crates/nuages/tests/storage/forms/periods.rs)에서 생략·기존 값 유지·명시적 NULL을 확인한다. 동시성까지 보장할 고유성은 DB 제약으로 선언한다. |
+| C 관리자 등록 | [독립 모델과 보호된 리소스](ADMIN.md)는 `admin.register::<T>()`와 `admin.resource(handle)`로 구분하고 목록과 경로 설정을 공유한다. | [Books](../examples/books/src/admin.rs)의 저자와 도서가 서로 다른 정책을 유지한다. 직원 홈의 접두사, 명시 경로와 [기존 등록 충돌](../crates/nuages/tests/storage/admin/bindings.rs)을 확인한다. |
+| C 직원 액션 | [일반 비동기 함수](ADMIN.md#선택한-행에-일반-함수-실행하기)로 단건·선택·필터 전체를 처리한다. 확인·추가 입력, 변경, 메시지·이동·내려받기와 작업 등록을 지원한다. | [Board 내보내기](../examples/board/src/admin.rs), [권한·버전·감사](../crates/nuages/tests/storage/admin/functions.rs), [전체 선택 미리보기](../crates/nuages/tests/storage/admin/preview.rs)를 확인한다. 원자적 함수와 기존 발주 승인처럼 항목별 결과를 주는 전환을 구분한다. |
+| D 관계 | [일대일·자동 다대다·명시적 중간 모델](RELATION_PATHS.md), [참조 자동완성과 인라인](ADMIN.md#검색해서-참조를-고르고-하위-행-편집하기)을 쓴다. | [Shop의 이전 태그와 연결](../examples/shop/tests/commerce/upgrade.rs), [일대일의 양방향 조회](../crates/nuages/tests/storage/relations/unique.rs)와 [Books 서가](../examples/books/tests/library/shelves.rs)에서 고유성·빈 관계·편집 권한을 확인한다. |
+| D 파일 | [파일·이미지를 모델에서 선언](FILES.md#모델에서-파일과-이미지를-선언하기)한다. 기존 파일 이름을 받는 선택 입력과 업로드 수명 주기를 나눈다. | [Board 표지](../examples/board/tests/flows/covers.rs), [Agenda 첨부](../examples/agenda/tests/delivery.rs), [직원 전용 파일](../crates/nuages/tests/storage/attachments/staff.rs)에서 공개 경로 없이 사용하거나 기존 권한을 유지한다. |
+| D 계산 열 | [정수 계산 열](MODEL_FIELDS.md#db가-계산하는-저장-열)은 DB가 저장하며 사용자 입력에서 제외된다. | [Shop 결제 단가·수량과 소계](../examples/shop/src/models.rs), [기존 데이터·범위 초과·복구](../crates/nuages/tests/storage/resource_reads/generated.rs)를 대조한다. |
+| E 복합 키 | [직접 저장 모델](MODELS.md#여러-열을-기본-키로-쓰는-저장-모델)과 [기존 복합 키 읽기](EXISTING_DATABASES.md#복합-기본-키를-가진-외부-테이블)에 순서 있는 키를 쓴다. | [Supply 선반](../examples/supply/src/shelves.rs), [Books 소장 자료](../examples/books/examples/legacy_codes.rs)로 같은 번호·다른 창고, 실제 기본 키와 고유 제약을 구별한다. 단일 키 전제인 관리자와 기존 외래키는 계속 단일 키 모델에서 제공한다. |
+| E 정밀도 | [WideDecimal](MODEL_FIELDS.md#38자리까지의-고정소수점)은 최대 38자리를 지원한다. 이전 18자리 타입과 저장 방식을 유지한다. | [Shop 견적](../examples/shop/src/catalog.rs), [외부 DECIMAL](../crates/nuages/src/data/migration/catalog/tests/native.rs), [같은 정밀도·스케일의 양방향 복사와 재개](../crates/nuages/src/data/migration/catalog/tests/managed/wide.rs)에서 한 단위 차이도 보존한다. |
+| E 엔진별 기능 | [PostgreSQL 배열·구간](MODEL_FIELDS.md#postgresql-전용-배열과-구간), [열 주석과 인덱스 위치](DATABASES.md#열-설명과-인덱스-위치의-변경)를 명시적으로 선택한다. | [Agenda 행사장 검색](../examples/agenda/tests/types/venues.rs)과 [MySQL 연결 중단 직후 주석·식 대조](../crates/nuages/src/data/migration/server/tests/created.rs)를 해당 엔진에서 확인한다. |
+
+**다음 판단** · 기존 사용자가 바꿔야 하는 공개 API, 데이터 이전과 실패 후 복구 사례를 [배포 검토](RELEASE.md)와 대조한다. 이 단계의 완료 범위에는 공개 레지스트리 발행이나 운영 배포가 포함되지 않는다.
 
 ### A–D · 모델 하나로 일반 업무와 운영 화면 만들기
 

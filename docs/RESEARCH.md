@@ -10,6 +10,12 @@
 - [범용 모델 필드와 옵션](https://docs.djangoproject.com/en/6.1/ref/models/fields/)은 키를 포함한 일반 항목 30종, 관계 3종, 공통 옵션 19개를 대조했다. SQLite의 PositiveIntegerField 입력 검증은 2,147,483,648도 받아들였지만 PostgreSQL integer에는 저장할 수 없다. [일반 모델 저장](https://docs.djangoproject.com/en/6.1/ref/models/instances/#validating-objects) 시 모든 폼 검증이 자동 실행되지는 않는다. 날짜별 고유성 검증과 DB 제약의 동시성 보장은 다르다.
 - [복합 기본 키 제약](https://docs.djangoproject.com/en/6.1/topics/composite-primary-key/)과 [PostgreSQL 확장](https://docs.djangoproject.com/en/6.1/ref/contrib/postgres/fields/)은 별도 비교 대상이다. 생성 열 추가는 [SQLite](https://www.sqlite.org/gencol.html), [PostgreSQL](https://www.postgresql.org/docs/17/ddl-generated-columns.html), [MySQL](https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html)에서 지원하는 식과 변경 절차가 다르다.
 
+### 구현 후에 확인할 차이
+
+- [키 목록 조회](ORM_PERFORMANCE.md#키-목록-조회와-관리자-전체-선택)는 반환 결과의 순서·개수와 수신 행을 구분한다. 권한이 있는 조회에서 명시적인 NULL을 담은 행은 `Some(None)`, 조건에서 제외된 키는 `None`으로 반환한다.
+- [직원 액션](ADMIN.md#선택한-행에-일반-함수-실행하기)은 일반 함수에 확인한 선택 집합을 제공한다. [권한에 따른 메모리 비교](ORM_PERFORMANCE.md#키-목록-조회와-관리자-전체-선택)에서 변경 권한 판정 횟수를 줄이지 않고도 미리보기의 최대 상주 메모리를 줄였다.
+- DB에서 [계산하는 저장 열](MODEL_FIELDS.md#db가-계산하는-저장-열)은 같은 행의 정수 계산으로 제한한다. [고정소수점](MODEL_FIELDS.md#38자리까지의-고정소수점)은 명시한 자리수와 부호를 보존한다. [MySQL의 정수부와 소수부 저장 크기](https://dev.mysql.com/doc/refman/8.4/en/storage-requirements.html)를 각각 계산하고 인덱스의 전체 너비를 확인한다. 기존 데이터와 엔진별 실행 근거는 [통합 검증](RELEASE.md#모델-필드와-직원-작업-통합-검증)을 따른다.
+
 ## 모델과 관리자 통합 전 대조
 
 [9e55834e](https://github.com/progresshans/nuages/tree/9e55834ebf1d548a8741733a913b2b1659132ed0)와 Django 6.1.4의 SQLite 조회를 비교했다. [공연 자료](https://github.com/progresshans/nuages/blob/9e55834e/crates/nuages/tests/storage/relations.rs#L162-L198)의 관계를 한 조직으로 단순화했다. 유효한 1·3번과 유효하지 않은 2번 입장권이 있을 때 Django에서 두 조건을 한 filter에 주면 0건, 두 호출로 나누면 같은 공연 2건, distinct 후 1건이다. Nuages의 두 독립 EXISTS는 1건, any는 0건이었다. [다중 관계](https://docs.djangoproject.com/en/6.1/topics/db/queries/#spanning-multi-valued-relationships)의 조건 경계를 따르고 부모 중복은 피한다. 발표자 이름의 NULL에는 미지정 발표자도 포함한다.

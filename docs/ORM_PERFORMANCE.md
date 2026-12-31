@@ -1,5 +1,19 @@
 # ORM 성능과 공개 API 사용성
 
+## 키 목록 조회와 관리자 전체 선택
+
+- [조건·계산 열을 포함한 다섯 키](../crates/nuages/tests/storage/reports/resource/values.rs)는 중복과 조건에서 제외된 키, 없는 키를 함께 전달한다. SQL 한 번에 두 행을 받아 다섯 자리로 복원한다. 권한이 있는 빈 키 목록은 쿼리를 보내지 않는다. 가린 열을 빈 목록으로 요청해도 권한 오류가 난다.
+- [세 개의 범위가 있는 UUID 관계 조회](../crates/nuages/tests/storage/relations/paths.rs)는 다섯 개의 요청에 한 문장, 수신 세 행, 바인드 여덟 개다. [보호된 2,002개 요청](../crates/nuages/tests/storage/reports/resource.rs)은 여러 SQL로 나눈 뒤 같은 키가 맨 앞과 끝에 오도록 복원한다. DB의 NULL, 조건에서 빠진 행과 권한 오류를 합치지 않는다.
+
+[관리자 액션 미리보기 비교](https://github.com/progresshans/nuages/pull/651)에서는 SQLite에 각각 16 KiB의 비공개 메모가 있는 2,048개 행을 넣었다. macOS에서 같은 확인 요청을 변경 전후의 새 프로세스에 각각 한 번 보냈다. `verify` 프로필에서 최대 상주 메모리(RSS)는 준비 작업을 포함한 프로세스 전체, 시간은 미리보기 요청 한 건의 관측이다.
+
+| 확인 화면 | 이전 최대 RSS | 이후 최대 RSS | 요청 시간 전후 | 사용자 정의 권한 검사 전후 |
+| --- | ---: | ---: | ---: | ---: |
+| 기본 모델 권한 | 79.91 MiB | 36.13 MiB | 20 → 5 ms | 0 → 0 |
+| 각 행의 내용을 검사하는 쓰기 권한 | 80.44 MiB | 36.47 MiB | 19 → 10 ms | 2,048 → 2,048 |
+
+전체 선택은 정렬된 SQL 하나를 순서대로 읽으며 확인값과 개수를 계산한다. 행 권한과 검색을 대조해야 하면 필요한 모델을 하나씩 읽고 내보낸다. [회귀 검사](../crates/nuages/tests/storage/admin/preview.rs)는 1건과 257건의 조회 횟수, 기본 경로에서 모델 전체를 디코딩하는지, 변경된 버전과 가려진 검색 열을 확인한다. 확정 후 사용자 함수가 실제로 읽을 행은 메모리에 보관한다. 이 수치로 대량 실행이나 운영 서버의 응답 시간을 추정할 수 없다.
+
 ## 두 단계 관계에서 load 생략 비교
 
 수동 후보 `paths`는 Linux의 [전용 테스트](../crates/nuages/benches/deferred_paths.rs)를 세 드라이버와 최적화한 bench 프로필로 한 번 빌드한다. [실행기](../dev/deferred_paths.py)는 `./db up pg mysql`로 준비한 서버의 격리된 DB와 임시 SQLite를 사용한다. PR에서는 이 실험 자체를 변경할 때만 SQLite 한 조건을 검사한다.
