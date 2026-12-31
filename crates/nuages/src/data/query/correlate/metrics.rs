@@ -49,7 +49,7 @@ impl<M, D, T: Ordered> Metric<M, D, T> {
         self.compare(Compare::Lt, value)
     }
     pub fn lte(self, value: T::Bound) -> MetricFilter<D> {
-        self.compare(Compare::Le, value)
+        self.compare(Compare::Lte, value)
     }
 
     fn sort(self, direction: SortDirection) -> MetricOrder<M, D> {

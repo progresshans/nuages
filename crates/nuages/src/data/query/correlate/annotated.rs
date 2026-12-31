@@ -120,7 +120,7 @@ impl<M: Model, A: Annotations<M>, R: Layout<M, A>> Annotated<M, A, R> {
     pub fn filter_metric(mut self, select: impl FnOnce(A::Keys<A>) -> MetricFilter<A>) -> Self {
         self.source
             .controls
-            .filter(select(A::keys(&mut MetricSlots(0))));
+            .filter(select(A::keys::<A>(&mut MetricSlots(0))));
         self
     }
 
@@ -136,7 +136,7 @@ impl<M: Model, A: Annotations<M>, R: Layout<M, A>> Annotated<M, A, R> {
         self,
         select: impl FnOnce(A::Keys<A>) -> K,
     ) -> Self {
-        self.sort_metrics(select(A::keys(&mut MetricSlots(0))))
+        self.sort_metrics(select(A::keys::<A>(&mut MetricSlots(0))))
     }
 
     pub(super) fn sort_metrics<D>(mut self, keys: impl OrderTerms<MetricOrder<M, D>>) -> Self {

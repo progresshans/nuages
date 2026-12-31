@@ -214,7 +214,7 @@ macro_rules! annotations{
             type Output=($($t::Output,)+);
             type Keys<Owner>=($($t::Keys<Owner>,)+);
             fn keys<Owner>(slots:&mut MetricSlots)->Self::Keys<Owner>{
-                ($($t::keys(slots),)+)
+                ($($t::keys::<Owner>(slots),)+)
             }
             fn append(&self,list:&mut AnnotationList<'_>)->Result<()>{
                 $(self.$index.append(list)?;)+ Ok(())

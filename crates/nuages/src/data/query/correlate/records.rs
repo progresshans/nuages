@@ -148,7 +148,7 @@ where
     /// predicates and metric tests in separate calls to identify their phase.
     #[must_use]
     pub fn filter<P: Into<NamedFilter<M, S>>>(self, select: impl FnOnce(&S::Columns) -> P) -> Self {
-        match select(&S::columns(A::keys(&mut MetricSlots(0)))).into() {
+        match select(&S::columns(A::keys::<S>(&mut MetricSlots(0)))).into() {
             NamedFilter::Parent(condition) => self.filter_expr(condition),
             NamedFilter::Metric(condition) => self.add_filter(condition),
         }
@@ -160,6 +160,6 @@ where
         self,
         select: impl FnOnce(&S::Columns) -> K,
     ) -> Self {
-        self.sort_metrics(select(&S::columns(A::keys(&mut MetricSlots(0)))))
+        self.sort_metrics(select(&S::columns(A::keys::<S>(&mut MetricSlots(0)))))
     }
 }
