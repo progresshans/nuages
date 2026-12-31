@@ -275,7 +275,8 @@ def measure_case(binary, case, marker, engine, url, parse, *, manual=True, param
     mode = ["--ignored"] if manual else []
     result = subprocess.run([binary, *mode, "--exact", case, "--nocapture", "--test-threads=1",
                              "--format=pretty", "--color=never"], cwd=ROOT, env=env,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE if marker == "NUAGES_LISTING" else subprocess.DEVNULL,
                             text=True, errors="replace")
     elapsed = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)

@@ -172,7 +172,10 @@ async fn page_200() -> Result<()> {
     let root = tempfile::tempdir()?;
     let project = || {
         let app = App::new("Catalog")
-            .accounts(Accounts::username())
+            // This measures staff reads, including session resolution. With
+            // a sliding deadline crossing a second would add a renewal UPDATE
+            // to only some samples. Cap the idle time at the absolute limit.
+            .accounts(Accounts::username().session_lifetime(3600, 3600))
             .connections(2)
             .database_url(&url);
         #[cfg(not(feature = "html"))]
@@ -239,12 +242,9 @@ async fn page_200() -> Result<()> {
         // Include the actual session, role checks and HTML in each sample.
         let mut dynamic = admin_client(&callbacks, "callbackstaff").await?;
         let mut declared = admin_client(&flags, "flagstaff").await?;
-        let mut a = Timing::default();
-        let mut b = Timing::default();
-        // The first visit may also establish session state. Counts
-        // must agree across all measured requests after warming up.
-        sample_admin(&mut dynamic, &mut a, &expected).await?;
-        sample_admin(&mut declared, &mut b, &expected).await?;
+        // Exercise each complete route once before collecting samples.
+        sample_admin(&mut dynamic, &mut Timing::default(), &expected).await?;
+        sample_admin(&mut declared, &mut Timing::default(), &expected).await?;
         let mut a = Timing::default();
         let mut b = Timing::default();
         for round in 0..SAMPLES {
