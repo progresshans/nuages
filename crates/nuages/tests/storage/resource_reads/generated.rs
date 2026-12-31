@@ -311,3 +311,64 @@ async fn non_key_formulas_preserve_composite_identities() -> Result<()> {
     app.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn existing_reads_require_an_explicit_generated_mapping() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "shop.Cost", table = "shop_cost")]
+    struct ComputedPrice {
+        id: Key<Self>,
+        #[column(generated = units * 3)]
+        price: i64,
+        #[column(db_column = "counted_units")]
+        units: i64,
+    }
+
+    for (generated, ddl) in [
+        (
+            false,
+            "CREATE TABLE shop_cost(id INTEGER PRIMARY KEY, counted_units INTEGER NOT NULL, price INTEGER NOT NULL DEFAULT 6)",
+        ),
+        (
+            true,
+            "CREATE TABLE shop_cost(id INTEGER PRIMARY KEY, counted_units INTEGER NOT NULL, price INTEGER GENERATED ALWAYS AS (counted_units * 3) STORED NOT NULL)",
+        ),
+    ] {
+        let root = tempfile::tempdir()?;
+        let project = App::new("External").project(root.path())?;
+        let path = project.database_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let mut db = SqliteConnection::connect_with(&opts).await?;
+        sqlx::query(ddl).execute(&mut db).await?;
+        sqlx::query("INSERT INTO shop_cost(counted_units) VALUES(2)")
+            .execute(&mut db)
+            .await?;
+        db.close().await?;
+        let ordinary = project.existing().model::<Original>();
+        let explicit = project.existing().model::<ComputedPrice>();
+        assert_eq!(ordinary.compare().await?.is_compatible(), !generated);
+        let report = explicit.compare().await?;
+        assert_eq!(report.is_compatible(), generated, "{report:?}");
+        if generated {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("generated expression not compared"))
+            );
+            let row = explicit
+                .read(async |tx| tx.one(&ComputedPrice::query()).await)
+                .await?;
+            assert_eq!(row.price, 6);
+        } else {
+            assert!(matches!(
+                explicit.read(async |_| Ok(())).await,
+                Err(Error::Schema(_))
+            ));
+        }
+    }
+    Ok(())
+}

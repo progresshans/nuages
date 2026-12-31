@@ -89,10 +89,24 @@ fn columns(
         } else if let Some(note) = catalog::inspection::caution(column, dialect) {
             report.warnings.push(format!("{field}: {}", note.message));
         }
-        if column.generated || (column.identity && !expected.kind.is_key()) {
+        if column.identity && !expected.kind.is_key()
+            || (column.generated && expected.generated.is_none())
+        {
             report
                 .differences
                 .push(format!("{field}: unexpected generated column"));
+        } else if expected.generated.is_some() {
+            if column.generated {
+                // Read-only external mappings know the catalog flag, not
+                // whether the engine's expression matches the Rust formula.
+                report
+                    .warnings
+                    .push(format!("{field}: generated expression not compared"));
+            } else {
+                report
+                    .differences
+                    .push(format!("{field}: expected a generated column"));
+            }
         }
         if let (Some(limit), Some(size)) = (expected.max_len, column.max_len)
             && limit != size
