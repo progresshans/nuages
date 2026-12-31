@@ -132,6 +132,45 @@ pub(super) struct Mount {
 }
 
 impl App {
+    /// Install a bare composite-key model without creating an object-ID
+    /// route, audit entry point or implicit administrative surface.
+    #[track_caller]
+    pub fn composite<M: crate::data::CompositeModel>(self) -> Self {
+        self.register("composite", M::NAME, |registry| {
+            if let Some(old) = registry.models.get(M::NAME) {
+                if old.rust_type == TypeId::of::<M>() {
+                    return Ok(());
+                }
+                return Err(Error::Schema(format!(
+                    "duplicate model {} first registered at {}",
+                    M::NAME,
+                    old.origin
+                )));
+            }
+            registry.models.insert(
+                M::NAME,
+                ModelPlan {
+                    origin: registry.origin,
+                    rust_type: TypeId::of::<M>(),
+                    rust_name: std::any::type_name::<M>(),
+                    projectable: &[],
+                    policy_site: None,
+                    standalone_admin: None,
+                    protected: false,
+                    staff_permissions: false,
+                    explicit_model: Some(registry.origin),
+                    reports: Default::default(),
+                    fields: M::FIELDS,
+                    account_reference: |_| None,
+                    register: Migrations::composite::<M>,
+                    link_endpoints: None,
+                    audit: false,
+                },
+            );
+            Ok(())
+        })
+    }
+
     pub(crate) fn defer_mount(
         mut self,
         origin: Registration,

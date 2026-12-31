@@ -194,7 +194,7 @@ impl ConstraintProbe {
             label.push_str(&format!(" WHERE {sql}"));
             present.push(sql);
         }
-        let identifier = super::super::native::aggregate_key(dialect, table.column("id")?.native);
+        let identifier = super::super::native::aggregate_key(dialect, table.scalar_id()?.native);
         Ok(Self {
             sql: format!(
                 "SELECT MIN({identifier}), MAX({identifier}) FROM {} WHERE {} GROUP BY {} HAVING COUNT(*) > 1 ORDER BY MIN({identifier}) LIMIT 1",
@@ -203,7 +203,7 @@ impl ConstraintProbe {
                 group.join(", ")
             ),
             label,
-            primary: table.column("id")?.kind,
+            primary: table.scalar_id()?.kind,
             violation: Violation::Duplicate,
         })
     }
@@ -220,7 +220,7 @@ impl ConstraintProbe {
                 ident(&table.name),
             ),
             label: format!("{}.{name} {condition}", table.name),
-            primary: table.column("id")?.kind,
+            primary: table.scalar_id()?.kind,
             violation: Violation::Check,
         })
     }
@@ -233,7 +233,7 @@ impl ConstraintProbe {
                 ident(column)
             ),
             label: format!("{}.{column}", table.name),
-            primary: table.column("id")?.kind,
+            primary: table.scalar_id()?.kind,
             violation: Violation::Missing,
         })
     }

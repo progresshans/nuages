@@ -17,6 +17,52 @@ use sqlx::AssertSqlSafe;
 use std::env;
 use tempfile::tempdir;
 
+#[cfg(feature = "mysql")]
+#[test]
+fn secondary_indexes_on_tuple_keys_do_not_require_an_identity() -> Result<()> {
+    use crate::data::Migrations;
+    macro_rules! record {
+        ($model:ident $(, $index:meta)?) => {
+            #[allow(dead_code)]
+            #[derive(Model)]
+            #[model(name = "stock.Row", table = "stock_row", primary_key(zone, bin) $(, $index)?)]
+            struct $model {
+                #[column(max_len = 64)]
+                zone: String,
+                bin: i64,
+                units: i64,
+            }
+        }
+    }
+    record!(Old);
+    record!(Indexed, index(units));
+    let root = tempdir()?;
+    let before = Migrations::new(root.path()).composite::<Old>();
+    before.make()?;
+    let after = Migrations::new(root.path()).composite::<Indexed>();
+    after.make()?;
+    for dialect in [Dialect::MySql, Dialect::Postgres] {
+        let plan = Plan::compile(after.ready()?, dialect)?;
+        assert!(
+            plan.batches[0]
+                .steps
+                .iter()
+                .any(|s| s.sql.contains("PRIMARY KEY (\"zone\", \"bin\")"))
+        );
+        let added = &plan.batches[1];
+        assert!(!added.steps.is_empty() && !added.inverse.is_empty());
+        if dialect == Dialect::MySql {
+            for step in added.steps.iter().chain(&added.inverse) {
+                let super::Target::Keys(alter) = &step.target else {
+                    return Err(Error::Internal);
+                };
+                assert!(!alter.auto_increment);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Model)]
 #[model(name = "catalog.Link", table = "catalog_link")]
 struct Link {

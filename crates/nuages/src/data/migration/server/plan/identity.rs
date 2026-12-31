@@ -118,7 +118,7 @@ pub(super) fn steps(
             rekey: false,
             indexes: indexes.into_iter().map(|(a, b)| (b, a)).collect(),
             checks: checks.into_iter().map(|(a, b, _)| (b, a)).collect(),
-            auto_increment: new.column("id")?.kind == Kind::Key,
+            auto_increment: new.generated_integer_id(),
         };
         let step = |sql, info| Step {
             sql,

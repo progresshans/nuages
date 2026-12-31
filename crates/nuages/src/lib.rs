@@ -92,6 +92,7 @@ pub use web::{
 };
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor, PasswordProfile, SessionKey};
+    pub use crate::data::CompositeModel;
     pub use crate::data::OneToOne;
     pub use crate::data::{
         Annotations, FromQuery, Lookup, ModelField, QueryView, Selected, projection,

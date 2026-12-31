@@ -25,6 +25,52 @@ const QUEUE: &str = "/admin/purchases/?status=pending";
 const SUPPLIERS: &str = "/admin/purchases/pages/suppliers/";
 const DEMAND: &str = "/admin/inventory/pages/demand/";
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn warehouse_bins_keep_their_local_numbers_across_commands() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = supply::configured_app()?.project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let plan = project.verified_constraints().await?;
+    assert_eq!(
+        plan.models["supply.Shelf"].primary_columns,
+        ["warehouse", "bin"]
+    );
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_supply"))
+            .current_dir(root.path())
+            .env_remove("DATABASE_URL")
+            .env_remove("NUAGES_ORIGIN")
+            .arg("app")
+            .args(args)
+            .output()
+    };
+    assert!(run(&["shelf.add", "West", "1", "Paper"])?.status.success());
+    assert!(run(&["shelf.add", "East", "1", "Pens"])?.status.success());
+    assert!(
+        !run(&["shelf.add", "West", "1", "Duplicate"])?
+            .status
+            .success()
+    );
+    assert!(
+        run(&["shelf.rename", "West", "1", "Notebooks"])?
+            .status
+            .success()
+    );
+    assert!(!run(&["shelf.rename", "West", "1", "   "])?.status.success());
+    let west = run(&["shelf.get", "West", "1"])?;
+    assert!(west.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&west.stdout).unwrap(),
+        json!({"warehouse":"West","bin":1,"label":"Notebooks"})
+    );
+    assert!(run(&["shelf.remove", "West", "1"])?.status.success());
+    assert!(!run(&["shelf.get", "West", "1"])?.status.success());
+    assert!(run(&["shelf.get", "East", "1"])?.status.success());
+    Ok(())
+}
+
 async fn login(app: &Application, user: &str, password: &str) -> Result<Client> {
     let mut client = app.client();
     client

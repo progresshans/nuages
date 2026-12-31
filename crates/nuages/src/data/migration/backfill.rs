@@ -129,7 +129,7 @@ impl Backfill {
             .ok_or(Error::Internal)?;
         let from = upgrade::scalar(table, source.column)?;
         let to = upgrade::scalar(table, target.column)?;
-        let key = table.column("id")?.kind;
+        let key = table.scalar_id()?.kind;
         // The tip transitively identifies every predecessor. Bind the
         // exact conversion and range checks on each supported engine.
         let (operation, rule) = if let Some((operator, right)) = &self.calculation {

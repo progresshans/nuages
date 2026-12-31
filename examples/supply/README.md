@@ -37,6 +37,21 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 
 [공급처별 승인 대기 발주](http://127.0.0.1:18789/admin/purchases/pages/suppliers/)에서 매장 관리자는 전체 대기 건수와 공급처별 건수·수량 합계를 한 시점의 JSON 파일로 내려받는다. `?page=2`는 공급처 목록의 다음 페이지를 선택한다. [대기 조건과 건수](src/purchasing.rs)는 재고 현황에서도 사용한다. 재고 조회 권한만 있는 직원에게는 이 내려받기를 허용하지 않는다.
 
+## 창고별 선반에 이름 붙이기
+
+[선반](src/shelves.rs)은 창고 코드와 선반 번호를 [복합 기본 키](../../docs/MODELS.md#여러-열을-기본-키로-쓰는-저장-모델)로 사용한다. 위와 같이 마이그레이션을 적용한 예제 디렉터리에서 로컬 관리 명령을 실행한다.
+
+```sh
+"$SUPPLY" app shelf.add West 1 Paper
+"$SUPPLY" app shelf.add East 1 Pens
+"$SUPPLY" app shelf.rename West 1 Notebooks
+"$SUPPLY" app shelf.get West 1
+"$SUPPLY" app shelf.remove West 1
+"$SUPPLY" app shelf.get East 1
+```
+
+같은 창고와 번호를 다시 추가하면 실패한다. 서쪽 1번 선반을 지워도 동쪽 1번 선반은 유지된다. 이 명령은 위치 안내를 관리하며 상품 수량이나 입출고 내역을 변경하지 않는다.
+
 ## 상품별 재고 이동 읽기
 
 [입출고 내역](src/inventory/movements.rs)은 권한이 있는 재고 조회와 이동 내역을 같은 스냅샷에서 읽고, `Page<MovementLine>`을 기존 응답의 최상위 필드로 펼친다. [스캐너](src/stock_check.rs)는 조회한 열을 `Vec<Option<Scan>>`으로 반환한다. 두 경로 모두 `Route::get_typed`가 반환 타입으로 응답 명세를 생성한다. 기존 URL과 십진 문자열, 비어 있는 자리의 `null`은 그대로다.

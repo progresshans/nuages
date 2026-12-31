@@ -54,9 +54,9 @@ pub(crate) use selectors::{aggregate_selector, column_selectors, order_methods, 
 pub use sql::{ReadSql, SqlParam, SqlRow};
 
 pub use crate::db::{PlanNode, QueryPlan};
+use crate::error::FieldError;
 #[doc(hidden)]
-pub use crate::error::Result;
-use crate::error::{Error, FieldError};
+pub use crate::error::{Error, Result};
 pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use catalog::{
     DraftColumn, DraftIssue, DraftStatus, DraftTable, Existing, ExistingComparison, ModelDraft,
@@ -100,6 +100,7 @@ pub use one::OneToOne;
 pub use one::{AccountColumn, OneTarget};
 #[doc(hidden)]
 pub use query::SqlFunction;
+pub use query::composite::{CompositeKeys, CompositeModel, CompositeQuery};
 pub use query::load::{Loaded, LoadedRow};
 pub use query::{
     Annotated, AnnotationRecord, BatchProjection, JsonLookup, Metric, MetricFilter, MetricOrder,

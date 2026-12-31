@@ -11,13 +11,13 @@ pub(crate) struct KeyedRows<K, V> {
     pub(crate) items: Vec<Option<V>>,
 }
 
-pub(crate) fn keyed_rows<K: Copy + Eq + Hash, V>(ids: &[K]) -> (Vec<K>, KeyedRows<K, V>) {
+pub(crate) fn keyed_rows<K: Clone + Eq + Hash, V>(ids: &[K]) -> (Vec<K>, KeyedRows<K, V>) {
     let mut keys = Vec::new();
     let mut positions = HashMap::new();
-    for (index, &id) in ids.iter().enumerate() {
+    for (index, id) in ids.iter().cloned().enumerate() {
         match positions.entry(id) {
             std::collections::hash_map::Entry::Vacant(slot) => {
-                keys.push(id);
+                keys.push(slot.key().clone());
                 slot.insert((index, Vec::new()));
             }
             std::collections::hash_map::Entry::Occupied(mut slot) => slot.get_mut().1.push(index),

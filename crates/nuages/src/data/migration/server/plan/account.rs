@@ -63,7 +63,7 @@ pub(super) fn steps(
     let field = ident(column);
     let saved = ident(&proof);
     let fk = ident(&name);
-    let primary = after.column("id")?.kind;
+    let primary = after.scalar_id()?.kind;
     #[cfg(feature = "mysql")]
     let principal = source.target.as_ref().ok_or(Error::Internal)?;
     let target = |phase| {

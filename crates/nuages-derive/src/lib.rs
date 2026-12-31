@@ -2,6 +2,7 @@
 mod annotations;
 mod check;
 mod choices;
+mod composite;
 mod links;
 mod load;
 mod media;
@@ -612,6 +613,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut audit = false;
     let mut read_all = false;
     let mut scope: Option<Ident> = None;
+    let mut primary = Vec::new();
     let mut unique = Vec::new();
     let mut indexes = Vec::new();
     let mut ordering = Vec::new();
@@ -664,7 +666,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                     conditional.push((keys, predicate));
                     return Ok(());
                 }
-                if meta.path.is_ident("unique") || meta.path.is_ident("index") {
+                if meta.path.is_ident("unique") || meta.path.is_ident("index") || meta.path.is_ident("primary_key") {
                     let mut keys = Vec::new();
                     let mut included = BTreeSet::new();
                     meta.parse_nested_meta(|part| {
@@ -677,6 +679,13 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                     })?;
                     if keys.is_empty() {
                         return Err(meta.error("select at least one model field"));
+                    }
+                    if meta.path.is_ident("primary_key") {
+                        if keys.len() < 2 || !primary.is_empty() {
+                            return Err(meta.error("declare a single composite primary_key with at least two fields"));
+                        }
+                        primary = keys;
+                        return Ok(());
                     }
                     let out = if meta.path.is_ident("unique") {
                         &mut unique
@@ -746,6 +755,26 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         Some(link) => link.rt.clone(),
         None => runtime(path)?,
     };
+    let composite = !primary.is_empty();
+    if composite
+        && (media.present()
+            || scope.is_some()
+            || audit
+            || schema.is_some()
+            || !paths.collections.is_empty()
+            || !ordering.is_empty()
+            || !conditional.is_empty())
+    {
+        return Err(Error::new_spanned(
+            model,
+            "a composite storage model cannot use media, scope, audit, schema, inverse relationships, ordering or conditional keys",
+        ));
+    }
+    let record = if composite {
+        quote!(#rt::CompositeModel)
+    } else {
+        quote!(#rt::Model)
+    };
     let mut descriptors = Vec::new();
     let mut editor_fields = Vec::new();
     let mut account_refs = Vec::new();
@@ -763,8 +792,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
-    let model_checks = check::expand(&rules, model, fields, &rt, &mut checks)?;
-    let partial_keys = check::unique_if(&conditional, model, fields, &rt, &mut checks)?;
+    let model_checks = check::expand(&rules, model, fields, &rt, &record, &mut checks)?;
+    let partial_keys = check::unique_if(&conditional, model, fields, &rt, &record, &mut checks)?;
     let mut create_fields = Vec::new();
     let mut patch_fields = Vec::new();
     let mut create_assign = Vec::new();
@@ -834,6 +863,12 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             private,
         } = Column::parse(field)?;
         for (rule, other) in period_rules {
+            if composite {
+                return Err(Error::new_spanned(
+                    rule,
+                    "calendar uniqueness needs a scalar model identity; use a database unique key for composite storage",
+                ));
+            }
             let Some(date_index) = fields
                 .named
                 .iter()
@@ -879,7 +914,19 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         } = selected.unwrap_or_default();
         let related: Vec<_> = related.iter().map(Ident::to_string).collect();
         let label = label.unwrap_or_else(|| LitStr::new(&key, ident.span()));
-        let is_id = ident == "id";
+        let is_id = !composite && ident == "id";
+        if composite && (from_actor || timestamp.is_some()) {
+            return Err(Error::new_spanned(
+                ident,
+                "a composite storage model uses explicit values for actor and timestamps",
+            ));
+        }
+        if primary.contains(&key) && (default.is_some() || factory.is_some() || db_now) {
+            return Err(Error::new_spanned(
+                ident,
+                "supply every primary key field on create",
+            ));
+        }
         if is_id {
             id_type = Some(ty.clone());
         }
@@ -934,7 +981,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             indexes.push(single);
         }
         let column = if let Some(name) = db_column {
-            if key == "id" && name.value() != "id" {
+            if is_id && name.value() != "id" {
                 return Err(Error::new_spanned(name, "the primary column is named id"));
             }
             quote!(#name)
@@ -1113,7 +1160,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         handles.push(quote! {
             #[doc = #column_doc]
             pub const #handle: #rt::Column<Self,#ty> =
-                #rt::Column::__new(&<Self as #rt::Model>::FIELDS[#index]);
+                #rt::Column::__new(&<Self as #record>::FIELDS[#index]);
         });
         handle_fields.push(quote! {
             #[doc = #column_doc]
@@ -1122,7 +1169,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         handle_values.push(quote!(#ident: #model::#handle));
         // Keep the decoder's local binding in the same hygiene context as
         // its declaration, even when an outer macro supplied the field type.
-        let decoded = quote!(#store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?);
+        let decoded = quote!(#store::read(row, <Self as #record>::FIELDS[#index].column)?);
         if is_id && media.present() {
             owner = quote!(let __nuages_owner = #decoded;);
             read.push(quote!(#ident: __nuages_owner));
@@ -1135,6 +1182,47 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
     }
 
+    if composite {
+        let (key, input) = composite::key(&rt, model, &primary, &paths)?;
+        let handle_set = format_ident!("__Nuages{}CompositeColumns", model);
+        let unique = unique.iter().map(|names| quote!(&[#(#names),*]));
+        let indexes = indexes.iter().map(|names| quote!(&[#(#names),*]));
+        return Ok(quote! {
+            #(#checks)*
+            #input
+            impl #model { #(#handles)* }
+            const _: () = {
+                #vis struct #handle_set { #(#handle_fields),* }
+                impl #rt::CompositeModel for #model {
+                    const NAME: &'static str = #name;
+                    const TABLE: &'static str = #table;
+                    const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
+                    const PRIMARY: &'static [&'static str] = &[#(#primary),*];
+                    const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
+                    const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
+                    #model_checks
+                    #key
+                    type Columns = #handle_set;
+                    fn cols() -> &'static Self::Columns {
+                        static SET: #handle_set = #handle_set { #(#handle_values),* };
+                        &SET
+                    }
+                    fn validator(field: &str) -> Option<#rt::FieldValidator> {
+                        match field { #(#validators,)* _ => None }
+                    }
+                    fn insert_default(field: &str) -> Option<#rt::Result<#rt::Scalar>> {
+                        match field { #(#factories,)* _ => None }
+                    }
+                    fn text_rule(field: &str) -> Option<#rt::TextRule> {
+                        match field { #(#text_rules,)* _ => None }
+                    }
+                    fn decode(row: &#rt::Row) -> #rt::Result<Self> {
+                        Ok(Self { #(#read),* })
+                    }
+                }
+            };
+        });
+    }
     let mut media_bindings = Vec::new();
     let model_media = media.expand(
         &rt,

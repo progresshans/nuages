@@ -100,7 +100,7 @@ pub(super) fn steps(
             to: to.to_owned(),
         },
         column: column.clone(),
-        primary: after.column("id")?.kind,
+        primary: after.scalar_id()?.kind,
         #[cfg(feature = "mysql")]
         renamed_indexes: if dialect == Dialect::MySql {
             std::mem::take(&mut indexes)
