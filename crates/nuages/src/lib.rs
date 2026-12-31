@@ -43,6 +43,12 @@ mod app;
 mod attachments;
 #[cfg(feature = "files")]
 pub use attachments::{AttachedFile, Attachment, AttachmentRef, AttachmentStream, FileStorage};
+#[cfg(any(feature = "files", feature = "images"))]
+pub use data::media_fields::ModelMedia;
+#[cfg(feature = "files")]
+pub use data::media_fields::{File, FileField};
+#[cfg(feature = "images")]
+pub use data::media_fields::{Image, ImageField};
 #[cfg(feature = "html")]
 mod assets;
 mod client;
@@ -86,6 +92,7 @@ pub use web::{
 };
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor, PasswordProfile, SessionKey};
+    pub use crate::data::OneToOne;
     pub use crate::data::{
         Annotations, FromQuery, Lookup, ModelField, QueryView, Selected, projection,
     };
@@ -114,7 +121,9 @@ pub mod prelude {
         NamedRoute, RouteParams,
     };
     #[cfg(feature = "files")]
-    pub use crate::{AttachedFile, Attachment, AttachmentRef, AttachmentStream, FileStorage};
+    pub use crate::{
+        AttachedFile, Attachment, AttachmentRef, AttachmentStream, File, FileField, FileStorage,
+    };
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{ChildWrites, RelationView, TaskRetry, TransactionRetry};
@@ -124,7 +133,7 @@ pub mod prelude {
         Schema, Values, WriteView,
     };
     #[cfg(feature = "images")]
-    pub use crate::{ImageOptions, StagedImage};
+    pub use crate::{Image, ImageField, ImageOptions, StagedImage};
     #[cfg(feature = "i18n")]
     pub use crate::{Locale, Localizer};
     pub use crate::{Webhook, WebhookRequest};

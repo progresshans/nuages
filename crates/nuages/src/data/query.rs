@@ -79,6 +79,11 @@ impl<M, T> Column<M, T> {
 }
 
 impl<M, T: Store> Column<M, T> {
+    #[doc(hidden)]
+    pub const fn __one(self) -> bool {
+        T::ONE_TO_ONE || self.0.unique
+    }
+
     pub fn eq(self, value: impl QueryLiteral<T>) -> Filter<M> {
         Filter::new(Expr::Eq(self.0, value.into_literal().scalar()))
     }

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::data::{
     Model,
-    paths::{Collection, FieldPath, Path, Reference, Root},
+    paths::{Collection, FieldPath, Inverse, Path, Reference, Root, Singular},
 };
 use std::{marker::PhantomData, sync::Arc};
 
@@ -18,6 +18,7 @@ pub struct Original;
 pub struct Filtered;
 pub struct One<R, Mode, S, Policy>(PhantomData<fn() -> (R, Mode, S, Policy)>);
 pub struct Many<T, S>(PhantomData<fn() -> (T, S)>);
+pub struct Unique<T, Mode, S>(PhantomData<fn() -> (T, Mode, S)>);
 
 pub trait Combine<Mode> {
     type Strategy;
@@ -99,6 +100,14 @@ impl<T: LoadModel, Rest: Add<T::Empty>> Merge<Missing, Rest> for Many<T, ()> {
 impl<T, S, Rest: Add<S>> Merge<Many<T, S>, Rest> for Many<T, ()> {
     type Result = Many<T, Rest::Result>;
 }
+impl<T: LoadModel, Mode, Rest: Add<T::Empty>> Merge<Missing, Rest> for Unique<T, Mode, ()> {
+    type Result = Unique<T, Mode, Rest::Result>;
+}
+impl<T, Old: Combine<Mode>, Mode, S, Rest: Add<S>> Merge<Unique<T, Old, S>, Rest>
+    for Unique<T, Mode, ()>
+{
+    type Result = Unique<T, Old::Strategy, Rest::Result>;
+}
 
 pub trait Route<Mode, Rest> {
     type Changes;
@@ -116,6 +125,15 @@ where
 impl<P, T, Mode, Rest, const I: usize> Route<Mode, Rest> for Collection<P, T, I>
 where
     P: Route<(Auto, Original), Step<Reverse<I>, Many<T, ()>, Rest>>,
+{
+    type Changes = P::Changes;
+}
+
+impl<P: Path, T: Model, Mode, Policy, Rest, const I: usize> Route<(Mode, Policy), Rest>
+    for Inverse<P, T, I>
+where
+    P::Target: Singular<T, I>,
+    P: Route<(Auto, Original), Step<Reverse<I>, Unique<T, Mode, ()>, Rest>>,
 {
     type Changes = P::Changes;
 }

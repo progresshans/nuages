@@ -118,6 +118,14 @@ pub(super) fn typed<M: Model, T: Store + 'static>(column: Column<M, T>) -> Resul
     Ok(field)
 }
 
+pub(super) fn unique_reference<M: Model>(field: &Field) -> bool {
+    field.unique
+        || M::UNIQUE.iter().any(|key| {
+            key.contains(&field.name)
+                && key.iter().all(|c| *c == field.name || Some(*c) == M::SCOPE)
+        })
+}
+
 pub(super) fn reference<M: Model, T: Model>(
     column: Column<M, impl Relation<T> + Store + 'static>,
 ) -> Result<&'static Field> {
