@@ -1060,7 +1060,7 @@ impl Schema {
             || col.kind == Kind::Revision
         {
             return Err(Error::Schema(format!(
-                "only nullable additions without a default or unique constraint are supported ({name}.{})",
+                "automatic additions require a nullable or generated column without a default or unique constraint ({name}.{})",
                 col.name
             )));
         }

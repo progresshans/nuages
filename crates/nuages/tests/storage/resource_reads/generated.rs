@@ -242,3 +242,72 @@ fn generated_inputs_need_compatible_storage_and_nullability() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn non_key_formulas_preserve_composite_identities() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "shop.Tier", table = "shop_tier", primary_key(zone, units))]
+    struct Tier {
+        zone: i64,
+        #[column(db_column = "tier_units")]
+        units: i64,
+        price: i64,
+    }
+    #[derive(Model)]
+    #[model(name = "shop.Tier", table = "shop_tier", primary_key(zone, units))]
+    struct Quote {
+        zone: i64,
+        #[column(db_column = "tier_units")]
+        units: i64,
+        price: i64,
+        #[column(generated = units * price)]
+        total: i64,
+    }
+    let root = tempfile::tempdir()?;
+    let old = App::new("Quote").composite::<Tier>().project(root.path())?;
+    old.migrations().make()?;
+    old.migration_command("apply").await?;
+    let app = old.start().await?;
+    let row = app
+        .scope(Tier::create([
+            Tier::ZONE.set(1),
+            Tier::UNITS.set(2),
+            Tier::PRICE.set(20),
+        ]))
+        .await?;
+    assert_eq!(row.price, 20);
+    let key = row.pk();
+    app.close().await;
+
+    let current = App::new("Quote")
+        .composite::<Quote>()
+        .project(root.path())?;
+    current.migrations().make()?;
+    current.migration_command("apply").await?;
+    let app = current.start().await?;
+    app.scope(async {
+        let row = Quote::get(key).await?;
+        assert_eq!((row.pk(), row.total), (key, 40));
+        let row = Quote::update(key, [Quote::PRICE.set(30)]).await?;
+        assert_eq!((row.price, row.total), (30, 60));
+        assert!(matches!(
+            Quote::update(key, [Quote::TOTAL.set(10)]).await,
+            Err(Error::Invalid("total"))
+        ));
+        assert!(matches!(
+            Quote::create([
+                Quote::ZONE.set(1),
+                Quote::UNITS.set(3),
+                Quote::PRICE.set(4),
+                Quote::TOTAL.set(12)
+            ])
+            .await,
+            Err(Error::Invalid("total"))
+        ));
+        assert_eq!(Quote::count().await?, 1);
+        Ok(())
+    })
+    .await?;
+    app.close().await;
+    Ok(())
+}

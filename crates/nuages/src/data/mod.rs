@@ -507,6 +507,15 @@ impl Field {
         self.factory || matches!(self.literal_default, Some(LiteralDefault::Now))
     }
 
+    // These values are always supplied by the ORM or the database. A
+    // default can be overridden by a normal assignment.
+    pub(crate) fn managed_value(&self) -> bool {
+        self.kind.is_key()
+            || self.kind == Kind::Revision
+            || self.timestamp.is_some()
+            || self.generated.is_some()
+    }
+
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
         !self.nullable
