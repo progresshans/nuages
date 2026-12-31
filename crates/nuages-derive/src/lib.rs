@@ -64,7 +64,8 @@ pub fn derive_projection(input: TokenStream) -> TokenStream {
 /// `#[projection(read)]` to use it with `Resource::read_as` and
 /// `Admin::columns`. Add `#[projection(dto)]` with feature `dto` to
 /// serialize a response using the model codecs and generate its schema.
-/// These options can be combined as `#[projection(read, dto)]`.
+/// Combine them as `#[projection(read, dto)]` on local scalar columns.
+/// DTO-only results can also contain explicit nested views and collections.
 #[proc_macro]
 pub fn projection(input: TokenStream) -> TokenStream {
     parse_macro_input!(input as shorthand::Projection)

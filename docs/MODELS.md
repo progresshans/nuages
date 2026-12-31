@@ -1309,6 +1309,29 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 | 자동 HTML 입력 배치 | `Card::columns()`를 `field_order`나 `fieldset`에 전달한다. 이때는 모든 열이 해당 폼에서 수정 가능한 입력이어야 한다. 키·읽기 전용 열까지 포함한 목록은 표시용으로 두고 입력 열은 따로 고른다. |
 | 타입으로 고정한 JSON 응답 | `#[projection(dto)]`는 저장 열의 변환과 공개 스키마를 따른다. 선택한 속성은 모두 포함하며, SQL NULL은 JSON `null`로 나타낸다. 선택 문서의 JSON null은 `{"value":null}`로 구별한다. 입력용 역직렬화는 생성하지 않는다. |
 
+#### 관계까지 포함하는 사용자 정의 DTO
+
+[Shop 카탈로그](../examples/shop/src/catalog.rs)는 전체 모델을 직렬화하지 않는다. ID·코드·통화는 원본 저장 형식으로, 표시 수량은 지정한 문자열 규칙으로, 카테고리와 태그는 별도의 타입으로 응답한다.
+
+```rust
+projection! {
+    #[projection(dto)]
+    pub ProductView for Product {
+        id, code, name, currency,
+        #[projection(wire = dto::NonNegativeInteger)]
+        #[from_query(display)] price_minor,
+        #[projection(wire = dto::NonNegativeInteger)]
+        #[from_query(display)] stock,
+        #[from_query(one = Category)] category: Option<NamedRef>,
+        #[from_query(many = Tag, through = Product::TAGS)] tags: Vec<NamedRef>,
+    }
+}
+```
+
+관계는 기존 FromQuery가 선택한 결과를 직렬화한다. 자식의 Serialize와 JsonSchema가 같은 구조를 표현해야 한다. 선택 참조가 없으면 null, 컬렉션이 비었으면 빈 배열이다. 저장 열을 그대로 노출하지 않으며 관계 조회 권한과 업무별 회원 확인은 유지한다. 표시 문자열의 형식을 직접 지정하는 wire는 출력 명세용이므로 실제 표시 변환과 일치해야 한다.
+
+`projection(read)`는 계속 리소스의 로컬 필드 집합이다. 사용자별로 관계가 가려지는 화면은 대상 리소스와 선택기를 명시하고 요청자의 범위 안에서 조회한다. DTO가 사용자나 소유자를 추론하지 않는다.
+
 #### 같은 다대다 관계 읽고 변경하기
 
 [Shop](../examples/shop/src/models.rs)은 상품과 태그를 잇는 두 필수 참조를 한 곳에서 지정한다. `ManyToMany`는 기존 중간 모델을 사용하며 새 테이블을 만들지 않는다. 정수와 UUID 참조는 각 모델의 키 타입으로 결정한다.
