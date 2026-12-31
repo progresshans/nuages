@@ -30,7 +30,7 @@ impl Bindings {
         let (model, create) = match usage {
             InputUse::Create(id) => (id, true),
             InputUse::Update(id) => (id, false),
-            InputUse::Argument { .. } => return,
+            InputUse::Argument { .. } | InputUse::Invalid => return,
         };
         Arc::make_mut(self.0.get_or_insert_with(Arc::default)).push(Binding {
             model,

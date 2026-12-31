@@ -46,9 +46,8 @@ pub fn accounts() -> Accounts {
 pub fn accounts_with_profile() -> Accounts {
     accounts().signup_profile::<Profile>(
         PROFILES,
-        Form::new()
-            .field(Input::for_create(Profile::BADGE_NAME).trim().non_blank())
-            .field(Input::for_create(Profile::INTRODUCTION)),
+        Form::for_model::<Profile>()
+            .fields(|p| (p.badge_name.input(|i| i.trim().non_blank()), p.introduction)),
     )
 }
 

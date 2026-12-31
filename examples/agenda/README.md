@@ -259,7 +259,7 @@ NUAGES_TEST_SMTP_PORT=1025 cargo test --locked --features smtp --test delivery i
 
 ## 발표 입장과 행사별 보고서
 
-[발표 등록과 입장](src/talks.rs)은 모델의 열을 `Input::for_create`로 직접 선택한다. 발표명·트랙·배지의 길이, 정원 최솟값과 금액의 정밀도를 폼과 OpenAPI에서 공유한다. 정원은 기존 JSON 숫자 형식을 지키도록 `json_u32()`를 선택한다. 예를 들어 `"price_usd":"8"`은 허용하고 응답에는 `"8.00"`으로 돌려준다. 정원 `2`는 허용하고 `"2"`는 거부한다.
+[발표 등록과 입장](src/talks.rs)은 등록 폼에서 `Form::for_model::<Talk>().fields(...)`로 열을 한 번에 선택하고, 입장 폼에서는 `Input::for_create`로 배지만 선택한다. 발표명·트랙·배지의 길이, 정원 최솟값과 금액의 정밀도를 폼과 OpenAPI에서 공유한다. 정원은 기존 JSON 숫자 형식을 지키도록 `json_u32()`를 선택한다. 예를 들어 `"price_usd":"8"`은 허용하고 응답에는 `"8.00"`으로 돌려준다. 정원 `2`는 허용하고 `"2"`는 거부한다. [명찰 가입](src/profile.rs)과 [운영진 문의](src/inquiries.rs)에서도 같은 [모델 폼](../../docs/MODEL_FORMS.md)을 사용한다.
 
 행사·잔여 좌석·실제 입장료는 서버가 정한다. 배지는 입력 전용이다. 요청 구조를 검사한 뒤에도 담당자 권한과 잔여 좌석, 입장 중복 여부를 같은 업무 명령에서 확인한다. [실제 요청과 명세 비교](tests/types/talks.rs)에서 잘못된 값의 경로와 정상 응답을 검증한다.
 
