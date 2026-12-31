@@ -23,11 +23,7 @@ async fn check(ctx: Context) -> Result<Response> {
     if !inventory_reader(report.actor()) {
         return Err(Error::Forbidden);
     }
-    let rows = STOCK
-        .read(&mut report)?
-        .select::<Scan>()
-        .get_many(&ids)
-        .await?;
+    let rows = STOCK.read(&mut report)?.select::<Scan>().get(ids).await?;
     report.commit().await?;
     ctx.json(json!({"items":rows}))
 }

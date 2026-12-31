@@ -332,7 +332,7 @@ async fn affected_columns(app: &Application) -> Result<()> {
     let row = &mixed["items"][0];
     assert_eq!(row["title"], "prod-0007");
     assert!(row.get("memo").is_none());
-    let id = row["id"].as_str().unwrap().parse()?;
+    let id: Key<Offer> = row["id"].as_str().unwrap().parse()?;
 
     let mut tx = app.snapshot().await?;
     let mut preview = tx.resource::<Offer>("catalog.preview")?;

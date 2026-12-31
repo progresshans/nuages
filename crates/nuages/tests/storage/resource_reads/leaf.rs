@@ -157,6 +157,16 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
         ids.push(row.id);
     }
     writer.commit().await?;
+    // Integer and UUID keys use the same lookup shape. Repeated keys still
+    // decode non-Clone owned rows, with no per-key round trips.
+    let request = vec![keys[2].id(), keys[0].id(), keys[2].id()];
+    let (found, stats) = measure_queries(app.scope(Label::get(&request))).await;
+    let found = found?;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    assert_eq!(found[0].as_ref().unwrap().title, "staff");
+    assert_eq!(found[1].as_ref().unwrap().title, "reuse");
+    assert_eq!(found[2].as_ref().unwrap().title, "staff");
+    assert_eq!(app.scope(Label::get(keys[0].id())).await?.title, "reuse");
     app.close().await;
 
     let label = || {
@@ -217,7 +227,7 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
     assert_eq!(exact[0]["title"], "d");
     assert_eq!(exact[0].get("label"), Some(&Value::Null));
     assert_eq!(exact[1].get("label"), Some(&visible));
-    let batch = entries.get_many(&ids).await?;
+    let batch = entries.get(&ids).await?;
     assert!(batch[2].is_none());
     for (id, expected) in ids.iter().copied().zip(batch) {
         let (row, stats) = measure_queries(entries.get(id)).await;
@@ -257,7 +267,7 @@ async fn deferred_grant(tx: &mut Transaction, ids: &[Key<Entry>]) -> Result<()> 
         [expected.clone()]
     );
     assert_eq!(
-        guarded.get_many(&[ids[3], ids[2], missing]).await?,
+        guarded.get([ids[3], ids[2], missing]).await?,
         [Some(expected), None, None]
     );
 

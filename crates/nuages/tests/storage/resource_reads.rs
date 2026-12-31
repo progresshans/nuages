@@ -102,7 +102,7 @@ async fn masked_page(
             .is_empty()
     );
     let item = &page.items[0];
-    let id = item["id"].as_str().unwrap().parse()?;
+    let id: Key<Item> = item["id"].as_str().unwrap().parse()?;
     {
         let mut unavailable = selection.refine(Item::TITLE.eq("Private stock"));
         assert!(!unavailable.exists().await?);
@@ -110,7 +110,7 @@ async fn masked_page(
         assert!(matches!(unavailable.one().await, Err(Error::NotFound)));
         assert_eq!(unavailable.count().await?, 0);
         assert!(matches!(unavailable.get(id).await, Err(Error::NotFound)));
-        assert_eq!(unavailable.get_many(&[id]).await?, [None]);
+        assert_eq!(unavailable.get([id]).await?, [None]);
     }
     assert_eq!(selection.get(id).await?, *item);
     let rows = selection

@@ -1,5 +1,6 @@
 //! Model terminals compose the same QuerySet used by explicit transactions.
 //! A reusable query never stores the selected app, identity or a database row.
+use super::lookup::{self, Project};
 use super::{
     Assignment, BoundedRows, Bounds, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
     Measures, Model, Order, OrderTerms, Page, ProjectionWindow, QueryScope, QuerySet, QuerySource,
@@ -9,8 +10,38 @@ use crate::db::TxMode::{Snapshot, Write};
 use std::marker::PhantomData;
 
 impl<M: Model> QuerySet<M> {
-    /// Read by primary key without discarding any filters.
-    pub async fn get(&self, id: M::Id) -> Result<M> {
+    /// Read one row by primary key or look up an ordered list of keys.
+    /// A missing or filtered single key returns [crate::Error::NotFound].
+    /// Lists preserve the order and duplicates, returning `None` for gaps.
+    ///
+    /// ```no_run
+    /// use nuages::prelude::*;
+    /// #[derive(Model)]
+    /// #[model(name="shop.Item", table="item")]
+    /// struct Item { id: Key<Self>, active: bool }
+    /// async fn find(id: Key<Item>) -> Result<()> {
+    ///     let item = Item::get(id).await?;
+    ///     let entries = Item::filter(|i| i.active).get([id, id]).await?;
+    ///     let _: (Item, Vec<Option<Item>>) = (item, entries);
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use nuages::prelude::*;
+    /// #[derive(Model)]
+    /// #[model(name="shop.Item", table="item")]
+    /// struct Item { id: Key<Self> }
+    /// #[derive(Model)]
+    /// #[model(name="shop.Order", table="orders")]
+    /// struct Order { id: Key<Self> }
+    /// async fn invalid(id: Key<Order>) { let _ = Item::get([id]).await; }
+    /// ```
+    pub async fn get<K: lookup::Keys<M>>(&self, keys: K) -> Result<lookup::Rows<M, K, M>> {
+        lookup::read!(self, keys, M, M)
+    }
+
+    async fn get_one(&self, id: M::Id) -> Result<M> {
         access(Snapshot, async |tx| tx.get(self, id).await).await
     }
 
@@ -232,8 +263,16 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         .await
     }
 
-    /// An exact primary key narrows the parent before related rows are read.
-    pub async fn get(&self, id: M::Id) -> Result<V> {
+    /// Narrow a parent by key before reading related rows. On scalar views
+    /// a list returns one position per input, even when the view omits its key.
+    pub async fn get<K: lookup::Keys<M>>(&self, keys: K) -> Result<lookup::Rows<M, K, V>>
+    where
+        K::Shape: lookup::Project<M, V>,
+    {
+        K::Shape::project(keys.input(), self).await
+    }
+
+    pub(super) async fn get_one(&self, id: M::Id) -> Result<V> {
         let query = self.source.refine(Filter::<M>::by_id(id)?);
         single(&query).await
     }

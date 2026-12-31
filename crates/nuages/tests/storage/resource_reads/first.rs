@@ -152,7 +152,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
         let mut public = read.resource::<Section>("index.public")?;
         let projected = public.get_many(&ids).await?;
         let mut labels = public.select::<Label>();
-        let (scan, stats) = measure_queries(labels.get_many(&ids)).await;
+        let (scan, stats) = measure_queries(labels.get(&ids)).await;
         let results = scan?;
         let scan = results
             .iter()
@@ -187,7 +187,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
         assert!(matches!(blocked, Err(Error::Forbidden)));
         assert_eq!(stats.statements, 0);
         let mut no_keys = tags.select::<TagLabel>();
-        let (blocked, stats) = measure_queries(no_keys.get_many(&[])).await;
+        let (blocked, stats) = measure_queries(no_keys.get([])).await;
         assert!(matches!(blocked, Err(Error::Forbidden)));
         assert_eq!(stats.statements, 0);
         let (blocked, stats) = measure_queries(no_keys.cursor_page(&key, None)).await;

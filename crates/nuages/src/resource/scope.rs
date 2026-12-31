@@ -1,6 +1,7 @@
 //! One report may take either a request selection or the resource of a
 //! transaction. Keep the concrete source, including its authorization state.
 use super::{Objects, Policy, ResourceQuery};
+use crate::data::lookup;
 use crate::{
     Result,
     data::{
@@ -170,9 +171,13 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
         self.branch().filter_expr(condition)
     }
 
-    /// A projected row by its model key. Missing and individually hidden
-    /// keys return NotFound. A projection that excludes the key is forbidden.
-    fn get(&mut self, id: M::Id) -> impl Future<Output = Result<Value>> + Send;
+    /// One projected row or an ordered batch. Missing and individually hidden
+    /// keys yield NotFound for a single key and None at their position in a
+    /// list. A projection that excludes the key is forbidden in both cases.
+    fn get<K: lookup::Keys<M>>(
+        &mut self,
+        keys: K,
+    ) -> impl Future<Output = Result<lookup::Rows<M, K, Value>>> + Send;
 
     /// One position per key, preserving order and duplicates. Missing or
     /// individually hidden keys yield None. The source owns batching.
@@ -373,8 +378,12 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
         Ok(self.window(Bounds::FIRST.into()).await?.items.pop())
     }
 
-    /// A typed single read still requires visibility of the key.
-    pub async fn get(&mut self, id: M::Id) -> Result<V> {
+    /// Both a single and a positional typed read require a visible key.
+    pub async fn get<K: lookup::Keys<M>>(&mut self, keys: K) -> Result<lookup::Rows<M, K, V>> {
+        lookup::read!(self, keys, M, V)
+    }
+
+    async fn get_one(&mut self, id: M::Id) -> Result<V> {
         self.refine(Filter::<M>::by_id(id)?).one().await
     }
 
@@ -510,8 +519,11 @@ macro_rules! source {
             fn branch(&mut self) -> impl ReadScope<M> + '_ {
                 $source::branch(self)
             }
-            async fn get(&mut self, id: M::Id) -> Result<Value> {
-                $source::get(self, id).await
+            async fn get<K: lookup::Keys<M>>(
+                &mut self,
+                keys: K,
+            ) -> Result<lookup::Rows<M, K, Value>> {
+                $source::get(self, keys).await
             }
             async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
                 $source::get_many(self, ids).await

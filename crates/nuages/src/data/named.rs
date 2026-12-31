@@ -294,6 +294,16 @@ pub trait QueryView<M: Model>: FromQuery<M> {
 
     super::selectors::direct_reads!(M => Selected<M, Self>);
 
+    /// Read one named result, or a positional batch of scalar results.
+    fn get<K: super::lookup::Keys<M>>(
+        keys: K,
+    ) -> impl Future<Output = Result<super::lookup::Rows<M, K, Self>>> + Send
+    where
+        K::Shape: super::lookup::Project<M, Self>,
+    {
+        async move { Self::query().get(keys).await }
+    }
+
     /// Fetch scalar views in input order, preserving duplicates and gaps.
     fn get_many(ids: &[M::Id]) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send
     where
