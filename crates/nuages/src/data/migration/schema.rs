@@ -261,6 +261,29 @@ impl Table {
         }
         conditional_unique.sort();
         let mut checks = M::checks();
+        // Materialize upper bounds as ordinary named checks. Old snapshots
+        // and databases without an upper bound keep their original digest.
+        for field in fields {
+            if let Some(max) = field.max {
+                if field.kind != Kind::Integer
+                    || field.min.is_some_and(|min| min > max)
+                    || matches!(field.literal_default, Some(LiteralDefault::Integer(n)) if n > max)
+                {
+                    return Err(Error::Schema(format!(
+                        "invalid upper bound on {name}.{}",
+                        field.column
+                    )));
+                }
+                let check = CheckExpr::Compare {
+                    column: field.column.into(),
+                    relation: super::CheckOp::Lte,
+                    right: super::CheckValue::Integer(max),
+                };
+                if !checks.contains(&check) {
+                    checks.push(check);
+                }
+            }
+        }
         checks.sort();
         let mut names = BTreeSet::new();
         let mut columns = Vec::new();

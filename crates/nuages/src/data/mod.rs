@@ -262,6 +262,9 @@ pub struct Field {
     pub text_format: Option<TextFormat>,
     pub max_len: Option<usize>,
     pub min: Option<i64>,
+    pub max: Option<i64>,
+    /// Exact, bounded integer values use JSON numbers. Wide integers use strings.
+    pub numeric_integer: bool,
     pub target: Option<&'static str>,
     pub target_columns: &'static [&'static str],
     pub on_delete: Option<OnDelete>,
@@ -369,6 +372,8 @@ impl Field {
             text_format: None,
             max_len: None,
             min: None,
+            max: None,
+            numeric_integer: false,
             target: None,
             target_columns: &[],
             on_delete: None,
@@ -380,6 +385,50 @@ impl Field {
             create: false,
             update: false,
             related: &[],
+        }
+    }
+
+    /// Derive storage and input limits once, including through type aliases.
+    #[doc(hidden)]
+    pub const fn __integer_bounds(
+        &mut self,
+        range: Option<(i64, i64)>,
+        min: Option<i64>,
+        max: Option<i64>,
+    ) {
+        self.min = min;
+        self.max = max;
+        if let Some((low, high)) = range {
+            assert!(
+                matches!(self.kind, Kind::Integer),
+                "integer bounds require integer storage"
+            );
+            self.numeric_integer = true;
+            self.min = Some(match min {
+                Some(n) => {
+                    assert!(n >= low, "min below integer range");
+                    n
+                }
+                None => low,
+            });
+            self.max = Some(match max {
+                Some(n) => {
+                    assert!(n <= high, "max above integer range");
+                    n
+                }
+                None => high,
+            });
+        }
+        if let (Some(low), Some(high)) = (self.min, self.max) {
+            assert!(low <= high, "empty integer range");
+        }
+        if let Some(LiteralDefault::Integer(n)) = self.literal_default {
+            if let Some(low) = self.min {
+                assert!(n >= low, "default below min");
+            }
+            if let Some(high) = self.max {
+                assert!(n <= high, "default above max");
+            }
         }
     }
 
@@ -395,22 +444,29 @@ impl Field {
     /// access before exposing this metadata to an application user.
     pub fn default_value(&self) -> Option<Json> {
         match self.literal_default {
+            Some(LiteralDefault::Integer(n)) if self.numeric_integer => Some(n.into()),
             Some(LiteralDefault::Integer(n)) => Some(Json::String(n.to_string())),
             Some(LiteralDefault::Text(s)) => Some(Json::String(s.into())),
             None => self.default.map(Json::Bool),
         }
     }
 
-    /// JSON and form input both use canonical decimal strings, including
-    /// signed values outside the exact integer range of JavaScript numbers.
+    /// Preserve i64 as decimal text and reject rounded or fractional JSON values.
     pub(crate) fn parse_integer(&self, value: &Json) -> std::result::Result<i64, FieldError> {
+        if self.numeric_integer {
+            let n = value
+                .as_i64()
+                .ok_or_else(|| FieldError::new(self.name, "invalid_type"))?;
+            self.validate_integer(n)?;
+            return Ok(n);
+        }
         let raw = value
             .as_str()
             .ok_or_else(|| FieldError::new(self.name, "invalid_type"))?;
         self.integer_input(raw)
     }
 
-    fn integer_input(&self, raw: &str) -> std::result::Result<i64, FieldError> {
+    pub(crate) fn integer_input(&self, raw: &str) -> std::result::Result<i64, FieldError> {
         let number = self.integer_literal(raw)?;
         self.validate_integer(number)?;
         Ok(number)
@@ -433,6 +489,12 @@ impl Field {
         {
             return Err(FieldError::new(self.name, "too_small")
                 .with_params(serde_json::json!({"min": min.to_string()})));
+        }
+        if let Some(max) = self.max
+            && number > max
+        {
+            return Err(FieldError::new(self.name, "too_large")
+                .with_params(serde_json::json!({"max": max.to_string()})));
         }
         Ok(())
     }

@@ -61,7 +61,11 @@ impl Control {
                     || !keys.insert(key)
                     || label.trim().is_empty()
                     || rule.is_some_and(|r| r.check_raw(field.name, key).is_err())
-                    || !bind::decode(field, &json!(key), rule).is_ok_and(|v| v == key)
+                    || if field.numeric_integer {
+                        field.integer_input(key).is_err()
+                    } else {
+                        !bind::decode(field, &json!(key), rule).is_ok_and(|v| v == key)
+                    }
                 {
                     return Err(invalid(
                         "choices need distinct valid values and visible labels",
@@ -93,7 +97,7 @@ impl Control {
         if let Some(options) = options
             && !value.is_null()
         {
-            let number = value.as_u64().map(|n| n.to_string());
+            let number = value.as_i64().map(|n| n.to_string());
             let wire = value.as_str().or(number.as_deref());
             if !options.iter().any(|(key, _)| wire == Some(key.as_str())) {
                 return Err(FieldError::new(name, "invalid_value"));
@@ -127,9 +131,18 @@ impl Control {
             schema["description"] = help.into();
         }
         if let Some(choices) = self.choices {
+            let numeric = schema["type"] == "integer" || schema["type"][0] == "integer";
             let mut keys = choices
                 .iter()
-                .map(|&(key, _)| json!(key))
+                .map(|&(key, _)| {
+                    if numeric {
+                        key.parse::<i64>()
+                            .map(Value::from)
+                            .unwrap_or_else(|_| json!(key))
+                    } else {
+                        json!(key)
+                    }
+                })
                 .collect::<Vec<_>>();
             if nullable {
                 keys.push(Value::Null);

@@ -242,6 +242,7 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
         }
         impl #rt::Store for #name {
             const KIND: #rt::Kind = #stored::KIND;
+            const INTEGER_RANGE: Option<(i64,i64)> = #stored::INTEGER_RANGE;
             #conversion
             fn json(&self) -> #rt::Json { #stored::json(&self.0) }
         }
@@ -481,6 +482,9 @@ struct Column {
     label: Option<LitStr>,
     max_len: Option<usize>,
     min: Option<i64>,
+    max: Option<i64>,
+    index: bool,
+    db_column: Option<LitStr>,
     unique: bool,
     multiline: bool,
     native: bool,
@@ -507,6 +511,9 @@ impl Column {
                         col.max_len = Some(n);
                     }
                     "min" => col.min = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?),
+                    "max" => col.max = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?),
+                    "index" => col.index = true,
+                    "db_column" => col.db_column = Some(meta.value()?.parse()?),
                     "unique" => col.unique = true,
                     "multiline" => col.multiline = true,
                     "native" => col.native = true,
@@ -533,7 +540,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
                     ))),
                 }
                 Ok(())
@@ -748,6 +755,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             label,
             max_len,
             min,
+            max,
+            index: indexed,
+            db_column,
             unique,
             multiline,
             native,
@@ -814,8 +824,22 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         }
 
         let store = quote!(<#ty as #rt::Store>);
-        let column = quote! {
-            if #store::KIND.is_ref() { concat!(#key,"_id") } else { #key }
+        if indexed {
+            let single = vec![key.clone()];
+            if indexes.contains(&single) {
+                return Err(Error::new_spanned(ident, "duplicate key definition"));
+            }
+            indexes.push(single);
+        }
+        let column = if let Some(name) = db_column {
+            if key == "id" && name.value() != "id" {
+                return Err(Error::new_spanned(name, "the primary column is named id"));
+            }
+            quote!(#name)
+        } else {
+            quote! {
+                if #store::KIND.is_ref() { concat!(#key,"_id") } else { #key }
+            }
         };
         let text_options = multiline || max_len.is_some();
         let timestamp = if let Some(attr) = timestamp {
@@ -865,7 +889,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 const _: () = assert!(matches!(#store::KIND, #expected), "default must match the column type");
             });
         }
-        let has_min = min.is_some();
+        let has_min = min.is_some() || max.is_some();
         let has_relation = !related.is_empty() || from_actor || on_delete.is_some();
         let set_null = on_delete.as_ref().is_some_and(|id| id == "SetNull");
         let has_delete = on_delete.is_some();
@@ -884,6 +908,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             };
         });
         let min = min.map_or(quote!(None), |n| quote!(Some(#n)));
+        let max = max.map_or(quote!(None), |n| quote!(Some(#n)));
         let max_len = max_len.map_or(quote!(None), |n| quote!(Some(#n)));
         let on_delete =
             on_delete.map_or(quote!(None), |action| quote!(Some(#rt::OnDelete::#action)));
@@ -899,7 +924,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                     __nuages_field.text_format = rule.format;
                 }
                 __nuages_field.max_len = #max_len;
-                __nuages_field.min = #min;
+                __nuages_field.__integer_bounds(#store::INTEGER_RANGE,#min,#max);
                 __nuages_field.target = #store::TARGET;
                 __nuages_field.target_columns = #store::TARGET_COLUMNS;
                 __nuages_field.on_delete = #on_delete;
