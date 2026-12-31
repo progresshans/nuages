@@ -87,6 +87,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
             self.actor,
             &count.condition,
             &[],
+            super::ReadMode::Collection,
             Some(child.columns(self.actor, true)),
         )?;
         children.require_parent(via)?;

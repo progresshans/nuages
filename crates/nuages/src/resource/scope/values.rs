@@ -1,6 +1,7 @@
 //! Bound projections use the same caller-owned snapshot and the same
 //! scalar visibility checks as named resource projections.
 use super::{PageRequest, ReadScope};
+use crate::resource::report::ReadMode;
 use crate::{
     Result,
     data::{
@@ -11,6 +12,7 @@ use crate::{
 use std::future::IntoFuture;
 
 pub enum ValueWindow {
+    Key,
     Page(PageRequest),
     Range {
         limit: Option<u32>,
@@ -19,8 +21,16 @@ pub enum ValueWindow {
 }
 
 impl ValueWindow {
+    pub(in crate::resource) fn mode(&self) -> ReadMode {
+        match self {
+            Self::Key => ReadMode::Keys,
+            _ => ReadMode::Collection,
+        }
+    }
+
     pub(in crate::resource) fn checked(self, maximum: u32) -> Result<ProjectionWindow> {
         Ok(match self {
+            Self::Key => ProjectionWindow::page(1, 1),
             Self::Page(page) => {
                 let window = page.window(maximum)?;
                 ProjectionWindow::page(window.number, window.size)
@@ -54,10 +64,15 @@ impl<M: Model, S: Selection<M>, Q: ReadScope<M>> ValueRows<M, S, Q> {
     /// Narrow the same authorized source to a visible primary key. This
     /// still checks the key when it is absent from the requested values.
     pub async fn get(&mut self, id: M::Id) -> Result<S::Output> {
-        self.branch()
-            .filter_expr(Filter::<M>::by_id(id)?)
-            .one()
-            .await
+        let mut source = self
+            .source
+            .query
+            .branch()
+            .filter_expr(Filter::<M>::by_id(id)?);
+        source
+            .value_page(self.source.columns, self.source.distinct, ValueWindow::Key)
+            .await?
+            .exactly_one()
     }
 
     /// Read at most one visible result, preserving a selected NULL.

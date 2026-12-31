@@ -141,6 +141,10 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 
     async fn prepare(&mut self) -> Result<(&mut Conn, Selection<'_, M, Site>)> {
+        self.prepare_for(ReadMode::Collection).await
+    }
+
+    async fn prepare_for(&mut self, mode: ReadMode) -> Result<(&mut Conn, Selection<'_, M, Site>)> {
         self.source.tx.check_ready()?;
         let resource = &self.source.resource;
         if let Some(org) = &resource.organization {
@@ -170,6 +174,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
             actor,
             &self.source.extra,
             &self.source.order,
+            mode,
             columns,
         )?;
         Ok((self.source.tx.connection_mut(), selection))
@@ -181,7 +186,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 
     async fn get_one(&mut self, id: M::Id) -> Result<Value> {
-        let (db, selected) = self.prepare().await?;
+        let (db, selected) = self.prepare_for(ReadMode::Keys).await?;
         selected.get(db, id).await
     }
 
@@ -190,7 +195,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     /// projection itself must expose the key. Use a snapshot if multiple
     /// statements must see one point in time.
     pub async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
-        let (db, selected) = self.prepare().await?;
+        let (db, selected) = self.prepare_for(ReadMode::Keys).await?;
         selected.get_many(db, ids).await
     }
 
@@ -233,6 +238,14 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 }
 
+// Only an unordered key read omits a registered list default. Explicit
+// order and filter columns remain inputs even if they match the default.
+#[derive(Clone, Copy)]
+pub(super) enum ReadMode {
+    Collection,
+    Keys,
+}
+
 /// A prepared read has no pool or stored results. Its caller owns the
 /// connection and the scope check for this execution.
 pub(super) struct Selection<'a, M, Site> {
@@ -250,6 +263,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         actor: Option<&'a Actor>,
         filter: &Filter<M>,
         order: &[Order<M>],
+        mode: ReadMode,
         columns: Option<Vec<&'static Field>>,
     ) -> Result<Self> {
         let mut fields = filter.local_fields()?;
@@ -260,14 +274,17 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
                 Self::require_scalar(resource, &allowed, columns.as_deref(), f)?;
             }
         }
-        let mut query = resource
-            .query_with_order(actor, order)?
-            .filter_expr(filter.clone());
         let mut inputs = Inputs::default();
+        let query = if order.is_empty() && matches!(mode, ReadMode::Keys) {
+            resource.key_query(actor)?
+        } else {
+            if order.is_empty() {
+                resource.default_order_inputs(&mut inputs);
+            }
+            resource.query_with_order(actor, order)?
+        };
+        let mut query = query.filter_expr(filter.clone());
         inputs.require::<M, Site>(&mut query, fields);
-        if order.is_empty() {
-            resource.default_order_inputs(&mut inputs);
-        }
         Ok(Self {
             resource,
             actor,
@@ -343,50 +360,33 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         Ok(())
     }
 
-    // Key lookups follow the supplied identities. A list's implicit order
-    // must not hide a detail. Keep all explicit inputs, including a filter
-    // or caller-specified order that uses the same column as the default.
-    fn keyed(mut self) -> Result<Self> {
-        if !self.explicit_order && !self.resource.order.is_empty() {
-            self.inputs.clear_default_order();
-            self.query = self
-                .query
-                .order_by_expr(Order::<M>::new(M::field("id")?, false)?);
-        }
-        Ok(self)
-    }
-
     pub(super) async fn get(self, db: &mut Conn, id: M::Id) -> Result<Value> {
-        let selection = self.keyed()?;
-        selection
-            .resource
+        self.resource
             .projected_get(
                 db,
-                selection.actor,
-                &selection.query,
-                &selection.inputs,
+                self.actor,
+                &self.query,
+                &self.inputs,
                 id,
-                selection.columns.as_deref(),
+                self.columns.as_deref(),
             )
             .await
     }
 
     pub(super) async fn get_many(self, db: &mut Conn, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
-        let selection = self.keyed()?;
-        selection
-            .resource
-            .require_lookup_key(selection.actor, selection.columns.as_deref())?;
+        self.resource
+            .require_lookup_key(self.actor, self.columns.as_deref())?;
         let (keys, mut results) = keyed_rows(ids);
-        let values = selection
+        let values = self
             .resource
             .read_keys(
                 db,
-                selection.actor,
-                &selection.query,
+                self.actor,
+                &self.query,
                 &keys,
                 super::nested::KeyAccess::Lookup {
-                    inputs: &selection.inputs,
-                    columns: selection.columns.as_deref(),
+                    inputs: &self.inputs,
+                    columns: self.columns.as_deref(),
                 },
             )
             .await?;

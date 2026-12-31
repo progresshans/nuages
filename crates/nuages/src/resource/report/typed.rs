@@ -188,7 +188,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         distinct: bool,
         window: ValueWindow,
     ) -> Result<Page<S::Output>> {
-        let (db, selected) = self.prepare().await?;
+        let (db, selected) = self.prepare_for(window.mode()).await?;
         selected.project_values(db, columns, distinct, window).await
     }
 
@@ -208,7 +208,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         &mut self,
         ids: &[M::Id],
     ) -> Result<Vec<Option<V>>> {
-        let (db, selected) = self.prepare().await?;
+        let (db, selected) = self.prepare_for(super::ReadMode::Keys).await?;
         selected.project_many(db, ids).await
     }
 

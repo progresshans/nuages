@@ -650,7 +650,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .ok_or(Error::Forbidden)?;
         let actor = ctx.require_user()?;
         let db = tx.connection_mut();
-        let row = self.query(Some(actor))?.get_on(db, id).await?;
+        let row = self.key_query(Some(actor))?.get_on(db, id).await?;
         if !row.can_view_history(actor) {
             return Err(Error::Forbidden);
         }
@@ -770,7 +770,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .projected_get(
                     db,
                     actor,
-                    &self.query(actor)?,
+                    &self.key_query(actor)?,
                     &Inputs::default(),
                     id,
                     self.responses.columns(Output::Detail),

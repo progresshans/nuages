@@ -384,7 +384,10 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
     }
 
     async fn get_one(&mut self, id: M::Id) -> Result<V> {
-        self.refine(Filter::<M>::by_id(id)?).one().await
+        self.refine(Filter::<M>::by_id(id)?)
+            .window(ValueWindow::Key)
+            .await?
+            .exactly_one()
     }
 
     /// Return one position per supplied key, with `None` for missing or

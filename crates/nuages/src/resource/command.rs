@@ -237,7 +237,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
         actor: crate::auth::Actor,
     ) -> Result<(crate::data::Transaction, Changed)> {
-        let query = self.query(Some(&actor))?;
+        let query = self.key_query(Some(&actor))?;
         #[cfg(feature = "images")]
         let mut media_changed = matches!(mutation, Mutation::Attach(_) | Mutation::Detach);
         let signup = matches!(mutation, Mutation::Signup(_));

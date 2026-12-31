@@ -5,7 +5,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{Order, mask, report::Selection};
+use super::{
+    Order, mask,
+    report::{ReadMode, Selection},
+};
 use crate::db::Conn;
 use serde_json::{Value, json};
 
@@ -268,7 +271,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.one_matching(
             conn,
             actor,
-            &self.query(actor)?,
+            &self.key_query(actor)?,
             id,
             Some(&Inputs::default()),
             None,
@@ -286,7 +289,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         columns: Option<&[&Field]>,
     ) -> Result<Value> {
         let actor = Some(actor);
-        let query = self.query(actor)?;
+        let query = self.key_query(actor)?;
         if let Some(selection) = self.read_columns(actor, columns) {
             return Ok(self.selected_value(selection.get(conn, &query, id).await?, columns));
         }
@@ -521,7 +524,7 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
                             .projected_get(
                                 db,
                                 actor,
-                                &resource.query(actor)?,
+                                &resource.key_query(actor)?,
                                 &Inputs::default(),
                                 id,
                                 columns,
@@ -602,12 +605,13 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         mask::rule::<M, Site>().is_some() || !resource.nested.is_empty() || resource.has_pickers()
     }
 
-    async fn prepare(&self, db: &mut Conn) -> Result<Selection<'_, M, Site>> {
+    async fn prepare(&self, db: &mut Conn, mode: ReadMode) -> Result<Selection<'_, M, Site>> {
         let mut selected = Selection::new(
             &self.source.view.resource,
             self.source.view.actor(),
             &self.source.extra,
             &self.source.order,
+            mode,
             self.source.view.admin_columns.clone(),
         )?;
         if let Some(condition) = &self.source.narrow {
@@ -623,11 +627,19 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         &self,
         operation: impl AsyncFnOnce(Selection<'_, M, Site>, &mut Conn) -> Result<T>,
     ) -> Result<T> {
+        self.read_for(ReadMode::Collection, operation).await
+    }
+
+    async fn read_for<T>(
+        &self,
+        mode: ReadMode,
+        operation: impl AsyncFnOnce(Selection<'_, M, Site>, &mut Conn) -> Result<T>,
+    ) -> Result<T> {
         read_on(
             self.source.view,
             self.source.view.member.as_deref(),
             self.snapshot(),
-            async |db| operation(self.prepare(db).await?, db).await,
+            async |db| operation(self.prepare(db, mode).await?, db).await,
         )
         .await
     }
@@ -668,7 +680,9 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         crate::data::current::independent()?;
         let member = view.member.as_ref().ok_or(Error::Forbidden)?;
         let mut tx = member.lock().await;
-        let parents = self.prepare(tx.connection_mut()).await?;
+        let parents = self
+            .prepare(tx.connection_mut(), ReadMode::Collection)
+            .await?;
         parents
             .rank_by_count(&mut tx, count, columns, page.into())
             .await
@@ -680,8 +694,10 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         distinct: bool,
         window: super::scope::ValueWindow,
     ) -> Result<Page<S::Output>> {
-        self.read(async |selected, db| selected.project_values(db, columns, distinct, window).await)
-            .await
+        self.read_for(window.mode(), async |selected, db| {
+            selected.project_values(db, columns, distinct, window).await
+        })
+        .await
     }
 
     pub(super) async fn project_cardinality<S: Columns<M>>(
@@ -733,7 +749,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             self.source.view,
             self.source.view.member.as_deref(),
             true,
-            async |db| self.prepare(db).await?.get_many(db, ids).await,
+            async |db| {
+                self.prepare(db, ReadMode::Keys)
+                    .await?
+                    .get_many(db, ids)
+                    .await
+            },
         )
         .await
     }
@@ -746,7 +767,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             self.source.view,
             self.source.view.member.as_deref(),
             true,
-            async |db| self.prepare(db).await?.project_many(db, ids).await,
+            async |db| {
+                self.prepare(db, ReadMode::Keys)
+                    .await?
+                    .project_many(db, ids)
+                    .await
+            },
         )
         .await
     }
@@ -789,8 +815,10 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     }
 
     async fn get_one(&self, id: M::Id) -> Result<Value> {
-        self.read(async |selected, db| selected.get(db, id).await)
-            .await
+        self.read_for(ReadMode::Keys, async |selected, db| {
+            selected.get(db, id).await
+        })
+        .await
     }
 
     /// Require exactly one visible match, retaining this view's projection,

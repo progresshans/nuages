@@ -261,7 +261,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             _ => return Err(Error::NotFound),
         }
         let actor = actor.as_ref();
-        let row = self.query(actor)?.get_on(tx.connection_mut(), id).await?;
+        let row = self
+            .key_query(actor)?
+            .get_on(tx.connection_mut(), id)
+            .await?;
         let revision = self.file_version(&row, actor)?;
         if let Some(name) = request.slot
             && !(self.slot(name)?.read)(&row, actor)
@@ -386,7 +389,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let mut tx = self.actor_snapshot(&mut ctx, false).await?;
                 let actor = ctx.require_user()?;
                 let row = self
-                    .query(Some(actor))?
+                    .key_query(Some(actor))?
                     .get_on(tx.connection_mut(), id)
                     .await?;
                 let revision = self.file_version(&row, Some(actor))?;

@@ -28,6 +28,9 @@ impl Policy for Entry {
 struct Restricted;
 
 impl Policy<Restricted> for Entry {
+    fn can_admin(actor: &Actor) -> bool {
+        actor.is_staff()
+    }
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
@@ -194,5 +197,129 @@ fn hidden_model_order_needs_an_explicit_public_replacement() -> Result<()> {
     App::new("Schedule")
         .resource(masked().order_by(|item| item.id))
         .project(dir.path())?;
+    Ok(())
+}
+
+struct Guest;
+impl Policy<Guest> for Entry {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
+        let mut access = FieldAccess::schema();
+        access.hide(Self::POSITION);
+        access
+    }
+}
+
+projection!(Title for Entry { title });
+
+async fn by_key(mut view: ListView<Entry, Guest>) -> Result<Response> {
+    let id = Key::new(1)?;
+    let expected = view.get(id).await?.clone();
+    let entries = view.objects();
+    assert_eq!(entries.get(id).await?, expected);
+    assert_eq!(entries.get([id]).await?, [Some(expected.clone())]);
+    assert_eq!(entries.branch().values(|e| e.title).get(id).await?, "Book");
+    assert_eq!(
+        entries.branch().select::<Title>().get(id).await?.title,
+        "Book"
+    );
+    assert!(matches!(entries.first().await, Err(Error::Forbidden)));
+    view.json(expected)
+}
+
+#[tokio::test]
+async fn a_list_only_sort_hidden_from_the_actor_does_not_hide_the_detail() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = App::new("Catalog")
+        .resource(
+            Resource::<Entry, Guest>::new()
+                .name("orders.guest")
+                .read_only()
+                .api("/guest/")
+                .view(Route::list("single", "/by-key/", by_key).public())
+                .order_by(|e| e.position),
+        )
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let id = app
+        .scope(Entry::create([
+            Entry::TITLE.set("Book".into()),
+            Entry::POSITION.set(Some(8)),
+        ]))
+        .await?
+        .id;
+    let expected = json!({"id":id.to_string(),"title":"Book"});
+    let mut client = app.client();
+    for path in ["/guest/1/", "/by-key/"] {
+        assert_eq!(client.get(path).await?.expect_status(200).json()?, expected);
+    }
+    let mut tx = app.snapshot().await?;
+    let mut entries = tx.resource_for::<Entry, Guest>("orders.guest")?;
+    assert_eq!(entries.get(id).await?, expected);
+    assert_eq!(entries.get([id]).await?, [Some(expected)]);
+    assert!(entries.get([]).await?.is_empty());
+    assert_eq!(entries.branch().values(|e| e.title).get(id).await?, "Book");
+    let mut titles = entries.branch().select::<Title>();
+    assert_eq!(titles.get(id).await?.title, "Book");
+    assert_eq!(titles.get([id]).await?[0].as_ref().unwrap().title, "Book");
+    assert!(matches!(entries.first().await, Err(Error::Forbidden)));
+    assert!(matches!(
+        entries.branch().order_by(|e| e.position).get(id).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        entries
+            .branch()
+            .filter(|e| e.position.eq(Some(8)))
+            .get([])
+            .await,
+        Err(Error::Forbidden)
+    ));
+    tx.commit().await?;
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn staff_column_selection_does_not_hide_the_default_sort_from_the_row_rule() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = App::new("Catalog")
+        .accounts(Accounts::username())
+        .resource(
+            Resource::<Entry, Restricted>::new()
+                .name("orders.staff")
+                .read_only()
+                .order_by(|e| e.id)
+                .admin(Admin::at("/desk/").column(Entry::TITLE)),
+        )
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    app.scope(Entry::create([
+        Entry::TITLE.set("C".into()),
+        Entry::POSITION.set(Some(1)),
+    ]))
+    .await?;
+    let user = app.test_user("staff").await?;
+    app.auth()?.set_staff(user.id(), true).await?;
+    let mut report = user.snapshot().await?;
+    let mut entries = report.resource_for::<Entry, Restricted>("orders.staff")?;
+    let only = json!({"title":"C"});
+    assert_eq!(entries.count().await?, 1);
+    assert_eq!(entries.page(1).await?.items, [only.clone()]);
+    assert_eq!(entries.first().await?, Some(only.clone()));
+    assert_eq!(entries.one().await?, only);
+    assert!(matches!(
+        entries.get(Key::new(1)?).await,
+        Err(Error::Forbidden)
+    ));
+    report.commit().await?;
+    app.close().await;
     Ok(())
 }
