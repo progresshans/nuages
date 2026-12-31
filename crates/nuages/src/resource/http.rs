@@ -643,7 +643,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             out["links"]["edit"] = self
                 .link(ctx, if admin { "admin" } else { "page" }, "edit", id)?
                 .into();
-            if self.has_cover() && (admin || self.pages.is_some()) {
+            if self.has_cover()
+                && (admin || self.pages.is_some())
+                && self.visible_identity(&item.access)
+            {
                 let area = if admin { "admin" } else { "page" };
                 out["links"]["cover"] = self.link(ctx, area, "cover", id)?.into();
                 out["links"]["cover_delete"] = self.link(ctx, area, "cover_delete", id)?.into();
@@ -677,6 +680,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         #[cfg(feature = "images")]
         if self.has_cover()
+            && self.visible_identity(&item.access)
             && let Some(file) = self
                 .media(ctx)?
                 .current(&mut *db, M::TABLE, item.row.id().object_id())
@@ -686,12 +690,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 ctx,
                 item.row.id().object_id(),
                 &file,
-                item.row.revision(),
+                item.row.revision().ok_or(Error::Internal)?,
                 admin,
             )?;
         }
         #[cfg(feature = "files")]
-        if admin && !self.attachments.is_empty() {
+        if admin && !self.attachments.is_empty() && self.visible_identity(&item.access) {
             layout["attachments"] = self.file_controls(ctx, db, &item.row, true).await?;
         }
         #[cfg(not(any(feature = "images", feature = "files")))]
@@ -840,7 +844,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.present_detail(ctx, db, &row, false, &mut layout)
             .await?;
         #[cfg(feature = "files")]
-        if with_files {
+        if with_files && self.visible_identity(&row.access) {
             layout["attachments"] = self.file_controls(ctx, db, &row.row, false).await?;
         }
         drop(read);
@@ -897,6 +901,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let ids = rows
                 .items
                 .iter()
+                .filter(|item| self.visible_identity(&item.access))
                 .map(|i| i.row.id().object_id())
                 .collect::<Vec<_>>();
             self.media(ctx)?.current_many(db, M::TABLE, &ids).await?
@@ -940,7 +945,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ctx,
                     item.row.id().object_id(),
                     file,
-                    item.row.revision(),
+                    item.row.revision().ok_or(Error::Internal)?,
                     admin,
                 )?;
             }
