@@ -68,38 +68,27 @@ impl<M: Model, const N: usize> Keys<M> for &[M::Id; N] {
     }
 }
 
-/// Pass the receiver to exactly one selected operation. This also works for
-/// an exclusive transaction borrow and never acquires another connection.
+/// Choose the output type before awaiting a reader. Keeping both awaits
+/// on the concrete receiver avoids higher-ranked callback bounds on a
+/// request or an exclusive transaction borrow.
+pub enum Request<'a, K, T, R> {
+    One(K, fn(T) -> R),
+    Many(&'a [K], fn(Vec<Option<T>>) -> R),
+}
+
 pub trait Shape {
     type Input<'a, M: Model>;
     type Rows<T>;
 
-    fn read<'a, M: Model, Q, T, One, Many>(
-        input: Self::Input<'a, M>,
-        source: Q,
-        one: impl FnOnce(Q, M::Id) -> One,
-        many: impl FnOnce(Q, &'a [M::Id]) -> Many,
-    ) -> impl Future<Output = Result<Self::Rows<T>>> + Send
-    where
-        One: Future<Output = Result<T>> + Send,
-        Many: Future<Output = Result<Vec<Option<T>>>> + Send;
+    fn request<M: Model, T>(keys: Self::Input<'_, M>) -> Request<'_, M::Id, T, Self::Rows<T>>;
 }
 
 impl Shape for Single {
     type Input<'a, M: Model> = M::Id;
     type Rows<T> = T;
 
-    fn read<'a, M: Model, Q, T, One, Many>(
-        id: Self::Input<'a, M>,
-        source: Q,
-        one: impl FnOnce(Q, M::Id) -> One,
-        _: impl FnOnce(Q, &'a [M::Id]) -> Many,
-    ) -> impl Future<Output = Result<Self::Rows<T>>> + Send
-    where
-        One: Future<Output = Result<T>> + Send,
-        Many: Future<Output = Result<Vec<Option<T>>>> + Send,
-    {
-        one(source, id)
+    fn request<M: Model, T>(id: Self::Input<'_, M>) -> Request<'_, M::Id, T, Self::Rows<T>> {
+        Request::One(id, std::convert::identity)
     }
 }
 
@@ -107,19 +96,21 @@ impl Shape for Batch {
     type Input<'a, M: Model> = &'a [M::Id];
     type Rows<T> = Vec<Option<T>>;
 
-    fn read<'a, M: Model, Q, T, One, Many>(
-        ids: Self::Input<'a, M>,
-        source: Q,
-        _: impl FnOnce(Q, M::Id) -> One,
-        many: impl FnOnce(Q, &'a [M::Id]) -> Many,
-    ) -> impl Future<Output = Result<Self::Rows<T>>> + Send
-    where
-        One: Future<Output = Result<T>> + Send,
-        Many: Future<Output = Result<Vec<Option<T>>>> + Send,
-    {
-        many(source, ids)
+    fn request<M: Model, T>(ids: Self::Input<'_, M>) -> Request<'_, M::Id, T, Self::Rows<T>> {
+        Request::Many(ids, std::convert::identity)
     }
 }
+
+macro_rules! read {
+    ($source:ident, $keys:ident, $model:ty, $row:ty) => {{
+        use $crate::data::lookup::{Request, Shape};
+        match K::Shape::request::<$model, $row>($keys.input()) {
+            Request::One(id, finish) => Ok(finish($source.get_one(id).await?)),
+            Request::Many(ids, finish) => Ok(finish($source.get_many(ids).await?)),
+        }
+    }};
+}
+pub(crate) use read;
 
 // Only storage projections have different bounds for a single row and a
 // positional batch. Keep a single key available on every named result.

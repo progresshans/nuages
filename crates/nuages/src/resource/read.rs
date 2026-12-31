@@ -1,5 +1,5 @@
 use crate::PageRequest;
-use crate::data::lookup::{self, Shape};
+use crate::data::lookup;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -747,7 +747,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     /// Unlike the request's cached ListView::get, this checks all added predicates.
     /// Lists keep one position for each key, with hidden or missing rows absent.
     pub async fn get<K: lookup::Keys<M>>(&self, keys: K) -> Result<lookup::Rows<M, K, Value>> {
-        K::Shape::read(keys.input(), self, Self::get_one, Self::get_many).await
+        lookup::read!(self, keys, M, Value)
     }
 
     async fn get_one(&self, id: M::Id) -> Result<Value> {

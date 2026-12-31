@@ -2,7 +2,7 @@
 //! an HTTP request and never hands a caller the unprojected model.
 use super::{Field, Filter, Order, Policy, QuerySet, Resource, listing::Inputs};
 use crate::PageRequest;
-use crate::data::lookup::{self, Shape};
+use crate::data::lookup;
 use crate::{
     Error, Result,
     auth::Actor,
@@ -175,7 +175,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
 
     /// Hidden or missing records yield NotFound for a key and None in a list.
     pub async fn get<K: lookup::Keys<M>>(&mut self, keys: K) -> Result<lookup::Rows<M, K, Value>> {
-        K::Shape::read(keys.input(), self, Self::get_one, Self::get_many).await
+        lookup::read!(self, keys, M, Value)
     }
 
     async fn get_one(&mut self, id: M::Id) -> Result<Value> {

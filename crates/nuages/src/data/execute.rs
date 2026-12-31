@@ -1,6 +1,6 @@
 //! Model terminals compose the same QuerySet used by explicit transactions.
 //! A reusable query never stores the selected app, identity or a database row.
-use super::lookup::{self, Project, Shape};
+use super::lookup::{self, Project};
 use super::{
     Assignment, BoundedRows, Bounds, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
     Measures, Model, Order, OrderTerms, Page, ProjectionWindow, QueryScope, QuerySet, QuerySource,
@@ -38,7 +38,7 @@ impl<M: Model> QuerySet<M> {
     /// async fn invalid(id: Key<Order>) { let _ = Item::get([id]).await; }
     /// ```
     pub async fn get<K: lookup::Keys<M>>(&self, keys: K) -> Result<lookup::Rows<M, K, M>> {
-        K::Shape::read(keys.input(), self, Self::get_one, Self::get_many).await
+        lookup::read!(self, keys, M, M)
     }
 
     async fn get_one(&self, id: M::Id) -> Result<M> {

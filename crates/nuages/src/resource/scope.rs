@@ -1,7 +1,7 @@
 //! One report may take either a request selection or the resource of a
 //! transaction. Keep the concrete source, including its authorization state.
 use super::{Objects, Policy, ResourceQuery};
-use crate::data::lookup::{self, Shape};
+use crate::data::lookup;
 use crate::{
     Result,
     data::{
@@ -380,7 +380,7 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
 
     /// Both a single and a positional typed read require a visible key.
     pub async fn get<K: lookup::Keys<M>>(&mut self, keys: K) -> Result<lookup::Rows<M, K, V>> {
-        K::Shape::read(keys.input(), self, Self::get_one, Self::get_many).await
+        lookup::read!(self, keys, M, V)
     }
 
     async fn get_one(&mut self, id: M::Id) -> Result<V> {
