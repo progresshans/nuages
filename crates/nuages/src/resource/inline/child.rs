@@ -344,7 +344,9 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
             {
                 return Err(Error::Forbidden.into());
             }
-            let deleting = if self.admin_only {
+            // Legacy inline editors can have a literal field named delete.
+            // Only a declared delete operation reserves it as a checkbox.
+            let deleting = if self.admin_only && !self.writes.delete {
                 false
             } else {
                 match values.remove("delete") {

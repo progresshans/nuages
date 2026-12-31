@@ -122,6 +122,51 @@ async fn read(c: &mut Client, path: &str) -> Result<Value> {
 }
 
 #[tokio::test]
+async fn handle_bound_inline_keeps_the_child_policy_and_the_public_api_separate() -> Result<()> {
+    const BATCH: ResourceHandle<Batch> = ResourceHandle::new("packing.batches");
+    let app = App::new("Shipping")
+        .accounts(Accounts::username())
+        .mount(BATCH.builder().api(BATCHES))
+        .admin(|admin| {
+            admin.resource(BATCH).inline_with(
+                "lines",
+                Line::BATCH,
+                Resource::<Line>::new().api(LINES).default_admin(),
+                ChildWrites::new().create().update(),
+            );
+        })
+        .test()
+        .await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let user = app.auth()?.create_user("operator", &password).await?;
+    app.auth()?.set_staff(user.id, true).await?;
+    let mut op = login(&app, &password).await?;
+    let data = &[("title", "Parcel"), ("inline.lines.0.title", "Tape")];
+    op.post_form(ADD, data).await?.expect_status(403);
+    assert_eq!(read(&mut op, BATCHES).await?["items"], json!([]));
+    app.auth()?
+        .provision_staff(user.id, "packers", MANAGE)
+        .await?;
+    let mut op = login(&app, &password).await?;
+    op.post_form(ADD, data).await?.expect_status(303);
+    assert_eq!(read(&mut op, LINES).await?["items"][0]["title"], "Tape");
+    op.post_json(
+        BATCHES,
+        json!({"title":"Other","lines":[{"title":"private"}]}),
+    )
+    .await?
+    .expect_status(403);
+    assert_eq!(
+        read(&mut op, BATCHES).await?["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    app.close().await
+}
+
+#[tokio::test]
 async fn creating_a_batch_ignores_unused_rows_and_preserves_unchanged_lines() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (app, mut c, password) = setup(root.path(), true).await?;

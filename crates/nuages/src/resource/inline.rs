@@ -155,7 +155,7 @@ fn scope<M: Model>() -> Result<Option<&'static str>> {
     Ok(M::SCOPE.map(M::field).transpose()?.and_then(|f| f.target))
 }
 
-fn plan<M: Model, C: Policy<S>, S: 'static>(
+pub(super) fn plan<M: Model, C: Policy<S>, S: 'static>(
     name: &'static str,
     via: Column<C, impl Relation<M> + Store + 'static>,
     mut child: Resource<C, S>,
@@ -208,7 +208,7 @@ fn plan<M: Model, C: Policy<S>, S: 'static>(
         {
             return Err(fail("choose child operations and compatible row counts"));
         }
-        if !admin_only && child.reserved_name("delete") {
+        if (!admin_only || writes.delete) && child.reserved_name("delete") {
             return Err(fail("delete is reserved for child removal"));
         }
         // A child declaration need not expose any direct write endpoint.

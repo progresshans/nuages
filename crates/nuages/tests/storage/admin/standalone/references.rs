@@ -263,6 +263,19 @@ fn a_related_column_requires_a_visible_reference_and_target_editor() -> Result<(
     };
     for app in [
         build().admin(products),
+        build().admin(|admin| {
+            admin
+                .register::<Product>()
+                .autocomplete(|p| p.category.name);
+        }),
+        registered().admin(|admin| {
+            admin.register::<Product>().autocomplete(|p| p.secret.name);
+        }),
+        registered().admin(|admin| {
+            admin
+                .register::<Product>()
+                .autocomplete(|p| p.category.confidential);
+        }),
         build().admin(products).admin(|site| {
             site.register::<Category>().list(|c| c.id);
         }),
