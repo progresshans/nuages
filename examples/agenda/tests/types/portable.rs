@@ -22,6 +22,8 @@ mod profile_signup;
 mod rename;
 #[path = "reservations.rs"]
 mod reservations;
+#[path = "talk_upgrade.rs"]
+mod talk_upgrade;
 #[path = "talks.rs"]
 mod talks;
 #[path = "venues.rs"]
@@ -376,7 +378,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
         };
         app.project(root.path())
     };
-    let previous = project(
+    let schedule = || {
         App::new("Agenda")
             .accounts(Accounts::username().signup().password_confirmation())
             .mount(
@@ -388,9 +390,11 @@ async fn exercise(url: Option<String>) -> Result<()> {
                 Resource::<OriginalPerformance>::new()
                     .name("agenda.performances")
                     .api("/api/performances/"),
-            ),
-    )?;
-    previous.migrations().make()?;
+            )
+    };
+    let previous = project(schedule().module("agenda.talks", talk_upgrade::original))?;
+    let first_step = previous.migrations().make()?.unwrap();
+    let original = std::fs::read(&first_step)?;
     previous.migration_command("apply").await?;
     let app = previous.start().await?;
     let password = root.path().file_name().unwrap().to_str().unwrap();
@@ -423,7 +427,10 @@ async fn exercise(url: Option<String>) -> Result<()> {
         .expect_status(201)
         .json()?;
     let detail = format!("/api/performances/{}/", first["id"].as_str().unwrap());
-    app.close().await;
+    // Reversible CHECK changes and table/column additions occupy separate steps.
+    let bounded = project(schedule().module("agenda.talks", agenda::register_talks))?;
+    let archived = talk_upgrade::upgrade(app, &mut c, &bounded).await?;
+    assert_eq!(std::fs::read(&first_step)?, original);
     let postgres = url
         .as_deref()
         .is_some_and(|url| url.starts_with("postgres://") || url.starts_with("postgresql://"));
@@ -452,6 +459,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     )
     .await?
     .expect_status(200);
+    archived.verify(&mut c).await?;
     let mut upgraded = c.get(&detail).await?.expect_status(200).json()?;
     assert_eq!(
         upgraded.as_object_mut().unwrap().remove("fee_usd"),

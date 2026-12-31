@@ -169,7 +169,9 @@ struct Report {
     has_next: bool,
 }
 
-pub(super) fn register(app: App) -> App {
+/// Install the admission models and operations on an existing Agenda
+/// schedule. A staged upgrade can add their CHECKs before other modules.
+pub fn register(app: App) -> App {
     app.commands()
         .model::<Talk>()
         .model::<Admission>()
