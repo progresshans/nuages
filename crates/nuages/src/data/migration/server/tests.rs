@@ -1232,3 +1232,41 @@ async fn interrupt_copy(
     .await?;
     Ok(())
 }
+
+#[test]
+fn pg_collections_preserve_native_types_without_mysql_fallback() -> Result<()> {
+    use crate::{Date, PgArray, PgRange};
+    #[derive(Model)]
+    #[model(name = "schedule.Workshop", table = "schedule_workshop")]
+    struct Workshop {
+        id: Key<Self>,
+        days: PgArray<Date>,
+        seats: PgArray<i32>,
+        groups: PgArray<i64>,
+        tags: PgArray<String>,
+        dates: PgRange<Date>,
+        count: PgRange<i32>,
+        window: Option<PgRange<i64>>,
+    }
+    let root = tempdir()?;
+    let history = super::Migrations::new(root.path()).model::<Workshop>();
+    history.make()?;
+    let plan = Plan::compile(history.ready()?, Dialect::Postgres)?;
+    let ddl = &plan.batches[0].steps[0].sql;
+    for kind in [
+        "date[]",
+        "integer[]",
+        "bigint[]",
+        "text[]",
+        "daterange",
+        "int4range",
+        "int8range",
+    ] {
+        assert!(ddl.contains(kind), "{kind} missing from {ddl}");
+    }
+    assert!(matches!(
+        Plan::compile(history.ready()?, Dialect::MySql),
+        Err(Error::Schema(_))
+    ));
+    Ok(())
+}

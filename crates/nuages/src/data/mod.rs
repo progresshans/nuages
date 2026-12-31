@@ -22,6 +22,8 @@ pub mod media_fields;
 mod migration;
 mod named;
 mod native;
+mod postgres;
+pub use postgres::{PgArray, PgElement, PgEndpoint, PgRange, PgType};
 #[cfg(feature = "dto")]
 #[doc(hidden)]
 pub mod projection_dto;
@@ -231,6 +233,7 @@ pub enum Kind {
     UuidRef,
     Text,
     Document,
+    Pg(PgType),
     Bool,
     Integer,
     Date,
@@ -332,6 +335,7 @@ impl Kind {
                 | Self::UuidKey
                 | Self::UuidRef
                 | Self::Document
+                | Self::Pg(_)
         )
     }
 

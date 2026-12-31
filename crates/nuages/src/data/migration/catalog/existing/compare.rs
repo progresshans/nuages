@@ -71,6 +71,7 @@ fn columns(
         let native_bool = expected.kind == Kind::Bool && column.scalar(dialect) == Some("bool");
         let physical = match expected.kind {
             Kind::Bool if native_bool => "bool",
+            Kind::Pg(kind) => kind.rust_type(),
             Kind::Text | Kind::Document | Kind::UuidKey | Kind::UuidRef => "String",
             _ => "i64",
         };

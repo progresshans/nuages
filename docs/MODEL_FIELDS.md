@@ -53,6 +53,49 @@ struct Seats {
 - SQLite INTEGER, 서버 BIGINT에 범위 제약을 저장한다. `u32::MAX`도 부호 있는 BIGINT에 들어간다. 물리적인 열 너비를 16비트로 줄이지 않는다. 기존 열에 좁은 타입을 적용하기 전에 기존 최솟값·최댓값과 기본값을 확인한다. 상한은 기존 마이그레이션의 CHECK로 저장한다. 범위를 벗어난 값을 자르거나 새 값으로 바꾸지 않는다.
 - `db_column`은 모델의 이름과 다른 기존 열을 지정한다. 위 예에서 조회·폼·명세는 seats, SQL과 제약은 capacity를 사용한다. `index`는 단일 열 인덱스다. 복합 인덱스는 `#[model(index(...))]`를 쓴다. 기존 열의 이름을 실제로 바꾸려면 마이그레이션에서 이름 변경을 지정한다.
 
+## PostgreSQL 전용 배열과 구간
+
+[Agenda 장소 검색](../examples/agenda/src/venues.rs)은 시설 목록과 대관 기간, 수용 인원을 모델에 지정한다. PostgreSQL을 쓰는 구성에서만 등록한다.
+
+```rust
+#[derive(Model)]
+#[model(name = "agenda.Venue", table = "agenda_venue")]
+struct Venue {
+    id: Key<Self>,
+    amenities: PgArray<String>,
+    open_days: PgRange<Date>,
+    group_size: PgRange<i32>,
+}
+
+let days = PgRange::new("2028-02-01".parse::<Date>()?, "2028-03-01".parse()?)?;
+let venue = Venue::create([
+    Venue::AMENITIES.set(PgArray::new(["piano".to_owned(), "stage".to_owned()])),
+    Venue::OPEN_DAYS.set(days),
+    Venue::GROUP_SIZE.set(PgRange::new(2, 6)?),
+]).await?;
+
+let day: Date = "2028-02-29".parse()?;
+let rooms = Venue::filter(|v| {
+    v.amenities.contains("piano") & v.open_days.contains(day) & v.group_size.contains(5)
+}).await?;
+```
+
+| 선언 | 저장 열 | JSON 예 |
+|---|---|---|
+| `PgArray<String>` | `text[]` | `["piano","stage"]` |
+| `PgArray<i32>` | `integer[]` | `[1,2]` |
+| `PgArray<i64>` | `bigint[]` | `["1","9223372036854775807"]` |
+| `PgArray<Date>` | `date[]` | `["2028-02-29"]` |
+| `PgRange<i32>` | `int4range` | `[2,6]` |
+| `PgRange<i64>` | `int8range` | `["-1","10"]` |
+| `PgRange<Date>` | `daterange` | `["2028-02-29",null]` |
+
+배열은 순서와 중복을 보존한다. 원소 한 개의 포함은 `contains`, 여러 개는 `contains_all`로 검사한다. 포함 여부는 PostgreSQL의 중복 처리 규칙을 따른다. `overlaps`는 원소가 하나라도 겹치는지, `contained_by`는 주어진 배열에 모든 원소가 포함되는지 검사한다.
+
+구간은 시작을 포함하고 끝은 제외한다. `PgRange::new(2, 6)?`에 5는 포함되고 6은 포함되지 않는다. 두 끝이 같으면 빈 구간으로 정규화한다. 역순 입력은 거절한다. `PgRange::bounds(Some(2), None)?`처럼 한쪽을 열 수 있다. 구간끼리는 `overlaps`, `contains_range`, `contained_by`를 사용한다.
+
+HTML 편집기와 모델 폼은 위 JSON을 텍스트로 받는다. 배열이나 구간 자체를 비워 둘 수 있으면 `Option`을 사용한다. 구간에서 `[]`는 빈 구간, `[null,null]`은 양끝이 열린 구간, `null`은 열 자체의 NULL이다. [DB와 기존 데이터 범위](DATABASES.md#postgresql-배열과-구간)
+
 ## 저장 타입과 입력 타입을 정하는 법
 
 | 필요한 값 | 현재 쓰는 방식 | 별도 설계할 부분 |

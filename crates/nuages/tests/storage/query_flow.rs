@@ -22,6 +22,7 @@ mod current;
 #[cfg(feature = "html")]
 #[path = "permissions.rs"]
 mod permissions;
+mod pg_collections;
 mod unique;
 
 // An unoptimized build can reserve space for every scenario's future
@@ -45,6 +46,7 @@ fn run(url: Option<String>) -> Result<()> {
         .map_or("sqlite", |(scheme, _)| scheme);
     let configured = |published, masks| {
         let app = App::new("Sessions").accounts(Accounts::username());
+        let app = pg_collections::register(app, engine, published);
         let app = automatic::register(app);
         let app = bounds::register(app, published);
         let app = comparisons::register(app);
@@ -86,6 +88,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| legacy.migration_command("apply"))?;
     let app = steps.run(|| legacy.start())?;
     steps.run(|| bounds::seed(&app))?;
+    steps.run(|| pg_collections::seed(&app, engine))?;
     let prior = steps.run(|| audit_scope::seed(&app))?;
     let directory = steps.run(|| nested_reads::seed(&app))?;
     steps.run(|| listing::seed(&app))?;
@@ -98,6 +101,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| project.migration_command("apply"))?;
     let app = steps.run(|| project.start())?;
     steps.run(|| bounds::exercise(&app))?;
+    steps.run(|| pg_collections::exercise(&app, engine, url.as_deref()))?;
     steps.run(|| comparisons::exercise(&app, root.path()))?;
     steps.run(|| expr_update::exercise(&app, engine))?;
     steps.run(|| nested::exercise(&app, root.path(), engine))?;

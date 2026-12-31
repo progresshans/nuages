@@ -128,6 +128,11 @@ impl Migrations {
         dialect: Option<Dialect>,
     ) -> Result<Rollout> {
         let (history, from) = self.ready_at(&point)?;
+        if let Some(dialect) = dialect {
+            for (entry, _) in &history.entries {
+                entry.after.require_engine(dialect)?;
+            }
+        }
         let through = history.entries.len();
         let mut plan = Rollout {
             from,

@@ -145,6 +145,15 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 - [PostgreSQL이 SQL 텍스트로 표현하지 못하는 NUL](https://www.postgresql.org/docs/current/datatype-json.html)이 포함된 문자열을 `text()`로 읽으면 세 엔진 모두 SQL NULL을 반환한다. 문서의 다른 키와 리터럴 역슬래시 문자열은 읽을 수 있다. 추출 문자열은 일반 텍스트 열처럼 이진 순서를 사용한다. [MySQL](https://dev.mysql.com/doc/refman/8.4/en/json.html)의 네이티브 JSON 파서 범위를 넘는 숫자·중첩은 SQL 조회가 실패할 수 있다. DB 파서가 표현할 수 없는 값은 읽어 온 `JsonDocument`에 `get_path`나 `patch`를 적용한다.
 - [부분 수정](../crates/nuages/src/data/document/edit.rs)은 한 행을 잠그고 그 문서를 읽어 원하는 위치를 바꾼다. DB의 JSON 재직렬화로 다른 값이 달라지는 일을 피한다. `patch_json`은 전체 문서를 전송하므로 대량 경로 수정이나 서버 내부에서 일부 바이트만 쓰는 API로 간주하지 않는다.
 
+### PostgreSQL 배열과 구간
+
+[`PgArray`와 `PgRange`](MODEL_FIELDS.md#postgresql-전용-배열과-구간)는 선언한 PostgreSQL 타입을 마이그레이션 이력에 남긴다. 별도로 `#[column(native)]`를 적을 필요가 없다. SQLite·MySQL에서는 지원되지 않는 구성을 앱 조립 단계에서 거절한다. 과거에 해당 열이 있다가 사라진 이력도 다른 엔진에서 그대로 적용할 수 없다.
+
+- 배열은 시작 첨자가 1인 1차원 배열과 빈 배열을 지원한다. 개별 원소의 NULL과 문자열 내부 NUL은 허용하지 않는다. 구간은 PostgreSQL에서 표준화하는 이산 구간이다. 날짜는 기존 `Date`가 표현할 수 있는 범위에 둔다. [배열](https://www.postgresql.org/docs/17/arrays.html) · [구간](https://www.postgresql.org/docs/17/rangetypes.html)
+- [SQL 경계](../crates/nuages/src/data/postgres.rs)는 값 매개변수 하나를 SQLx로 보내고 PostgreSQL에서 실제 열 타입으로 변환한다. 배열 입력 순서를 유지하며 검색 연산자의 왼쪽에는 원래 열을 둔다. [배열 연산자](https://www.postgresql.org/docs/17/functions-array.html) · [구간 연산자](https://www.postgresql.org/docs/17/functions-range.html)
+- 일반 키와 같은 조회·저장, 상수 대입, 동등 비교, 포함과 겹침 조건을 제공한다. 컬렉션을 직접 변경하는 행 계산식, 커서 정렬 열, 자동 목록 필터는 지원하지 않는다. 요청에서 받은 검색값은 [Agenda](../examples/agenda/src/venues.rs)처럼 허용할 타입과 조건을 명시한 뷰에 연결한다.
+- [기본 검사와 서버 검사](../crates/nuages/tests/storage/query_flow/pg_collections.rs)는 엔진 거절과 실제 PostgreSQL에서의 구버전 행 보존, NULL·빈 값·날짜 끝점, 관계와 열 선택, 기존 테이블 초안과 읽기를 구분한다. 실제 데이터 검사는 `./db verify pg --queries --types`에서 실행한다.
+
 ### 검색과 문자열 확장
 
 `Tag.name`은 입력 문자열을 보존하고 대소문자·악센트·후행 공백을 구별한다. SQLite에서 `COLLATE BINARY`를 지정해 고유성 제약과 동등 비교에 같은 기준을 쓴다. 계정 로그인 키와 사용자가 보는 정렬은 용도별로 선택한다. 엔진 기본값에 의존할 때의 차이는 [비교 결과](RESEARCH.md)를 참고한다.

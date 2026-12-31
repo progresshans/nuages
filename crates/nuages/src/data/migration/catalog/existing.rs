@@ -126,7 +126,13 @@ impl Existing<'_> {
             {
                 return Err(Error::Invalid("ambiguous existing model"));
             }
-            if schema.models[item.label].columns.iter().any(|c| c.native) {
+            // Collections are always native. Their normal read path already
+            // converts the physical type after applying native predicates.
+            if schema.models[item.label]
+                .columns
+                .iter()
+                .any(|c| c.native && !matches!(c.kind, crate::data::Kind::Pg(_)))
+            {
                 return Err(Error::Schema(format!(
                     "{}: managed native columns cannot be rebound to an external table. Declare a separate read model with existing().native()",
                     item.label

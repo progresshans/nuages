@@ -137,6 +137,12 @@ let rows = editions.read(async |tx| {
 - 같은 핸들에 `.partial::<Edition>().model::<Publisher>()`를 함께 써도 `Publisher`에는 전체 비교가 적용된다. 두 모델 사이의 관계를 사용하려면 필요한 참조를 모두 선언한다. [비교와 조회 검사](../crates/nuages/src/data/migration/catalog/existing/tests/partial.rs)에서 선택 범위와 쓰기 거부를 확인한다.
 - 매핑은 이 프로젝트가 관리하지 않는 테이블을 신뢰하는 운영자가 읽을 때만 사용한다. 운영 DB에는 최소 조회 권한의 계정을 사용하고, 부분 모델을 `App::model`에 등록해 마이그레이션을 만들지 않는다. 이 핸들에 등록한 타입은 프로젝트의 관리 대상, 초기 이력 등록, 쓰기 대상 또는 HTTP 응답에 추가되지 않는다.
 
+### 기존 PostgreSQL 배열과 구간
+
+`text[]`, `integer[]`, `bigint[]`, `date[]`와 `int4range`, `int8range`, `daterange`는 [PostgreSQL 전용 타입](MODEL_FIELDS.md#postgresql-전용-배열과-구간)으로 제안한다. 이 타입은 원래부터 네이티브 열을 읽으므로 `existing().model::<Venue>()`를 사용한다. `native().column(...)`에 같은 컬렉션을 다시 지정하지 않는다.
+
+초안 생성은 테이블의 실제 행을 읽지 않는다. `native_collection` 경고가 있으면 다차원 배열, 1 이외의 시작 첨자, NULL 원소와 표현 범위를 벗어난 날짜가 있는지 검토한다. 모델로 읽을 때 표현할 수 없는 행은 오류를 반환한다.
+
 ## 서버 DB의 네이티브 열 읽기
 
 PostgreSQL이나 MySQL이 직접 관리하는 테이블에서 날짜·시각·금액·JSON이 Nuages의 일반 저장 표현과 다를 수 있다. [`NativeRead`](../crates/nuages/src/data/migration/catalog/existing/native.rs)는 선언한 외부 열에 한해 SELECT에서 단위를 변환한다. 연결과 모델을 프로젝트의 HTTP 리소스나 마이그레이션에 등록하지 않는다. `inspectdb`의 기본 Rust 초안은 이 해석을 자동으로 선택하지 않는다.

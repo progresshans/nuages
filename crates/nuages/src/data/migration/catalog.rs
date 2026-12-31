@@ -55,6 +55,9 @@ pub(crate) struct Column {
 impl Column {
     pub(crate) fn scalar(&self, dialect: Dialect) -> Option<&'static str> {
         match (dialect, self.data_type.as_str()) {
+            (Dialect::Postgres, kind) if crate::data::PgType::from_type(kind).is_some() => {
+                crate::data::PgType::from_type(kind).map(crate::data::PgType::rust_type)
+            }
             (Dialect::Sqlite, "bool" | "boolean") => Some("bool"),
             (_, "bigint")
             | (Dialect::Sqlite, "int" | "integer" | "smallint")

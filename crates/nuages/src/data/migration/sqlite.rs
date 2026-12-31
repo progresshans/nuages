@@ -47,6 +47,12 @@ impl Statement {
 }
 
 pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
+    // Compiled eagerly by the shared history reader when the sqlite
+    // feature is present, even for PostgreSQL projects. Only the backend
+    // may consume this script after checking the complete history.
+    if entry.before.postgres_only() || entry.after.postgres_only() {
+        return Ok(Vec::new());
+    }
     let mut script: Vec<_> = super::upgrade::minimum_checks(entry)?
         .into_iter()
         .map(|check| Statement {

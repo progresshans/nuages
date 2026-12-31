@@ -10,6 +10,7 @@ mod db;
 mod deadline;
 pub use data::{Deferred, FetchMode, QuerySet, atomic};
 pub use data::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+pub use data::{PgArray, PgRange};
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
@@ -136,6 +137,7 @@ pub mod prelude {
     pub use crate::{Image, ImageField, ImageOptions, StagedImage};
     #[cfg(feature = "i18n")]
     pub use crate::{Locale, Localizer};
+    pub use crate::{PgArray, PgRange};
     pub use crate::{Webhook, WebhookRequest};
     pub use crate::{atomic, db_aggregate, db_function, retry_atomic};
 }

@@ -15,6 +15,7 @@ use std::{any::TypeId, marker::PhantomData, ops::Deref, sync::Arc};
 
 mod editor;
 pub(super) mod filters;
+mod postgres;
 pub(crate) use editor::LabelPath;
 mod joins;
 pub(in crate::data) use joins::ScalarJoins;

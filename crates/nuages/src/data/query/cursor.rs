@@ -71,10 +71,9 @@ fn order<M: Model>(query: &QuerySet<M>) -> Result<Vec<Sort>> {
     if fields.last().is_none_or(|(f, _)| !f.kind.is_key()) {
         fields.push((M::field("id")?, SortDirection::ASC));
     }
-    if fields
-        .iter()
-        .any(|(f, _)| !M::COLUMNS.contains(&f.column) || f.kind == Kind::Document)
-    {
+    if fields.iter().any(|(f, _)| {
+        !M::COLUMNS.contains(&f.column) || matches!(f.kind, Kind::Document | Kind::Pg(_))
+    }) {
         return Err(Error::Invalid("cursor requires visible, ordered columns"));
     }
     Ok(fields)

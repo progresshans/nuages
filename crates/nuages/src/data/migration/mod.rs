@@ -228,6 +228,11 @@ impl Migrations {
         Ok(schema)
     }
 
+    pub(crate) fn validate_for(&self, dialect: crate::db::Dialect) -> Result<()> {
+        self.validate_programs()?;
+        self.schema()?.require_engine(dialect)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.validate_programs()?;
         self.schema().map(drop)

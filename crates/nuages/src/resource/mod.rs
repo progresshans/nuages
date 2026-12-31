@@ -66,6 +66,9 @@ fn html_value(field: &Field, value: serde_json::Value) -> serde_json::Value {
     if field.numeric_integer && value.is_number() {
         return serde_json::Value::String(value.to_string());
     }
+    if matches!(field.kind, Kind::Pg(_)) && !value.is_null() {
+        return serde_json::Value::String(value.to_string());
+    }
     if field.kind != Kind::Document || (field.nullable && value.is_null()) {
         return value;
     }

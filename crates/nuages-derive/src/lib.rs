@@ -936,7 +936,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         descriptors.push(quote! {
             {
                 let mut __nuages_field = #rt::Field::new(#key, #column, #store::KIND);
-                __nuages_field.native = #native;
+                __nuages_field.native = #native || matches!(#store::KIND, #rt::Kind::Pg(_));
                 __nuages_field.nullable = #store::NULLABLE;
                 __nuages_field.unique = #unique || (#store::ONE_TO_ONE && !#keyed);
                 __nuages_field.default = #boolean;

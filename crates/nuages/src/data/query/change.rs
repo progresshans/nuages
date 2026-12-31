@@ -364,6 +364,11 @@ pub(super) fn store(sql: &mut Sql, dialect: Dialect, field: &Field, node: &Node)
     if let Node::Literal(value) = node {
         return bind(sql, dialect, field, value);
     }
+    if matches!(field.kind, Kind::Pg(_)) {
+        return Err(Error::Invalid(
+            "PostgreSQL collection assignments require typed values",
+        ));
+    }
     if field.native && field.kind == Kind::Document && dialect != Dialect::Sqlite {
         // Expressions can introduce a lossless text document that the
         // server's binary JSON format cannot represent. Validate the final

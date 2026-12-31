@@ -50,6 +50,10 @@ impl History {
         self,
         conn: &mut sqlx::SqliteConnection,
     ) -> Result<Self> {
+        for (entry, _) in &self.entries {
+            entry.before.require_engine(crate::db::Dialect::Sqlite)?;
+            entry.after.require_engine(crate::db::Dialect::Sqlite)?;
+        }
         if self.replacements.reviewed.is_empty() && self.graph.is_none() {
             return Ok(self);
         }

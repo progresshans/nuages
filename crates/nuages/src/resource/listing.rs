@@ -399,6 +399,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 if !seen.insert(field.name) {
                     return Err(invalid(field, "duplicate list control"));
                 }
+                if matches!(field.kind, Kind::Pg(_)) {
+                    return Err(invalid(
+                        field,
+                        "use a typed PostgreSQL predicate in a list view",
+                    ));
+                }
                 if !self.list_scalar(field) {
                     return Err(invalid(field, "list controls require a readable scalar"));
                 }
