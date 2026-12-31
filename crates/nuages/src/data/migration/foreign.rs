@@ -140,7 +140,7 @@ impl Link {
             .map(|(local, remote)| (local.to_owned(), remote.to_owned()));
         Ok(Self {
             table: table.name.clone(),
-            primary: table.column("id")?.kind,
+            primary: table.scalar_id()?.kind,
             column: reference.name.clone(),
             parent: reference.target.clone().ok_or(Error::Internal)?,
             integer: reference.kind == Kind::Ref,

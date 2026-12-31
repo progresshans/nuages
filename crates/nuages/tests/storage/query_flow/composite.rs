@@ -25,6 +25,7 @@ struct Slot {
     note: Option<String>,
 }
 
+#[allow(dead_code)] // Only the proposed schema is inspected.
 #[derive(Model)]
 #[model(name = "rack.Slot", table = "rack_slot", primary_key(number, zone))]
 struct Reordered {
@@ -67,6 +68,7 @@ pub(super) async fn seed(app: &Application) -> Result<()> {
         ]))
         .await?;
     assert_eq!(existing.pk(), ("A".into(), 1));
+    assert_eq!(existing.units, 4);
     Ok(())
 }
 

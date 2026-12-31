@@ -60,7 +60,7 @@ impl Conversion {
         write: bool,
     ) -> Result<()> {
         let table = db.model(label)?;
-        let key = table.column("id")?;
+        let key = table.scalar_id()?;
         let source = table.column(&self.from)?;
         let target = table.column(&self.to)?;
         let dialect = db.connection.dialect();

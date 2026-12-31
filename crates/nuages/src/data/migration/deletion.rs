@@ -61,7 +61,7 @@ impl Migrations {
             .get_key_value(model)
             .ok_or(Error::Invalid("expected a managed model name"))?;
         if !matches!(
-            (target.column("id")?.kind, id),
+            (target.scalar_id()?.kind, id),
             (Kind::Key, ObjectId::Integer(_)) | (Kind::UuidKey, ObjectId::Uuid(_))
         ) {
             return Err(Error::Invalid("key type does not match model"));
@@ -127,7 +127,7 @@ async fn inspect(
                         let query =
                             referencing(child, field, parent, scope, keys, cascade, conn.dialect());
                         if cascade {
-                            let kind = child.column("id")?.kind;
+                            let kind = child.scalar_id()?.kind;
                             *count += query
                                 .stream(
                                     conn,

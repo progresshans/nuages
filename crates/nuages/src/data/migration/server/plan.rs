@@ -1178,7 +1178,7 @@ fn transform(
     let target = Target::Transform {
         edit: edit.clone(),
         column: column.clone(),
-        primary: t.column("id")?.kind,
+        primary: t.scalar_id()?.kind,
         #[cfg(feature = "mysql")]
         renamed_indexes: Vec::new(),
     };

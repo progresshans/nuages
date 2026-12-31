@@ -225,6 +225,18 @@ struct Definition {
 }
 
 impl Table {
+    // A payload/key component named id is still not a scalar object ID.
+    // Diagnose operations with an ObjectId cursor before constructing SQL.
+    pub(super) fn scalar_id(&self) -> Result<&Column> {
+        if !self.primary.is_empty() {
+            return Err(Error::Schema(format!(
+                "{} has a composite primary key; this operation requires a single object ID",
+                self.name
+            )));
+        }
+        self.column("id")
+    }
+
     pub fn column(&self, name: &str) -> Result<&Column> {
         self.columns
             .iter()
@@ -888,7 +900,12 @@ impl Schema {
                     "model removal or rename is ambiguous for {name}"
                 )));
             };
-            if before.primary != after.primary {
+            if before.primary != after.primary
+                || before
+                    .primary
+                    .iter()
+                    .any(|name| before.column(name).ok() != after.column(name).ok())
+            {
                 return Err(Error::Schema(format!(
                     "changing primary key fields or their order on {name} requires a separate table and data migration"
                 )));
