@@ -1,5 +1,15 @@
 # Nuages 설계 근거와 확인 범위
 
+## 모델과 직원 작업 비교
+
+[이전 통합본](https://github.com/progresshans/nuages/tree/5ec4b6d1bca90019f3d3a6a5c37f771f47559d4d)과 Django 6.1.4·SQLite에서 관찰한 동작이다. [후속 계획](ROADMAP.md#지금)의 근거이며 새 코드의 실행 결과와 구분한다.
+
+- Django 6.1은 [values와 in_bulk](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#in-bulk)를 조합한다. 단일 열, 튜플, 계산식과 참조 경로에서 키를 같이 읽고 사전으로 반환했다. 입력 3·1·3·99에서 누락된 99와 중복이 사라진다. Nuages는 위치별 결과를 유지한다. 별도 읽기 전용 SQL 실험에서 고유 키 900개와 901개가 기존 묶음 크기로 각각 1회와 2회였다. 이 값은 조회 개수이며 처리 시간이나 요청 전체 비용이 아니다.
+- [일반 트랜잭션과 저장점](https://docs.djangoproject.com/en/6.1/topics/db/transactions/)은 자동 확정과 명시적 업무 경계의 참고 사례다. [비동기 제약](https://docs.djangoproject.com/en/6.1/topics/async/)은 Rust가 따를 필요가 없다. Shop에서 파일이 있는 주문은 준비된 업로드를 소비하므로 일반 주문과 재실행 조건이 다르다.
+- [관리자 액션](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/actions/)에 독립 함수와 메서드를 등록해 목록 선택, 검색 전체, 기존 객체 수정 화면의 한 행, 수정 권한에 따른 노출을 확인했다. Django의 [일괄 UPDATE](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#update)는 개별 저장 훅을 생략한다. Nuages의 직원 이력과 대상 검사는 실행 방식과 무관하게 유지한다.
+- [범용 모델 필드와 옵션](https://docs.djangoproject.com/en/6.1/ref/models/fields/)은 키를 포함한 일반 항목 30종, 관계 3종, 공통 옵션 19개를 대조했다. SQLite의 PositiveIntegerField 입력 검증은 2,147,483,648도 받아들였지만 PostgreSQL integer에는 저장할 수 없다. [일반 모델 저장](https://docs.djangoproject.com/en/6.1/ref/models/instances/#validating-objects) 시 모든 폼 검증이 자동 실행되지는 않는다. 날짜별 고유성 검증과 DB 제약의 동시성 보장은 다르다.
+- [복합 기본 키 제약](https://docs.djangoproject.com/en/6.1/topics/composite-primary-key/)과 [PostgreSQL 확장](https://docs.djangoproject.com/en/6.1/ref/contrib/postgres/fields/)은 별도 비교 대상이다. 생성 열 추가는 [SQLite](https://www.sqlite.org/gencol.html), [PostgreSQL](https://www.postgresql.org/docs/17/ddl-generated-columns.html), [MySQL](https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html)에서 지원하는 식과 변경 절차가 다르다.
+
 ## 모델과 관리자 통합 전 대조
 
 [9e55834e](https://github.com/progresshans/nuages/tree/9e55834ebf1d548a8741733a913b2b1659132ed0)와 Django 6.1.4의 SQLite 조회를 비교했다. [공연 자료](https://github.com/progresshans/nuages/blob/9e55834e/crates/nuages/tests/storage/relations.rs#L162-L198)의 관계를 한 조직으로 단순화했다. 유효한 1·3번과 유효하지 않은 2번 입장권이 있을 때 Django에서 두 조건을 한 filter에 주면 0건, 두 호출로 나누면 같은 공연 2건, distinct 후 1건이다. Nuages의 두 독립 EXISTS는 1건, any는 0건이었다. [다중 관계](https://docs.djangoproject.com/en/6.1/topics/db/queries/#spanning-multi-valued-relationships)의 조건 경계를 따르고 부모 중복은 피한다. 발표자 이름의 NULL에는 미지정 발표자도 포함한다.
