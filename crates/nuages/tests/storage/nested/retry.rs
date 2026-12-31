@@ -14,30 +14,26 @@ async fn pair(
     log: &Log,
 ) -> Result<u32> {
     let mut tries = 0;
-    let teams = Team::query();
     let gate = gate.clone();
     let log = log.clone();
-    send(app.retry_transaction(policy, async move |tx| {
+    send(app.scope(retry_atomic(policy, async move || {
         tries += 1;
-        note(tx, &log, "committed")?;
-        let mut row = tx.lock(&teams, first).await?;
+        Transaction::with(async |tx| note(tx, &log, "committed")).await?;
+        let mut row = Team::for_update().get(first).await?;
         row.name.push('!');
-        tx.update(&teams, first, None, vec![Team::NAME.set(row.name)])
-            .await?;
+        Team::update(first, None, [Team::NAME.set(row.name)]).await?;
         if tries == 1 {
             gate.wait().await;
         }
-        tx.savepoint(async |inner| {
-            let mut row = inner.lock(&teams, second).await?;
+        atomic(async {
+            let mut row = Team::for_update().get(second).await?;
             row.name.push('!');
-            inner
-                .update(&teams, second, None, vec![Team::NAME.set(row.name)])
-                .await?;
+            Team::update(second, None, [Team::NAME.set(row.name)]).await?;
             Ok(())
         })
         .await?;
         Ok(tries)
-    }))
+    })))
     .await
 }
 
@@ -82,6 +78,45 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         deadlock(app, 1).await?;
     }
     let log = Log::default();
+    app.scope(async {
+        let rolled_back = retry_atomic(Retry::new(2), async || {
+            assert!(matches!(app.transaction().await, Err(Error::Schema(_))));
+            assert!(matches!(
+                retry_atomic(Retry::new(0), async || Ok(())).await,
+                Err(Error::Schema(_))
+            ));
+            assert!(matches!(Actor::current(), Err(Error::Forbidden)));
+            assert!(matches!(
+                Command::with(async |_| Ok(())).await,
+                Err(Error::Forbidden)
+            ));
+            Team::create_many(vec![vec![Team::NAME.set("rejected".into())]]).await?;
+            Transaction::with(async |tx| {
+                assert!(matches!(Team::count().await, Err(Error::Schema(_))));
+                note(tx, &log, "discard")
+            })
+            .await?;
+            Err::<(), _>(Error::Conflict("application"))
+        })
+        .await;
+        assert!(matches!(rolled_back, Err(Error::Conflict("application"))));
+        app.retry_transaction(Retry::new(1), async |tx| {
+            assert!(matches!(Team::count().await, Err(Error::Schema(_))));
+            assert!(!tx.exists(&Team::filter(|t| t.name.eq("rejected"))).await?);
+            Ok(())
+        })
+        .await?;
+        let budget = Deadline::cancellable();
+        let result = retry_atomic(Retry::new(2).deadline(&budget), async || {
+            Team::create([Team::NAME.set("rejected".into())]).await?;
+            budget.cancel();
+            std::future::pending::<Result<()>>().await
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Cancelled)));
+        Ok(())
+    })
+    .await?;
     for error in [
         Error::Unavailable,
         Error::CommitUnknown,

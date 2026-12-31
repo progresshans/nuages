@@ -103,9 +103,30 @@ pub(super) fn register(app: App) -> (App, Arc<Gate>) {
         || json!({"type":"boolean"}),
         |ctx| async move {
             // An error must close the first lease before another read can start.
-            let stopped: Result<()> = ctx.read(async |_| Err(Error::Forbidden)).await;
+            let stopped: Result<()> = ctx.read(async { Err(Error::Forbidden) }).await;
             assert!(matches!(stopped, Err(Error::Forbidden)));
-            ctx.read(async |cmd| {
+            ctx.read(async {
+                let room = Command::with(async |cmd| authorize(&ctx, cmd).await).await?;
+                assert_eq!(Room::get(room.id).await?.id, room.id);
+                assert_eq!(arrivals().count().await?, 1);
+                assert!(matches!(Notice::count().await, Err(Error::Forbidden)));
+                assert!(matches!(
+                    Room::query().update_where(|r| r.remaining.set(0)).await,
+                    Err(Error::Forbidden)
+                ));
+                assert!(matches!(
+                    Room::for_update().get(room.id).await,
+                    Err(Error::Forbidden)
+                ));
+                assert!(matches!(ctx.snapshot().await, Err(Error::Schema(_))));
+                assert!(matches!(
+                    retry_atomic(Retry::new(1), async || Ok(())).await,
+                    Err(Error::Schema(_))
+                ));
+                Ok(())
+            })
+            .await?;
+            ctx.read_with(async |cmd| {
                 let room = authorize(&ctx, cmd).await?;
                 assert!(cmd.is_read_only());
                 assert!(matches!(ctx.snapshot().await, Err(Error::Schema(_))));
@@ -166,7 +187,22 @@ async fn report(ctx: Context, gate: Arc<Gate>) -> Result<Response> {
         // command borrows a connection and establishes its own read view.
         gate.pause().await;
     }
+    if mode == Some("ambient") {
+        let room = ctx
+            .read(async {
+                let room = Command::with(async |cmd| authorize(&ctx, cmd).await).await?;
+                gate.pause().await;
+                let present = arrivals().count().await?;
+                Ok(totals(Room::get(room.id).await?.remaining, present))
+            })
+            .await?;
+        return ctx.json(room);
+    }
     if mode == Some("model") {
+        assert!(matches!(
+            retry_atomic(Retry::new(1), async || Ok(())).await,
+            Err(Error::Forbidden)
+        ));
         let actor = ctx.require_user()?;
         let id = ctx.path_key::<Room>("room")?;
         let room = atomic(async {
@@ -386,6 +422,21 @@ pub(super) async fn exercise(app: &Application, gate: Arc<Gate>, sqlite: bool) -
     assert_eq!(
         client.get(&path).await?.expect_status(200).json()?,
         totals(2, 3)
+    );
+
+    // The regular model terminals observe the same pinned view while a
+    // second connection changes the room and its scoped visits.
+    let result = gate
+        .during(
+            &mut client,
+            &format!("{path}?mode=ambient"),
+            admit(app, room),
+        )
+        .await?;
+    assert_eq!(result.expect_status(200).json()?, totals(2, 3));
+    assert_eq!(
+        client.get(&path).await?.expect_status(200).json()?,
+        totals(1, 4)
     );
 
     let key = owner.key_for::<User>().unwrap();

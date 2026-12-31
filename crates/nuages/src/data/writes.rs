@@ -1,10 +1,10 @@
 //! Typed write terminals borrow the transaction selected by the caller.
 use super::{
-    Assignment, HasColumns, Model, QuerySet,
-    current::explicit_write,
+    Assignment, Column, HasColumns, Model, QuerySet, Store,
+    current::{access, explicit_write},
     lookup::{Keys, Locked, Request, Shape},
 };
-use crate::{Error, Result};
+use crate::{Error, Result, db::TxMode};
 use std::collections::HashMap;
 
 /// A lock plan built from an unrestricted or filtered storage query.
@@ -86,7 +86,22 @@ impl<M: Model> QuerySet<M> {
         ForUpdate(self)
     }
 
-    /// Update every matching row in the current explicit write transaction.
+    /// Write one value per matching key, preserving this query’s predicates.
+    /// All batches use one transaction. Missing keys and versioned models
+    /// follow [super::Transaction::set_many].
+    pub async fn set_many<T: Store>(
+        &self,
+        column: Column<M, T>,
+        changes: Vec<(M::Id, T)>,
+    ) -> Result<usize> {
+        access(TxMode::Write, async move |tx| {
+            tx.set_many(self, column, changes).await
+        })
+        .await
+    }
+
+    /// Update every matching row in one write transaction. An enclosing
+    /// transaction is reused. Otherwise this operation commits on success.
     /// The selector produces one assignment or an array or vector of them.
     /// Versioned models require keyed writes with an expected revision.
     pub fn update_where<A: Into<Vec<Assignment<M>>>>(
@@ -105,6 +120,11 @@ impl<M: Model> QuerySet<M> {
         values: impl Into<Vec<Assignment<M>>>,
     ) -> impl Future<Output = Result<u64>> + Send {
         let values = values.into();
-        async move { explicit_write(async |tx| tx.update_where(self, values).await).await }
+        async move {
+            access(TxMode::Write, async |tx| {
+                tx.update_where(self, values).await
+            })
+            .await
+        }
     }
 }

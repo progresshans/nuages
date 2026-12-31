@@ -18,7 +18,7 @@ use std::{
 };
 
 mod retry;
-pub use retry::Retry;
+pub use retry::{Retry, retry_atomic};
 
 /// A trusted command borrows neither HTTP request data nor SQLx types.
 /// Returning an error before commit drops the transaction and rolls it back.
@@ -31,7 +31,7 @@ pub struct Command {
     local: Option<LocalCommand>,
     state: Arc<Runtime>,
     #[cfg(feature = "images")]
-    attachments: Vec<StagedImage>,
+    pub(crate) attachments: Vec<StagedImage>,
 }
 
 impl Deref for Command {

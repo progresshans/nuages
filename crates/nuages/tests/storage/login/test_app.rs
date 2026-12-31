@@ -153,15 +153,19 @@ async fn authenticated_reports_do_not_require_or_enable_service_writes() -> Resu
         || json!({"type":"boolean"}),
         |ctx| async move {
             let visible = ctx
-                .read(async |db| {
-                    assert!(db.is_read_only());
-                    assert!(matches!(db.after_commit(|| {}), Err(Error::Forbidden)));
-                    assert!(matches!(
-                        db.record(Key::<Notice>::new(1)?, "preview", &[], 1, false)
-                            .await,
-                        Err(Error::Forbidden)
-                    ));
-                    Ok(db.actor().can_model::<Notice>(Permission::View))
+                .read(async {
+                    assert!(matches!(Notice::count().await, Err(Error::Forbidden)));
+                    Command::with(async |db| {
+                        assert!(db.is_read_only());
+                        assert!(matches!(db.after_commit(|| {}), Err(Error::Forbidden)));
+                        assert!(matches!(
+                            db.record(Key::<Notice>::new(1)?, "preview", &[], 1, false)
+                                .await,
+                            Err(Error::Forbidden)
+                        ));
+                        Ok(db.actor().can_model::<Notice>(Permission::View))
+                    })
+                    .await
                 })
                 .await?;
             assert!(matches!(ctx.command().await, Err(Error::Schema(_))));

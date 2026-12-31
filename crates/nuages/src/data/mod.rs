@@ -886,6 +886,23 @@ pub trait Model: Entity + Sized {
         }
     }
 
+    /// Insert all rows in one transaction. Returns a count, never guessed
+    /// keys. See [Transaction::insert_many] for the batch write contract.
+    fn create_many(rows: Vec<Vec<Assignment<Self>>>) -> impl Future<Output = Result<usize>> + Send {
+        current::access(crate::db::TxMode::Write, async move |tx| {
+            tx.insert_many(rows).await
+        })
+    }
+
+    /// Set a column to an individual value for each key in one transaction.
+    /// Start with [Self::filter] to enforce additional predicates.
+    fn set_many<T: Store + Send>(
+        column: Column<Self, T>,
+        changes: Vec<(Self::Id, T)>,
+    ) -> impl Future<Output = Result<usize>> + Send {
+        async move { Self::query().set_many(column, changes).await }
+    }
+
     /// Find a direct-storage model by a declared unique key, or insert it
     /// with the supplied defaults. Returns `(row, created)`. An existing row
     /// keeps its values. Supply all key columns except the active organization.
