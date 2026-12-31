@@ -15,7 +15,14 @@ impl Node {
             Self::TextCall(call) => call.render(sql, dialect, level)?,
             Self::Function(call) => call.render(sql, dialect, level)?,
             Self::Literal(value) => {
-                if dialect == Dialect::MySql {
+                if let (Kind::Pg(pg), Scalar::Text(wire)) = (kind, value) {
+                    if dialect != Dialect::Postgres {
+                        return Err(Error::Schema(
+                            crate::data::postgres::REQUIRES_POSTGRES.into(),
+                        ));
+                    }
+                    sql.push_bind(pg.projected_literal(wire)?);
+                } else if dialect == Dialect::MySql {
                     // An untyped parameter inside CASE or arithmetic can be
                     // inferred as a string or double in a prepared statement.
                     sql.push("CAST(");

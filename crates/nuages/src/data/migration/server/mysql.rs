@@ -3,12 +3,15 @@
 //! markers, while index edits also verify the unchanged catalog in key_journal.
 mod account;
 mod baseline;
+mod created;
 mod foreign;
 pub(super) mod identity;
 pub(super) mod key_journal;
 mod model_checks;
 mod removal;
 mod rename;
+
+pub(super) use created::Created;
 
 use super::super::{
     schema::{Column, ident},
@@ -125,7 +128,15 @@ impl Step {
 
     // A prior snapshot must match exactly once we remove the *one* declared
     // operation. Never skip DDL just because an object with its name exists.
-    pub(super) fn completed(&self, catalog: &Catalog, before: &str) -> Result<bool> {
+    pub(super) fn completed(
+        &self,
+        catalog: &Catalog,
+        before: &str,
+        created: &Created,
+    ) -> Result<bool> {
+        if !created.matches(self, catalog) {
+            return Ok(false);
+        }
         if let Target::Table(checks) = &self.target {
             let mut seen = 0;
             for fact in catalog.0.iter().filter(|f| {
@@ -330,8 +341,13 @@ fn reprinted_minimum_keeps_the_guard_but_changed_checks_do_not() -> Result<()> {
         stamp: step.addition_marker(initial.0.iter(), &before, false)?,
         detail: String::new(),
     };
-    let completed =
-        |expr: &str| step.completed(&Catalog([column.clone(), fact(expr)].into()), &before);
+    let completed = |expr: &str| {
+        step.completed(
+            &Catalog([column.clone(), fact(expr)].into()),
+            &before,
+            &Created::default(),
+        )
+    };
     assert!(completed("(`units` >= -3)")?);
     assert!(completed("(`units` >= -(3))")?);
     assert!(!completed("(`units` >= -4)")?);
@@ -402,15 +418,18 @@ fn legacy_counter_proof_and_uuid_proof_cannot_be_interchanged() -> Result<()> {
     let old = installed(format!("nuages:rename:{guard}:42"));
     let integer = step(Kind::Key);
     let uuid = step(Kind::UuidKey);
-    assert!(integer.completed(&old, before)?);
-    assert!(!uuid.completed(&old, before)?);
+    assert!(integer.completed(&old, before, &Created::default())?);
+    assert!(!uuid.completed(&old, before, &Created::default())?);
     let Target::Transform { edit, .. } = &uuid.target else {
         return Err(Error::Internal);
     };
     let current =
         installed(uuid.transform_marker(&Catalog::default(), before, edit, None, false)?);
-    assert!(uuid.completed(&current, before)?);
-    assert!(!matches!(integer.completed(&current, before), Ok(true)));
+    assert!(uuid.completed(&current, before, &Created::default())?);
+    assert!(!matches!(
+        integer.completed(&current, before, &Created::default()),
+        Ok(true)
+    ));
     Ok(())
 }
 
@@ -1262,7 +1281,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 let (proof, changed) = identity::checkpoint(conn, step, &current).await?;
                 changed && proof == before
             } else {
-                step.completed(&current, &before)?
+                step.completed(&current, &before, &batch.created)?
             };
             if !complete {
                 return Err(mismatch(batch.id, "DDL completion could not be verified"));

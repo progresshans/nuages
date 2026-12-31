@@ -238,8 +238,9 @@ impl Plan {
             // share a transaction. Only one unrecorded step can be present.
             #[cfg(feature = "mysql")]
             if state.running {
-                let step = &self.batches[state.applied].steps(state.reversing)[state.recorded];
-                if step.completed(catalog, recorded_hash)? {
+                let batch = &self.batches[state.applied];
+                let step = &batch.steps(state.reversing)[state.recorded];
+                if step.completed(catalog, recorded_hash, &batch.created)? {
                     state.observed += 1;
                     return Ok(state);
                 }

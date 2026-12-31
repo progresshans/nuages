@@ -1,5 +1,7 @@
 //! Run exactly once in a fresh database supplied by ./db test.
 pub(in crate::data::migration) mod account;
+#[cfg(feature = "mysql")]
+mod created;
 #[path = "../../../../tests/support/phase.rs"]
 mod phase;
 use super::super::{composite, upgrade_tests};
@@ -360,6 +362,11 @@ async fn column_changes(
     upgrade_tests::rename::constrained::exercise(pool, &base, root).await?;
     let base = || upgrade_tests::rename::constrained::register(base());
     super::super::removal::tests::exercise(pool, &base, root).await?;
+    #[cfg(feature = "mysql")]
+    if let Pool::MySql(db, _) = pool {
+        let base = || super::super::removal::tests::register(base());
+        created::exercise(db, &base, root).await?;
+    }
     #[cfg(feature = "postgres")]
     if let Pool::Postgres(pg, _) = pool {
         compacted_columns(pg).await?;
@@ -484,6 +491,14 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     let base = || upgrade_tests::rename::register(base());
     let base = || upgrade_tests::rename::constrained::register(base());
     let base = || super::super::removal::tests::register(base());
+    #[cfg(feature = "mysql")]
+    let base = || {
+        if pool.dialect() == Dialect::MySql {
+            created::register(base())
+        } else {
+            base()
+        }
+    };
     let base = || crate::data::identity::tests::register(base());
     let installed = upgrade_tests::original(base()).project(root.path())?;
     installed.migrations().make()?;
@@ -679,6 +694,59 @@ fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result
         Plan::compile(m.ready()?, Dialect::MySql),
         Err(Error::Schema(_))
     ));
+    Ok(())
+}
+
+#[cfg(feature = "mysql")]
+#[test]
+fn mysql_key_budget_accounts_for_encoded_and_native_decimal_widths() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "test.Price", table = "price_budget", index(code, amount))]
+    struct Price {
+        id: Key<Self>,
+        #[column(max_len = 729)]
+        code: String,
+        amount: crate::WideDecimal<38, 12>,
+    }
+    let root = tempdir()?;
+    let mut schema = super::Migrations::new(root.path())
+        .model::<Price>()
+        .schema()?;
+    let table = schema.models.get_mut("test.Price").unwrap();
+    for (native, kind, limit) in [
+        // 39 four-byte characters in a utf8mb4 column.
+        (false, Price::AMOUNT.field().kind, 729),
+        // DECIMAL(38,12) occupies 12 + 6 bytes. DECIMAL(18,3) needs 7 + 2.
+        (true, Price::AMOUNT.field().kind, 763),
+        (
+            true,
+            crate::data::Kind::Decimal {
+                precision: 18,
+                scale: 3,
+            },
+            765,
+        ),
+    ] {
+        let amount = table
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "amount")
+            .unwrap();
+        amount.native = native;
+        amount.kind = kind;
+        for width in [limit, limit + 1] {
+            table
+                .columns
+                .iter_mut()
+                .find(|c| c.name == "code")
+                .unwrap()
+                .max_len = Some(width);
+            assert_eq!(
+                super::plan::validate_mysql_keys(table).is_ok(),
+                width == limit
+            );
+        }
+    }
     Ok(())
 }
 
@@ -925,7 +993,7 @@ async fn interrupt_transform(
                 let name = super::plan::constraint(&table.name, &column.name);
                 let (_, original) = super::plan::definition(Dialect::MySql, table, column)?;
                 let original = original.unwrap();
-                let weaker = original.replace("[01]", "[02]");
+                let weaker = original.replace("[01]", "[012]");
                 assert_ne!(original, weaker);
                 for (check, valid) in [(weaker, false), (original, true)] {
                     let sql = format!("ALTER TABLE literal_quote DROP CHECK {name}, ADD {check}");

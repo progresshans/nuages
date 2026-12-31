@@ -36,7 +36,7 @@ async fn archive(items: AdminSelection<Item>) -> Result<AdminResult> {
     items.update(|i| i.archived.set(true))
 }
 
-fn confirmation(body: &str) -> &str {
+pub(super) fn confirmation(body: &str) -> &str {
     body.split_once("name=\"confirmed\" value=\"")
         .unwrap()
         .1

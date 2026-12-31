@@ -150,6 +150,21 @@ pub(super) async fn exercise(app: &Application, engine: &str, url: Option<&str>)
                 second.badges.as_ref().unwrap().as_slice(),
                 &[i64::MIN, i64::MAX]
             );
+            let fallback = PgArray::from([1_i64, i64::MAX]);
+            let span = PgRange::bounds(None, Some(i64::MAX))?;
+            let projected = Slot::values(|s| {
+                (
+                    s.badges.expr().coalesce(fallback.clone()),
+                    ValueExpr::when(s.badges.is_null(), ValueExpr::literal(span), s.hours.expr()),
+                )
+            })
+            .get([before.id, second.id])
+            .await?;
+            assert_eq!(projected[0], Some((fallback, span)));
+            assert_eq!(
+                projected[1],
+                Some((PgArray::from([i64::MIN, i64::MAX]), PgRange::empty()))
+            );
             assert_eq!(Slot::filter(|s| s.tags.eq(tags())).count().await?, 1);
             assert_eq!(
                 Slot::filter(|s| s.capacity.contains(i32::MAX) & s.seats.contains(i32::MIN))
