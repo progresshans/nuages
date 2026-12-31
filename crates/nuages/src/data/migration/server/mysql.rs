@@ -601,7 +601,7 @@ impl Step {
         let mut constraint_found = false;
         let needs_check = match expected.kind {
             Kind::Decimal { .. } if expected.native => false,
-            Kind::Document => false,
+            Kind::Binary | Kind::Float | Kind::Document => false,
             Kind::Integer => expected.min.is_some(),
             _ => true,
         };
@@ -624,6 +624,8 @@ impl Step {
                     Kind::Decimal { precision, scale } if expected.native => {
                         meta[0] == format!("decimal({precision},{scale})") && meta[4].is_null()
                     }
+                    Kind::Binary => meta[0] == "longblob" && meta[4].is_null(),
+                    Kind::Float => meta[0] == "double" && meta[4].is_null(),
                     Kind::Document if expected.native => meta[0] == "json" && meta[4].is_null(),
                     Kind::Text | Kind::Document => {
                         meta[0] == "longtext" && meta[4] == "utf8mb4_0900_bin"

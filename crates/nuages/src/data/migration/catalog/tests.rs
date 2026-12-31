@@ -27,7 +27,20 @@ pub(in crate::data::migration) async fn exercise(
         "CREATE INDEX legacy_title ON legacy_book(title)".into(),
         "CREATE INDEX newest_stock ON legacy_book(stock DESC)".into(),
         "INSERT INTO legacy_book(title) VALUES ('not-in-the-draft')".into(),
-        format!("CREATE TABLE ambiguous_value (id {key}, score REAL NOT NULL)"),
+        format!("CREATE TABLE ambiguous_value (id {key}, score NUMERIC(10,4) NOT NULL)"),
+        format!(
+            "CREATE TABLE binary_measure (id {key}, reading {} NOT NULL, payload {})",
+            if pool.dialect() == Dialect::Sqlite {
+                "REAL"
+            } else {
+                "DOUBLE PRECISION"
+            },
+            if pool.dialect() == Dialect::Postgres {
+                "BYTEA"
+            } else {
+                "BLOB"
+            }
+        ),
         "CREATE TABLE alternative_key (code VARCHAR(16) PRIMARY KEY)".into(),
         format!("CREATE TABLE nuages_internal (id {key}, token VARCHAR(80))"),
     ] {
@@ -51,6 +64,9 @@ pub(in crate::data::migration) async fn exercise(
     assert_eq!(t.references[0].on_delete, "SET NULL");
     let draft = project.inspect_db(&[]).await?;
     for part in [
+        "pub struct BinaryMeasure",
+        "pub reading: f64",
+        "pub payload: Option<Binary>",
         "pub struct LegacyBook",
         "pub struct LegacyPublisher",
         "pub id: Key<Self>",

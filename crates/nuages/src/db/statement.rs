@@ -9,6 +9,7 @@ type Result<T> = std::result::Result<T, sqlx::Error>;
 #[derive(serde::Serialize)]
 pub(crate) enum Param {
     Integer(Option<i64>),
+    Float(Option<f64>),
     Text(Option<String>),
     Bytes(Option<Vec<u8>>),
 }
@@ -26,6 +27,7 @@ macro_rules! parameter {
         }
     };
 }
+parameter!(f64, Float, std::convert::identity);
 parameter!(i64, Integer, std::convert::identity);
 parameter!(i32, Integer, i64::from);
 parameter!(bool, Integer, i64::from);
@@ -152,6 +154,7 @@ macro_rules! bound {
         for value in $values {
             stmt = match value {
                 Param::Integer(v) => stmt.bind(v),
+                Param::Float(v) => stmt.bind(v),
                 Param::Text(v) => stmt.bind(v),
                 Param::Bytes(v) => stmt.bind(v),
             };

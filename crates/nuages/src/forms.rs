@@ -139,6 +139,14 @@ pub struct Input {
     non_negative: bool,
     confirm: Option<&'static str>,
 }
+pub(crate) fn float_input(field: &Field, text: &str) -> std::result::Result<Value, FieldError> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(Value::from)
+        .ok_or_else(|| FieldError::new(field.name, "invalid_value"))
+}
+
 impl Input {
     fn new(name: &'static str, kind: Kind) -> Self {
         Self {
@@ -531,6 +539,9 @@ impl Input {
             } else if f.kind == Kind::Bool {
                 value = bind::form_bool(f, &value)?;
             }
+        }
+        if f.kind == Kind::Float && html && !value.is_null() {
+            value = float_input(f, value.as_str().ok_or_else(invalid)?)?;
         }
         if f.numeric_integer && html && !value.is_null() {
             let text = value.as_str().ok_or_else(invalid)?;

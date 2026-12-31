@@ -210,6 +210,8 @@ pub struct Row(pub(super) crate::db::Row);
 pub enum Scalar {
     Null,
     Integer(i64),
+    Float(u64),
+    Binary(Vec<u8>),
     Text(String),
     Bool(bool),
     // Typed predicates and assignments are infallible builders. Keep the

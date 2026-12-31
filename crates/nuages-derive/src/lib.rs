@@ -997,7 +997,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 __nuages_field.blank = #blank;
                 __nuages_field.error_messages = &[#(#messages),*];
                 __nuages_field.multiline = #multiline;
-                __nuages_field.readable = #exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document));
+                __nuages_field.readable = #exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document|#rt::Kind::Binary));
                 __nuages_field.create = #exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision);
                 __nuages_field.update = #exposed && #update && !matches!(#store::KIND,#rt::Kind::Revision);
                 __nuages_field.related = &[#(#related),*];
@@ -1011,7 +1011,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             editor_fields.push(quote! {
                 {
                     let f = &<Self as #rt::Model>::FIELDS[#index];
-                    let show = #visible && !f.kind.is_ref() && !matches!(f.kind, #rt::Kind::Document);
+                    let show = #visible && !f.kind.is_ref() && !matches!(f.kind, #rt::Kind::Document | #rt::Kind::Binary);
                     f.__admin_field(show, show && #writable && !matches!(f.kind, #rt::Kind::Revision))
                 }
             });

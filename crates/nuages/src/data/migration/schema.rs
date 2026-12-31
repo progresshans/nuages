@@ -144,6 +144,10 @@ impl Column {
                 "{name} INTEGER DEFAULT 1 CHECK ({name} BETWEEN 1 AND {})",
                 Revision::MAX
             ),
+            Kind::Binary => format!("{name} BLOB CHECK (typeof({name}) IN ('blob', 'null'))"),
+            Kind::Float => format!(
+                "{name} REAL CHECK ({name} BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308)"
+            ),
             Kind::Document => format!("{name} TEXT COLLATE BINARY"),
             Kind::Text => {
                 let length = self
@@ -392,9 +396,9 @@ impl Table {
             }
             let mut columns = BTreeSet::new();
             for name in key {
-                if self.column(name)?.kind == Kind::Document {
+                if matches!(self.column(name)?.kind, Kind::Document | Kind::Binary) {
                     return Err(Error::Schema(format!(
-                        "{}.{}: JSON document indexes and unique keys are not supported",
+                        "{}.{}: document and blob indexes and unique keys are not supported",
                         self.name, name
                     )));
                 }
@@ -443,9 +447,9 @@ impl Table {
                     self.name, column.name
                 )));
             }
-            if column.kind == Kind::Document && column.unique {
+            if matches!(column.kind, Kind::Document | Kind::Binary) && column.unique {
                 return Err(Error::Schema(format!(
-                    "{}.{}: JSON document uniqueness is not supported",
+                    "{}.{}: document and blob uniqueness is not supported",
                     self.name, column.name
                 )));
             }
