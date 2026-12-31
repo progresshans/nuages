@@ -461,6 +461,15 @@ impl Step {
     }
 }
 
+fn needs_column_check(column: &Column) -> bool {
+    match column.kind {
+        Kind::Decimal { .. } | Kind::WideDecimal { .. } if column.native => false,
+        Kind::Ref | Kind::UuidRef | Kind::Binary | Kind::Float | Kind::Document => false,
+        Kind::Integer => column.min.is_some(),
+        _ => true,
+    }
+}
+
 fn check_matches(column: &Column, expr: &str) -> bool {
     // information_schema exposes MySQL's canonical expression, with
     // identifiers quoted and INSTR(column, X'00') rewritten as LOCATE.
@@ -477,7 +486,12 @@ fn check_matches(column: &Column, expr: &str) -> bool {
                 || (n < 0 && expr == format!("({col} >= -({}))", n.unsigned_abs()))
         }),
         Kind::WideDecimal { precision, .. } if !column.native => {
-            expr == super::plan::mysql_wide_check(&col, precision)
+            // MySQL 8.4 returns 0x5C27 around both literals in
+            // CHECK_CLAUSE. Match the complete expected clause in either
+            // catalog spelling. Never unescape database input or drop a
+            // comparison, and keep the original DDL fingerprint unchanged.
+            let expected = super::plan::mysql_wide_check(&col, precision);
+            expr == expected || expr == expected.replace('\'', "\\'")
         }
         Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. } => {
             // MySQL 8.4's CHECK_CLAUSE for the exact expressions emitted
@@ -502,6 +516,40 @@ fn check_matches(column: &Column, expr: &str) -> bool {
         }
         _ => false,
     }
+}
+
+#[test]
+fn wide_decimal_recovery_recognizes_the_catalog_not_a_weakened_expression() -> Result<()> {
+    use crate::data::{Key, Model};
+    #[derive(Model)]
+    #[model(name = "test.Quote", table = "catalog_quote")]
+    struct Quote {
+        id: Key<Self>,
+        amount: crate::WideDecimal<38, 10>,
+    }
+    let root = tempfile::tempdir()?;
+    let schema = Migrations::new(root.path()).model::<Quote>().schema()?;
+    let field = schema.models[Quote::NAME].column("amount")?;
+    // Observed on 8.4.13, after ALTER TABLE ... CHANGE COLUMN.
+    let observed = r"(regexp_like(`amount`,_utf8mb4\'^[01][0-9]{38}$\') and (`amount` > _utf8mb4\'000000000000000000000000000000000000000\'))";
+    assert!(check_matches(field, observed));
+    assert!(check_matches(field, &observed.replace("\\'", "'")));
+    for invalid in [
+        observed.replace("[01]", "[012]"),
+        observed.replace("{38}", "{37}"),
+        observed.replace("`amount`", "`previous`"),
+        observed.replacen("\\'", "'", 1),
+        observed.replace(" > ", " >= "),
+        observed.replace(" and ", " or "),
+    ] {
+        assert!(!check_matches(field, &invalid));
+    }
+    let mut native = field.clone();
+    native.native = true;
+    assert!(needs_column_check(field));
+    assert!(!needs_column_check(&native));
+    assert!(!check_matches(&native, observed));
+    Ok(())
 }
 
 // Replacing an existing column changes both its definition and CHECK.
@@ -624,12 +672,7 @@ impl Step {
         let check = constraint(&self.table, name);
         let mut column_found = false;
         let mut constraint_found = false;
-        let needs_check = match expected.kind {
-            Kind::Decimal { .. } | Kind::WideDecimal { .. } if expected.native => false,
-            Kind::Binary | Kind::Float | Kind::Document => false,
-            Kind::Integer => expected.min.is_some(),
-            _ => true,
-        };
+        let needs_check = needs_column_check(expected);
         for f in catalog.0.iter().filter(|f| f.table == self.table) {
             if let Edit::Rename { from, .. } = edit
                 && ((f.kind == "column" && f.name == *from)
