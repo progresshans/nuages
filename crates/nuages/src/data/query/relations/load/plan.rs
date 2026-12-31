@@ -6,7 +6,9 @@ use crate::{
     Error, Result,
     data::{
         BatchResult, BoundedRows, Bounds, Filter, Model, QuerySet, Selected,
-        paths::{Collection, Declared, FieldPath, Path, Reference, Slot as FieldSlot},
+        paths::{
+            Collection, Declared, FieldPath, Inverse, Path, Reference, Singular, Slot as FieldSlot,
+        },
         query::Expr,
     },
 };
@@ -214,6 +216,19 @@ where
     pub fn query<Q: Target<T>>(self, targets: Q) -> Configured<Self, Q::Tail> {
         Configured {
             child: targets.child_query(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<P: Path, T: Model, const I: usize> Inverse<P, T, I>
+where
+    P::Target: Singular<T, I>,
+{
+    /// Select a filtered or named child while preserving the parent.
+    pub fn query<Q: Single<T>>(self, target: Q) -> Configured<Self, Q::Tail> {
+        Configured {
+            child: target.child_query(),
             marker: PhantomData,
         }
     }

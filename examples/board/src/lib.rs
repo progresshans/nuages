@@ -45,7 +45,7 @@ fn posts() -> Resource<Article> {
         .editorial(post_layout())
         .admin(admin::posts());
     #[cfg(feature = "images")]
-    let posts = posts.cover(ImageOptions::default());
+    let posts = posts.model_media();
     posts
 }
 

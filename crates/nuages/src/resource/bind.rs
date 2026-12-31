@@ -329,7 +329,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 && !f.nullable
                 && !options.required(create)
             {
-                Ok(Value::Bool(false))
+                field
+                    .check_input(&Value::Bool(false), M::validator(f.name))
+                    .map(|()| Value::Bool(false))
             } else {
                 if options.required(create)
                     || (create || (form && columns.is_none())) && f.required_on_create()

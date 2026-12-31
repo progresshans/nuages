@@ -49,6 +49,46 @@ let blank_name = Show::filter(|s| s.lead.is_not_null() & s.lead.name.is_null());
 
 경로에 비공개 열이나 직접 읽을 수 없는 모델이 있으면 빈 결과나 다른 OR 조건에 관계없이 실행 전에 실패한다. [관계 조건 검사](../crates/nuages/tests/storage/relations/paths.rs)
 
+## 일대일 관계 양쪽에서 읽기
+
+외래키를 가진 쪽에는 `OneToOne<T>`, 반대쪽에는 `has_one`으로 이름을 붙인다. 부모 모델에 별도 열은 생기지 않는다.
+
+```rust
+#[derive(Model)]
+#[model(name = "directory.Member", table = "member",
+        has_one(profile = Profile::OWNER))]
+struct Member {
+    id: Key<Self>,
+    name: String,
+}
+
+#[derive(Model)]
+#[model(name = "directory.Profile", table = "profile")]
+struct Profile {
+    id: Key<Self>,
+    #[column(on_delete = Cascade)]
+    owner: OneToOne<Member>,
+    nickname: String,
+}
+
+let member = Member::create([Member::NAME.set("Alex".into())]).await?;
+Profile::create([
+    Profile::OWNER.set(OneToOne::new(member.id)),
+    Profile::NICKNAME.set("Lex".into()),
+]).await?;
+let user = Member::with(|m| m.profile).get(member.id).await?;
+let name = user.profile.as_ref().map(|p| p.nickname.as_str());
+let names = Member::values(|m| m.profile.nickname).get(&ids).await?;
+let pending = Member::filter(|m| m.profile.is_null()).count().await?;
+```
+
+- `Profile::filter(|p| p.owner.belongs_to(id))`는 외래키를 비교한다. `p.owner.name`은 회원의 이름을 조회한다. 반대쪽 `m.profile.nickname`은 프로필이 아직 없으면 NULL이므로 결과 타입은 `Option<String>`이다. 프로필의 존재 여부는 `m.profile.is_not_null()`로 확인한다.
+- `with(|m| m.profile)`은 LEFT JOIN으로 읽는다. `prefetch(|m| m.profile)`은 같은 부모의 키를 묶어서 별도로 읽고 중복 위치에 값을 공유한다. 두 방식 모두 프로필이 없는 회원을 유지한다. 조건을 만족하는 프로필만 붙이려면 `with(|m| m.profile.query(Profile::filter(...)))`을 사용한다.
+- `Option<OneToOne<T>>`는 연결 자체가 없어도 된다. 대상 삭제 시 연결을 해제할 때는 `on_delete = SetNull`과 함께 사용한다. 기존 `Ref<T>`나 `UuidRef<T>`에 필드 단위 `unique`가 있으면 참조를 유지한 채 `has_one`을 선언할 수도 있다.
+- [Shop 배송 알림](../examples/shop/src/delivery.rs)은 조직과 배송 이벤트의 기존 복합 고유 제약으로 일대일을 보장한다. 같은 열에 불필요한 단일 고유 제약을 추가하지 않는다. 기존 데이터에 고유 제약이 없으면 먼저 중복 행을 확인하고 제약을 적용해야 한다.
+
+[정방향·역방향·자기 참조 검사](../crates/nuages/tests/storage/relations/unique.rs) · [작업자 실행 전후 배송 알림](../examples/shop/tests/commerce/delivery.rs)
+
 ## 단일 관계를 따라 선택하고 정렬하기
 
 ```rust

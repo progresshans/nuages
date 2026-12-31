@@ -14,8 +14,8 @@ const NOTE: &str = "private draft content";
 #[schema(fields(id, alias, private_note(write_only), version))]
 struct Profile {
     id: Key<Self>,
-    #[column(from_actor, unique, on_delete = Restrict)]
-    owner: Ref<User>,
+    #[column(from_actor, on_delete = Restrict)]
+    owner: OneToOne<User>,
     #[column(unique, max_len = 16)]
     alias: String,
     private_note: String,

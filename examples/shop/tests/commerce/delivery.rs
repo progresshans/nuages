@@ -116,7 +116,10 @@ pub(super) async fn receive(
     assert_eq!(event.purchase.id(), order);
     assert_eq!(event.status, "shipped");
     assert_eq!(read.count(&DeliveryNotice::query()).await?, 0);
-    read.rollback().await?;
+    let pending = read
+        .run(DeliveryEvent::with(|e| e.notice).get(event.id))
+        .await?;
+    assert!(pending.notice.is_none());
     let history = buyer
         .get(&history(f, order))
         .await?
@@ -181,7 +184,10 @@ pub(super) async fn recover(
     assert!(!queue.run_one().await?);
     let mut read = f.tx(app).await?;
     let notice = read.one(&DeliveryNotice::query()).await?;
-    read.rollback().await?;
+    let notified = read
+        .run(DeliveryEvent::with(|e| e.notice).get(notice.event.id()))
+        .await?;
+    assert_eq!(notified.notice.as_ref().unwrap().id, notice.id);
     let events = app.audit_key(DeliveryNotice::NAME, notice.id).await?;
     assert_eq!(events.len(), 1);
     assert_eq!(Some(&events[0].request_id), item.request_id.as_ref());

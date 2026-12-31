@@ -771,7 +771,13 @@ impl Form {
                 && !f.nullable
                 && !input.required
             {
-                values.0.insert(f.name.into(), false.into());
+                let unchecked = Value::Bool(false);
+                match f.check_input(&unchecked, input.validator) {
+                    Ok(()) => {
+                        values.0.insert(f.name.into(), unchecked);
+                    }
+                    Err(err) => errors.push(f.input_error(err)),
+                }
             } else if input.required {
                 errors.push(f.input_error(FieldError::new(f.name, "required")))
             }
@@ -947,6 +953,12 @@ impl Form {
                 } else {
                     schema["pattern"] = pattern.source.into();
                 }
+            }
+            // Empty-as-null is a transport rule, applied before model validation.
+            if i.empty_as_null
+                && let Some(properties) = schema.as_object_mut()
+            {
+                properties.remove("minLength");
             }
             i.control.describe(&mut schema, f.nullable);
             spec::normalized_text(&mut schema, i.trim, i.text_rule);

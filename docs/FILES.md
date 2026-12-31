@@ -4,9 +4,49 @@
 
 P0의 [Board](../examples/board/src/lib.rs)는 글 한 건에 **현재 대표 이미지 한 장**을 연결한다. 서버에는 화면용 이미지와 축소본을 저장한다. 업로드 원문은 공개하거나 영구 보관하지 않는다. 이미지 조회는 해당 글의 읽기 권한을, 교체와 해제는 글의 편집 권한을 따른다.
 
+## 모델에서 파일과 이미지를 선언하기
+
+[Board 게시글](../examples/board/src/articles.rs)의 대표 이미지와 [Agenda 예약](../examples/agenda/src/reservations.rs)의 문서처럼 소유 모델에 필드를 선언한다. 문서는 `files`, 이미지는 `images` 기능을 선택한다. 아래 문서는 한 번에 두 개까지, 파일당 2 MiB까지 받는 앱의 예다.
+
+```rust
+use nuages::prelude::*;
+
+#[derive(Model)]
+#[model(name = "desk.Manual", table = "desk_manual", audit = Required)]
+#[schema(fields(id, title, version))]
+struct Manual {
+    id: Key<Self>,
+    title: String,
+    #[image]
+    cover: Image<Self>,
+    #[file(max_bytes = 2 * 1024 * 1024, max_count = 2, label = "설명서")]
+    downloads: File<Self>,
+    version: Revision,
+}
+
+impl Policy for Manual {
+    const STAFF_PERMISSIONS: bool = true;
+}
+
+let manuals = Resource::<Manual>::new()
+    .api("/api/manuals/")
+    .pages("/manuals/")
+    .model_media();
+let app = App::new("Manuals")
+    .accounts(Accounts::username())
+    .file_storage(FileStorage::local())
+    .mount(manuals);
+```
+
+- `model_media()`는 **선택한 리소스**에만 모델의 파일과 이미지 처리를 등록한다. 같은 모델의 요약 목록, 별도 API와 중첩 응답에는 자동으로 파일 경로를 추가하지 않는다. 직접 저장을 허용하면 삭제 시 정리를 보장할 수 없으므로 소유자는 `App::mount`로 등록한다.
+- `row.downloads.owner()`는 원래 모델의 키 타입을 유지한다. `row.downloads.field().name()`과 `Manual::DOWNLOADS.name()`은 같은 첨부 이름을 가리킨다. 이 참조는 파일의 존재나 읽기 권한을 보증하지 않는다. 일반 조회와 관계 조회는 파일 전송을 시작하지 않는다. 허용된 파일은 해당 리소스의 목록과 내려받기 경로에서 확인한다.
+- 가상 필드는 소유 테이블의 SQL 열, 일반 JSON 입력·출력, `read_all`, 정렬·검색 조건에서 제외한다. 기존 행을 저장한 뒤 multipart로 파일을 교체하고 해제한다. 파일 처리 모듈이 이미 설치된 앱에서 같은 저장 테이블과 기존 첨부 이름으로 선언을 옮길 때는 원본 파일을 다시 올리지 않는다.
+- `#[file]`에는 앱에 맞춘 `max_bytes`가 필요하다. `max_count`의 기본값은 1이다. `slot = "documents"`를 쓰면 Rust 필드 이름을 바꿔도 저장된 연결과 multipart 이름을 유지할 수 있다. `read`와 `write`는 소유 행의 권한을 추가로 좁히며 `validate`와 `validate_reader`는 각각 바이트와 스트림을 검사한다. [행사 포스터와 신청서](../examples/agenda/src/lib.rs)는 같은 소유 행에서도 서로 다른 공개 범위를 사용한다.
+- 한 모델에는 대표 이미지 한 장을 선언한다. `#[image(options = image_options)]`처럼 `fn() -> ImageOptions`를 지정할 수 있다. 이미지 필드의 Rust 이름을 바꿔도 기존 `cover` 경로와 multipart의 `file` 이름은 유지된다. 파일의 실제 저장 경로와 객체 이름은 저장소가 관리한다.
+
 ## 앱에서 켜기
 
-[Nuages 크레이트](../crates/nuages/Cargo.toml)의 `images` 기능을 켠 뒤 버전 필드가 있는 리소스에 `.cover(ImageOptions::default())`를 등록한다. Board 예제는 `html`과 `images`를 기본으로 켠다. HTML 없이 JSON API와 이미지만 사용하는 구성도 가능하다. `images`를 끄면 이미지 코덱이 빠지고 `files`도 끄면 객체 저장소 의존성이 빠진다. `tempfile`은 마이그레이션과 개발용 메일함에도 사용한다.
+[Nuages 크레이트](../crates/nuages/Cargo.toml)의 `images` 기능을 켠 뒤 버전 필드가 있는 리소스에 모델의 대표 이미지를 연결한다. 모델에 가상 필드를 두지 않는 앱은 기존 `.cover(ImageOptions::default())` 등록도 사용할 수 있다. Board 예제는 `html`과 `images`를 기본으로 켠다. HTML 없이 JSON API와 이미지만 사용하는 구성도 가능하다. `images`를 끄면 이미지 코덱이 빠지고 `files`도 끄면 객체 저장소 의존성이 빠진다. `tempfile`은 마이그레이션과 개발용 메일함에도 사용한다.
 
 등록에 따라 이미지 스키마가 달라진다. 첫 설치 전에 저장 기능을 정하고 [마이그레이션](DATABASES.md)을 적용한다. 이미 운영 중인 DB에서 기능을 끄는 것만으로 기존 테이블이나 파일이 삭제되지는 않는다. 기존 모듈 제거에는 별도 이전 계획이 필요하다.
 
@@ -125,7 +165,7 @@ API 변경 요청에는 세션, Origin, `X-CSRF-Token`이 필요하다. `.pages(
 
 [라우터·권한·교체 검사](../crates/nuages/tests/storage/attachments.rs)와 [생성 충돌 검사](../crates/nuages/src/attachments/tests.rs)의 S3 경로는 별도 실행한다. 루프백 시험 서버와 전용 버킷에 `NUAGES_TEST_S3_ENDPOINT`, `NUAGES_TEST_S3_BUCKET`, `NUAGES_TEST_S3_ACCESS_KEY`, `NUAGES_TEST_S3_SECRET_KEY`를 지정한다. 시험 리전은 `us-east-1`이다. 호환 서버 결과를 다른 공급자의 보증으로 확대하지 않는다.
 
-[후속 작업](TASKS.md)에서 `ctx.attachments("instructions").await?`를 호출하면 해당 작업을 만든 리소스·레코드·버전과 현재 사용자의 접근 권한으로 그 항목만 읽는다. 새 버전의 파일로 바꿔 보내거나 원래의 권한을 가정하지 않는다. 서버 DB의 저장 동작은 `./db verify pg mysql --files`로 선택한다.
+[후속 작업](TASKS.md)에서 [Agenda](../examples/agenda/src/delivery.rs)처럼 `ctx.files(Reservation::INSTRUCTIONS).await?`를 호출하면 모델 타입까지 확인한다. 기존 문자열 슬롯을 쓰는 `ctx.attachments("instructions").await?`도 지원한다. 두 방법 모두 해당 작업을 만든 리소스·레코드·버전과 현재 사용자의 접근 권한으로 그 항목만 읽는다. 새 버전의 파일로 바꿔 보내거나 원래의 권한을 가정하지 않는다. 서버 DB의 저장 동작은 `./db verify pg mysql --files`로 선택한다.
 
 ### 큰 첨부를 읽고 검증하기
 

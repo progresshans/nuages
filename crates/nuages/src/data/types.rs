@@ -222,6 +222,9 @@ pub enum Scalar {
 /// Resolve types through the compiler so aliases share the underlying codec.
 pub trait Store: Sized {
     const KIND: Kind;
+    /// A one-to-one reference keeps its uniqueness through aliases and Option.
+    #[doc(hidden)]
+    const ONE_TO_ONE: bool = false;
     /// For exact integer types whose full domain fits in a JSON number.
     const INTEGER_RANGE: Option<(i64, i64)> = None;
     const TEXT_RULE: Option<super::TextRule> = None;
@@ -394,6 +397,7 @@ impl Store for Revision {
 }
 impl<T: Store> Store for Option<T> {
     const KIND: Kind = T::KIND;
+    const ONE_TO_ONE: bool = T::ONE_TO_ONE;
     const INTEGER_RANGE: Option<(i64, i64)> = T::INTEGER_RANGE;
     const TEXT_RULE: Option<super::TextRule> = T::TEXT_RULE;
     const NULLABLE: bool = {

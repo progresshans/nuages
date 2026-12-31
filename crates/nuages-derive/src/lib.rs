@@ -4,6 +4,7 @@ mod check;
 mod choices;
 mod links;
 mod load;
+mod media;
 mod named;
 mod ordering;
 mod paths;
@@ -30,7 +31,7 @@ pub fn derive_route_params(input: TokenStream) -> TokenStream {
         .into()
 }
 
-#[proc_macro_derive(Model, attributes(model, column, schema))]
+#[proc_macro_derive(Model, attributes(model, column, schema, file, image))]
 pub fn derive_model(input: TokenStream) -> TokenStream {
     expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
@@ -591,6 +592,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let Fields::Named(fields) = &data.fields else {
         return Err(Error::new_spanned(model, "Model requires named fields"));
     };
+    let (storage, media) = media::split(fields)?;
+    let fields = storage.as_ref();
     let (mut name, mut table, mut path, mut schema) = (None, None, None, None);
     let mut audit = false;
     let mut read_all = false;
@@ -606,7 +609,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     for attr in &input.attrs {
         if attr.path().is_ident("model") {
             attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("has_many") || meta.path.is_ident("many_to_many") {
+                if meta.path.is_ident("has_many") || meta.path.is_ident("has_one") || meta.path.is_ident("many_to_many") {
                     return paths.parse(meta);
                 }
                 if meta.path.is_ident("check") {
@@ -692,7 +695,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                         audit = true;
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `ordering`, `index(...)`, `unique(...)`, `unique_if(...)`, `check(...)`, `has_many(...)` and `many_to_many(...)`"
+                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `ordering`, `index(...)`, `unique(...)`, `unique_if(...)`, `check(...)`, `has_one(...)`, `has_many(...)` and `many_to_many(...)`"
                     ))),
                 }
                 Ok(())
@@ -764,6 +767,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             syn::visit_mut::visit_path_mut(self, path)
         }
     }
+    let mut owner = Tokens::new();
     let mut id_type = None;
     for (index, field) in fields.named.iter().enumerate() {
         let ident = field.ident.as_ref().expect("named field");
@@ -781,6 +785,14 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         if !constants.insert(handle.to_string()) {
             return Err(Error::new_spanned(ident, "duplicate column handle"));
         }
+        // An existing complete unique key (optionally scoped) already
+        // enforces the inverse cardinality. Preserve its storage identity.
+        let keyed = unique.iter().any(|group| {
+            group.contains(&key)
+                && group
+                    .iter()
+                    .all(|member| member == &key || scope.as_ref().is_some_and(|s| s == member))
+        });
         let Column {
             label,
             max_len,
@@ -828,7 +840,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         let account_ref = from_actor || !related.is_empty();
         if account_ref {
             // Let Rust resolve aliases, including an optional Ref<T>.
-            account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<#ty>())));
+            account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<<#ty as #rt::AccountColumn>::Canonical>())));
         }
         let server = is_id || is_revision || is_scope || account_ref;
         if (server || timestamp.is_some()) && (write_only || create_only || update_only) {
@@ -979,7 +991,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 let mut __nuages_field = #rt::Field::new(#key, #column, #store::KIND);
                 __nuages_field.native = #native;
                 __nuages_field.nullable = #store::NULLABLE;
-                __nuages_field.unique = #unique;
+                __nuages_field.unique = #unique || (#store::ONE_TO_ONE && !#keyed);
                 __nuages_field.default = #boolean;
                 __nuages_field.literal_default = #literal;
                 if let Some(rule) = #store::TEXT_RULE {
@@ -1035,15 +1047,27 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         handle_values.push(quote!(#ident: #model::#handle));
         // Keep the decoder's local binding in the same hygiene context as
         // its declaration, even when an outer macro supplied the field type.
-        read.push(quote! {
-            #ident: #store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?
-        });
+        let decoded = quote!(#store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?);
+        if is_id && media.present() {
+            owner = quote!(let __nuages_owner = #decoded;);
+            read.push(quote!(#ident: __nuages_owner));
+        } else {
+            read.push(quote!(#ident: #decoded));
+        }
         readers.push(quote!(#rt::read_column::<#ty>));
         text_rules.push(quote!(#key => #store::TEXT_RULE));
         values.push(quote!(#key => #store::json(&self.#ident)));
         revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
     }
 
+    let mut media_bindings = Vec::new();
+    let model_media = media.expand(
+        &rt,
+        model,
+        &mut constants,
+        &mut handles,
+        &mut media_bindings,
+    )?;
     let id_type = id_type
         .ok_or_else(|| Error::new_spanned(model, "missing id: Key<Self> or UuidKey<Self>"))?;
     if let Some(remaining) = schema {
@@ -1072,7 +1096,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
     let handle_set = format_ident!("__Nuages{}Columns", model);
-    let load_layout = load::expand(&rt, model, vis, &paths);
+    let load_layout = load::expand(&rt, model, vis, &paths, &media_bindings);
     let (path_sets, path_columns) = paths.expand(&rt, model, vis, &handle_set);
     let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
     let editor_fields = (!editor_fields.is_empty())
@@ -1083,6 +1107,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     });
     Ok(quote! {
         #link_models
+        #model_media
         #(#checks)*
         impl #rt::Entity for #model {
             const KEY_KIND:#rt::Kind= <#id_type as #rt::Store>::KIND;
@@ -1119,7 +1144,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 match field.name { #(#values,)* _ => #rt::Json::Null }
             }
             fn decode(row: &#rt::Row) -> #rt::Result<Self> {
-                Ok(Self { #(#read),* })
+                #owner
+                Ok(Self { #(#read,)* #(#media_bindings),* })
             }
         }
         impl #model { #(#handles)* }

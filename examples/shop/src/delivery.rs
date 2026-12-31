@@ -47,7 +47,7 @@ pub async fn seed_carrier(app: &Application, username: &str) -> Result<serde_jso
 
 #[derive(Model)]
 #[model(name = "shop.DeliveryEvent", table = "shop_delivery_event", scope = organization,
-    unique(organization, provider, event_id))]
+    unique(organization, provider, event_id), has_one(notice = DeliveryNotice::EVENT))]
 pub struct DeliveryEvent {
     pub id: Key<Self>,
     #[column(on_delete = Restrict)]
@@ -70,7 +70,7 @@ pub struct DeliveryNotice {
     #[column(on_delete = Restrict)]
     pub organization: Ref<Organization>,
     #[column(on_delete = Restrict)]
-    pub event: Ref<DeliveryEvent>,
+    pub event: OneToOne<DeliveryEvent>,
     #[column(on_delete = Restrict)]
     pub purchase: Ref<Purchase>,
     #[column(max_len = 16)]
@@ -285,7 +285,7 @@ async fn publish(ctx: &TaskContext) -> Result<()> {
         .await?;
     let (notice, created) = cmd
         .get_or_create(
-            [DeliveryNotice::EVENT.set(Ref::new(event.id))],
+            [DeliveryNotice::EVENT.set(OneToOne::new(event.id))],
             [
                 DeliveryNotice::PURCHASE.set(event.purchase),
                 DeliveryNotice::STATUS.set(event.status),

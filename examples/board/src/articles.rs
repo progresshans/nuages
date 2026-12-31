@@ -24,6 +24,9 @@ pub struct Article {
     #[column(multiline)]
     pub review_note: Option<String>,
     pub version: Revision,
+    #[cfg(feature = "images")]
+    #[image]
+    pub cover: Image<Self>,
 }
 
 pub const PUBLISH: Action = Action::named("board.publish");

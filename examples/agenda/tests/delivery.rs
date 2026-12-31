@@ -140,7 +140,7 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
         resource: "agenda.events",
         owner: &site.event,
         version: 2,
-        slot: "poster",
+        slot: agenda::Event::POSTER.name(),
         organization: None,
     };
     let mut source = site
