@@ -1,8 +1,8 @@
 //! Author codes identify people. A credit identifies one connection to a book.
 //! The mounted Book keeps its policy and is never opened as a storage model.
 use super::book::{Book, librarian};
+use nuages::dto;
 use nuages::prelude::*;
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 // Keep the existing case-sensitive identity. The form and ORM now share
@@ -57,7 +57,7 @@ pub(super) fn register(app: App) -> App {
     app.commands()
         .model::<Author>()
         .model::<Credit>()
-        .route(Route::get("library.authors", AUTHORS, page, list).paged())
+        .route(Route::get_typed("library.authors", AUTHORS, list).paged())
         .route(
             Route::post(
                 "library.credit",
@@ -65,7 +65,7 @@ pub(super) fn register(app: App) -> App {
                 Form::new()
                     .field(Input::for_create(Author::CODE))
                     .field(Input::for_create(Author::NAME).trim()),
-                card,
+                dto::response::<CreditCard>,
                 attach,
             )
             .created(),
@@ -77,23 +77,15 @@ pub(super) fn register(app: App) -> App {
         ))
 }
 
-fn card() -> Value {
-    let key = json!({"type":"string","pattern":"^[1-9][0-9]*$"});
-    json!({"type":"object","additionalProperties":false,"required":["id","author_id","name"],
-        "properties":{"id":key,"author_id":key,"name":{"type":"string"}}})
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreditCard {
+    id: Key<Credit>,
+    author_id: Key<Author>,
+    name: String,
 }
 
-fn page() -> Value {
-    json!({"type":"object","additionalProperties":false,"required":["items","page","has_next"],
-        "properties":{"items":{"type":"array","items":card()},"page":{"type":"integer","minimum":1},
-            "has_next":{"type":"boolean"}}})
-}
-
-fn credit(id: Key<Credit>, author: Key<Author>, name: &str) -> Value {
-    json!({"id":id,"author_id":author,"name":name})
-}
-
-async fn list(ctx: Context) -> Result<Response> {
+async fn list(ctx: Context) -> Result<Page<CreditCard>> {
     let id = ctx.path_key::<Book>("id")?;
     let mut read = ctx.snapshot().await?;
     Book::require_visible(&mut read, id, Filter::all()).await?;
@@ -102,11 +94,14 @@ async fn list(ctx: Context) -> Result<Response> {
         .order_by(|c| c.id.asc())
         .select::<CreditLine>();
     let rows = read.run(authors.page((ctx.page()?, 20))).await?;
-    let items = rows.try_map(|row| {
+    rows.try_map(|row| {
         let author = row.author.ok_or(Error::Storage)?;
-        Ok::<_, Error>(credit(row.id, author.id, &author.name))
-    })?;
-    ctx.json(items)
+        Ok(CreditCard {
+            id: row.id,
+            author_id: author.id,
+            name: author.name,
+        })
+    })
 }
 
 async fn manage(cmd: &mut Command, book: Key<Book>) -> Result<()> {
@@ -150,7 +145,14 @@ async fn attach(mut ctx: Context) -> Result<Response> {
                 cmd.record(row.id, "attach", &["book", "author"], 1, false)
                     .await?;
             }
-            Ok((credit(row.id, author.id, &author.name), added))
+            Ok((
+                CreditCard {
+                    id: row.id,
+                    author_id: author.id,
+                    name: author.name,
+                },
+                added,
+            ))
         })
         .await?;
     Response::json(if created { 201 } else { 200 }, entry)

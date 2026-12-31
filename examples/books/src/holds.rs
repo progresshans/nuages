@@ -1,8 +1,8 @@
 //! At most one outstanding pickup reservation per public copy. The
 //! reservation queue and the lending record have independent lifetimes.
 use super::book::Book;
+use nuages::dto;
 use nuages::prelude::*;
-use serde_json::{Value, json};
 
 #[derive(Model)]
 #[model(name="library.Hold", table="library_hold", index(book),
@@ -20,43 +20,37 @@ struct Hold {
 
 pub(super) fn register(app: App) -> App {
     app.model::<Hold>()
-        .route(
-            Route::post(
-                "library.hold",
-                "/api/books/{id}/holds/",
-                empty,
-                receipt,
-                place,
-            )
-            .created(),
-        )
-        .route(Route::post(
+        .route(Route::create_typed(
+            "library.hold",
+            "/api/books/{id}/holds/",
+            place,
+        ))
+        .route(Route::post_typed(
             "library.cancel_hold",
             "/api/books/{id}/holds/{hold}/cancel/",
-            empty,
-            receipt,
             cancel,
         ))
 }
 
-fn empty() -> Value {
-    json!({"type":"object","properties":{},"additionalProperties":false})
-}
-
-fn receipt() -> Value {
-    let key = json!({"type":"string","pattern":"^[1-9][0-9]*$"});
-    json!({"type":"object","additionalProperties":false,
-        "required":["id","book_id","active"],
-        "properties":{"id":key,"book_id":key,"active":{"type":"boolean"}}})
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HoldReceipt {
+    id: Key<Hold>,
+    book_id: Key<Book>,
+    active: bool,
 }
 
 impl Hold {
-    fn receipt(&self) -> Value {
-        json!({"id":self.id,"book_id":self.book.id(),"active":self.released_at.is_none()})
+    fn receipt(&self) -> HoldReceipt {
+        HoldReceipt {
+            id: self.id,
+            book_id: self.book.id(),
+            active: self.released_at.is_none(),
+        }
     }
 }
 
-async fn place(ctx: Context) -> Result<Response> {
+async fn place(ctx: Context, _: super::Empty) -> Result<dto::Creation<HoldReceipt>> {
     let book = ctx.path_key::<Book>("id")?;
     let mut cmd = ctx.command().await?;
     let reader = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
@@ -79,10 +73,10 @@ async fn place(ctx: Context) -> Result<Response> {
     )
     .await?;
     cmd.commit().await?;
-    Response::json(201, hold.receipt())
+    Ok(dto::Creation::Created(hold.receipt()))
 }
 
-async fn cancel(ctx: Context) -> Result<Response> {
+async fn cancel(ctx: Context, _: super::Empty) -> Result<HoldReceipt> {
     let book = ctx.path_key::<Book>("id")?;
     let id = ctx.path_key::<Hold>("hold")?;
     let mut cmd = ctx.command().await?;
@@ -109,5 +103,5 @@ async fn cancel(ctx: Context) -> Result<Response> {
         .await?;
     }
     cmd.commit().await?;
-    ctx.json(hold.receipt())
+    Ok(hold.receipt())
 }
