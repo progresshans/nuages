@@ -96,13 +96,12 @@ async fn claim(mut view: WriteView<Booking>) -> Result<Saved<Booking>> {
     let user = view.actor().key_for::<User>().ok_or(Error::Forbidden)?;
     let workshop = view.input().text("workshop")?.parse::<Key<Workshop>>()?;
     let code = digest(view.input().text("invite")?);
-    let unused = QuerySet::new(
-        Invite::DIGEST
-            .eq(code)
-            .and(Invite::RECIPIENT.belongs_to(user))
-            .and(Invite::WORKSHOP.belongs_to(workshop))
-            .and(Invite::USED.eq(false)),
-    );
+    let unused = Invite::filter(|i| {
+        i.digest.eq(code)
+            & i.recipient.belongs_to(user)
+            & i.workshop.belongs_to(workshop)
+            & i.used.eq(false)
+    });
     if view
         .update_where(&unused, vec![Invite::USED.set(true)])
         .await?

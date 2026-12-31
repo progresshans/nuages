@@ -158,7 +158,7 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
 
 pub async fn pending(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Queue> {
     let reviewer = Reviewer::check(&mut cmd, org).await?;
-    let query = QuerySet::new(Purchase::APPROVED_BY.is_null()).order_by(|row| row.id.asc());
+    let query = Purchase::pending().order_by(|row| row.id.asc());
     let pending_count = dto::Count::new(cmd.count(&query).await?)?;
     let rows = cmd.page(&query, page, PAGE_SIZE).await?;
     let items = rows
@@ -177,7 +177,7 @@ pub async fn pending(mut cmd: Command, org: Key<Organization>, page: u32) -> Res
 
 pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) -> Result<Review> {
     let reviewer = Reviewer::check(&mut cmd, org).await?;
-    let order = cmd.get(&QuerySet::new(Filter::all()), id).await?;
+    let order = cmd.get(&Purchase::query(), id).await?;
     let review = reviewer.review(&order)?;
     cmd.commit().await?;
     Ok(review)
@@ -193,7 +193,7 @@ pub async fn approve(
     expected: &str,
 ) -> Result<Review> {
     let reviewer = Reviewer::check(cmd, org).await?;
-    let order = cmd.lock(&QuerySet::new(Filter::all()), id).await?;
+    let order = cmd.lock(&Purchase::query(), id).await?;
     if !reviewer.allowed(&order) {
         return Err(Error::Forbidden);
     }
@@ -205,7 +205,7 @@ pub async fn approve(
     }
     let saved = cmd
         .update(
-            &QuerySet::new(Purchase::APPROVED_BY.is_null()),
+            &Purchase::pending(),
             id,
             None,
             vec![
@@ -237,7 +237,7 @@ pub async fn seed_approver(app: &Application, username: &str) -> Result<Key<Orga
         .ok_or(Error::Forbidden)?;
     let mut cmd = app.command(user).await?;
     let org = cmd
-        .lock_one(&QuerySet::new(Organization::SLUG.eq("demo")))
+        .lock_one(&Organization::filter(|org| org.slug.eq("demo")))
         .await?;
     cmd.scope(org.id)?;
     cmd.insert::<Membership>(vec![

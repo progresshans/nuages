@@ -92,6 +92,10 @@ impl PlaceOrder {
 
 #[queryset(Purchase)]
 impl PurchaseQueries {
+    pub(crate) fn pending(self) -> Self {
+        self.filter(|p| p.approved_by.is_null())
+    }
+
     pub(crate) fn owned_by(self, buyer: Ref<User>) -> Self {
         self.filter(|p| p.buyer.eq(buyer))
     }
@@ -187,7 +191,7 @@ pub(crate) async fn reserve(
 
     // Normalization deduplicates and sorts the keys before taking any
     // product locks. Validate every locked snapshot before the stock write.
-    let products = QuerySet::<Product>::new(Filter::all());
+    let products = Product::query();
     let keys = intent
         .quantities
         .keys()
@@ -334,7 +338,7 @@ fn receipt_from<L: Borrow<Line>>(
 }
 
 async fn read_receipt(cmd: &mut Command, order: Purchase) -> Result<Receipt> {
-    let query = QuerySet::new(Line::PURCHASE.belongs_to(order.id));
+    let query = Line::filter(|line| line.purchase.belongs_to(order.id));
     receipt(order, cmd.all(&query).await?)
 }
 
