@@ -805,6 +805,23 @@ pub(super) fn validate_mysql_keys(table: &Table) -> Result<()> {
                         ))
                     })?,
                 Kind::UuidKey | Kind::UuidRef => UUID_LENGTH * 4,
+                Kind::WideDecimal { precision, scale } | Kind::Decimal { precision, scale }
+                    if column.native =>
+                {
+                    // MySQL 8.4 storage-requirements.html: integer and
+                    // fractional digits are packed separately.
+                    let packed = |digits: u8| {
+                        usize::from(digits / 9) * 4 + usize::from(digits % 9).div_ceil(2)
+                    };
+                    let whole = precision.checked_sub(scale).ok_or_else(|| {
+                        Error::Schema(format!("invalid precision for {}.{name}", table.name))
+                    })?;
+                    packed(whole) + packed(scale)
+                }
+                Kind::WideDecimal { precision, .. } => (usize::from(precision) + 1) * 4,
+                Kind::Bool if column.native => 1,
+                Kind::Date if column.native => 3,
+                Kind::LocalTime if column.native => 6,
                 _ => 8,
             };
             width = width.saturating_add(bytes);
