@@ -57,7 +57,8 @@ impl DataMigration {
     ///
     /// Text uses the model parsers and formatters. Integers and decimals
     /// convert by numerical value, rejecting rounding, range errors and NULL
-    /// replacement. Date and timestamp conversions require UTC midnight.
+    /// replacement. WideDecimal moves between native and portable storage
+    /// at the same precision and scale. Date and timestamp conversions require UTC midnight.
     /// Use a separate schema step to require values after the conversion.
     ///
     /// The database plan checks the first pending conversion without writing.
