@@ -5,8 +5,8 @@ use super::{FieldPath, Path, relations, wrap};
 use crate::{
     Error, Result,
     data::{
-        Entity, Field, Filter, Kind, Model, Order, Ordered, Projected,
-        query::{Expr, SortDirection},
+        Entity, Field, Kind, Model, Ordered, Projected,
+        query::{Expr, Filter, Order, SortDirection},
     },
 };
 use std::{marker::PhantomData, sync::Arc};
