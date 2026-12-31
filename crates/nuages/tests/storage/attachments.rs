@@ -12,9 +12,20 @@ mod recovery;
 #[schema(fields(id, title, visible, revision))]
 struct Entry {
     id: UuidKey<Self>,
+    // Interleaving virtual and stored fields must not shift SQL columns.
+    #[file(slot = "documents", max_count = 2, max_bytes = 64, label = "Applications",
+        read = |_, actor| actor.is_some_and(Actor::is_staff),
+        validate = |_, bytes| if bytes.starts_with(b"form") {
+            Ok(())
+        } else {
+            Err(Error::UnsupportedMedia)
+        })]
+    applications: File<Self>,
     title: String,
     visible: bool,
     revision: Revision,
+    #[file(max_bytes = 32, label = "Poster")]
+    poster: File<Self>,
 }
 
 impl Policy for Entry {
@@ -37,20 +48,7 @@ fn entries() -> Resource<Entry> {
     let entries = Resource::new()
         .name("desk.entries")
         .api("/api/entries/")
-        .attachment(
-            Attachment::new("documents", 2, 64, |_, actor| {
-                actor.is_some_and(Actor::is_staff)
-            })
-            .label("Applications")
-            .validate(|_, bytes| {
-                if bytes.starts_with(b"form") {
-                    Ok(())
-                } else {
-                    Err(Error::UnsupportedMedia)
-                }
-            }),
-        )
-        .attachment(Attachment::new("poster", 1, 32, |_, _| true).label("Poster"));
+        .model_media();
     #[cfg(feature = "html")]
     let entries = entries.pages("/entries/");
     entries
@@ -126,6 +124,59 @@ fn reject_ambiguous_authority_and_invalid_limits() -> Result<()> {
 #[tokio::test]
 async fn local_documents() -> Result<()> {
     exercise(None, FileStorage::local(), true).await
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn local_documents_bind_owners_without_consuming_join_columns() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "media.Folder", table = "media_folder")]
+    struct Folder {
+        id: Key<Self>,
+        name: String,
+    }
+    #[derive(Model)]
+    #[model(name = "media.Asset", table = "media_asset")]
+    struct Asset {
+        title: String,
+        #[file(slot = "source", max_bytes = 40)]
+        document: File<Self>,
+        #[column(on_delete = Restrict)]
+        folder: Ref<Folder>,
+        id: UuidKey<Self>,
+        #[cfg(feature = "images")]
+        #[image(options = ImageOptions::default)]
+        picture: Image<Self>,
+        version: Revision,
+    }
+    assert!(Asset::field("document").is_err());
+    assert!(Asset::field("picture").is_err());
+    let site = App::new("Media")
+        .model::<Folder>()
+        .model::<Asset>()
+        .test()
+        .await?;
+    site.scope(async {
+        let folder = Folder::create([Folder::NAME.set("guides".into())]).await?;
+        let asset = Asset::create([
+            Asset::TITLE.set("Setup".into()),
+            Asset::FOLDER.set(Ref::new(folder.id)),
+        ])
+        .await?;
+        assert_eq!(asset.document.owner(), asset.id);
+        let row = nuages::data::assert_queries(1, Asset::with(|a| a.folder).get(asset.id)).await?;
+        assert_eq!(row.folder.name, "guides");
+        assert_eq!(row.title, "Setup");
+        assert_eq!(row.document.owner(), asset.id);
+        assert_eq!(row.document.field().name(), "source");
+        #[cfg(feature = "images")]
+        {
+            assert_eq!(row.picture.owner(), asset.id);
+            assert_eq!(row.picture.field().name(), "picture");
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

@@ -87,6 +87,14 @@ pub struct Event {
     #[column(label = "승인 여부")]
     pub approved: Option<bool>,
     pub version: Revision,
+    #[cfg(feature = "delivery")]
+    #[file(max_bytes = 512 * 1024, label = "공개 포스터",
+        read = |event, actor| event.approved == Some(true) || actor.is_some_and(editor))]
+    pub poster: File<Self>,
+    #[cfg(feature = "delivery")]
+    #[file(max_count = 4, max_bytes = 256 * 1024, label = "신청서 · 편집자 전용",
+        read = |_, actor| actor.is_some_and(editor))]
+    pub applications: File<Self>,
 }
 
 fn editor(actor: &Actor) -> bool {

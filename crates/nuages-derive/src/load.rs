@@ -11,6 +11,7 @@ pub(super) fn expand(
     model: &Ident,
     vis: &Visibility,
     paths: &Paths,
+    media: &[TokenStream],
 ) -> TokenStream {
     let load = quote!(#rt::load);
     let row = format_ident!("__Nuages{}Loaded", model);
@@ -55,9 +56,15 @@ pub(super) fn expand(
             }
         }
     });
+    // Joined data is read in SQL alias order. Save the identifier at
+    // its physical position, then bind every virtual field to that value.
+    let owner = (!media.is_empty()).then(|| quote!(let __nuages_owner;));
     let decoded = paths.fields.iter().map(|(name, ty, ..)| {
-        quote! {
-            #name: <#ty as #rt::Store>::read(__row, #rt::load::alias(__aliases)?)?
+        let value = quote!(<#ty as #rt::Store>::read(__row, #rt::load::alias(__aliases)?)?);
+        if name == "id" && !media.is_empty() {
+            quote!(#name: { __nuages_owner = #value; __nuages_owner })
+        } else {
+            quote!(#name: #value)
         }
     });
     let empty: Vec<_> = slots.iter().map(|_| quote!(#load::Missing)).collect();
@@ -85,7 +92,8 @@ pub(super) fn expand(
                 __row: &#rt::Row,
                 __aliases: &mut ::core::slice::Iter<'_, ::std::string::String>,
             ) -> #rt::Result<Self> {
-                Ok(Self { #(#decoded),* })
+                #owner
+                Ok(Self { #(#decoded,)* #(#media),* })
             }
         }
         impl<#(#parameters: #load::Slot<#model, #slot_ids>),*> #load::Layout<#model>

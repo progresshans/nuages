@@ -41,6 +41,15 @@ pub struct Reservation {
     pub version: Revision,
     #[column(label = "티켓 수령 창구", max_len = 100)]
     pub pickup_desk: Option<String>,
+    #[cfg(feature = "delivery")]
+    #[file(max_count = 3, max_bytes = 64 * 1024,
+        label = "수령 안내 · 확정 메일에 첨부할 UTF-8 텍스트",
+        read = |_, actor| actor.is_some_and(editor), validate_reader = super::delivery::instruction)]
+    pub instructions: File<Self>,
+    #[cfg(feature = "delivery")]
+    #[file(max_count = 2, max_bytes = 256 * 1024, label = "내부 기록 · 메일에서 제외",
+        read = |_, actor| actor.is_some_and(editor))]
+    pub records: File<Self>,
 }
 
 impl Policy for Reservation {
