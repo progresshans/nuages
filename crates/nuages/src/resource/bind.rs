@@ -329,6 +329,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     || (create || (form && columns.is_none())) && f.required_on_create()
                 {
                     errors.push(f.input_error(FieldError::new(name, "required")));
+                } else if create && let Some(error) = f.check_null(name, M::validator(f.name)) {
+                    errors.push(error);
                 }
                 continue;
             };
@@ -356,7 +358,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     match assignment {
                         Ok(change) => values.push(change),
                         Err(Error::Invalid(_)) => {
-                            errors.push(FieldError::new(name, "invalid_value"))
+                            errors.push(f.input_error(FieldError::new(name, "invalid_value")))
                         }
                         Err(error) => return Err(error),
                     }

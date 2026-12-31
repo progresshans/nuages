@@ -1287,11 +1287,13 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     }
     if insert {
         for f in M::FIELDS {
-            if !seen.contains(f.name)
-                && f.required_on_create()
-                && !f.kind.is_key()
-                && f.kind != Kind::Revision
-            {
+            if seen.contains(f.name) {
+                continue;
+            }
+            if let Some(error) = f.check_null(f.name, M::validator(f.name)) {
+                return Err(Error::Validation(vec![error]));
+            }
+            if f.required_on_create() && !f.kind.is_key() && f.kind != Kind::Revision {
                 return Err(Error::Invalid(f.name));
             }
         }
