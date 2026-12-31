@@ -187,7 +187,7 @@ async fn report(view: ListView<Item>) -> Result<Response> {
     let rows = items.page(page).await?;
     let id = rows.items[0]["id"].as_str().unwrap().parse()?;
     lookup(view.objects().stocked(), id).await?;
-    let batch = items.get_many(&[id, id]).await?;
+    let batch = items.get([id, id]).await?;
     assert_eq!(batch[0].as_ref(), Some(&rows.items[0]));
     assert_eq!(batch[0], batch[1]);
     view.json(rows)
@@ -298,7 +298,7 @@ async fn view_starters(ids: &[Key<Item>]) -> Result<()> {
     assert_eq!(first.units, "2");
     assert_eq!(Entry::first().await?, Some(first));
     let request = [ids[3], ids[3], Key::new(9900)?];
-    let (rows, stats) = measure_queries(Entry::get_many(&request)).await;
+    let (rows, stats) = measure_queries(Entry::get(request)).await;
     let rows = rows?;
     assert_eq!((stats.statements, stats.rows_returned), (1, 1));
     assert_eq!(rows[0], rows[1]);
@@ -323,7 +323,7 @@ async fn storage_batches(app: &Application, ids: &[Key<Item>]) -> Result<()> {
     let source = Item::stocked()
         .filter_expr(Item::scope(None))
         .order_by(|c| c.units.asc());
-    let (batch, stats) = measure_queries(app.scope(source.get_many(&request))).await;
+    let (batch, stats) = measure_queries(app.scope(source.get(&request))).await;
     let units = batch?
         .into_iter()
         .map(|v| v.map(|item| item.units))
@@ -331,7 +331,7 @@ async fn storage_batches(app: &Application, ids: &[Key<Item>]) -> Result<()> {
     assert_eq!(units, [Some(3), None, None, Some(2), Some(3), None]);
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
     let fixed = source.select::<Entry>();
-    let selected = assert_queries(1, app.scope(fixed.get_many(&request))).await?;
+    let selected = assert_queries(1, app.scope(fixed.get(request.as_slice()))).await?;
     assert_eq!(selected[0], selected[4]);
     assert_eq!(selected[0].as_ref().unwrap().section, "A");
     assert_eq!(selected[3].as_ref().unwrap().reserve, None);
@@ -346,12 +346,12 @@ async fn storage_batches(app: &Application, ids: &[Key<Item>]) -> Result<()> {
             .map(|n| n.map(|v| v.to_string()))
             .collect::<Vec<_>>()
     );
-    let direct = app.scope(Item::get_many(&request)).await?;
+    let direct = app.scope(Item::get(request.to_vec())).await?;
     assert_eq!(direct[1].as_ref().unwrap().units, 10);
     assert_eq!(direct[2].as_ref().unwrap().units, 0);
     assert!(direct[5].is_none());
     assert!(
-        assert_queries(0, app.scope(fixed.get_many(&[])))
+        assert_queries(0, app.scope(fixed.get([])))
             .await?
             .is_empty()
     );

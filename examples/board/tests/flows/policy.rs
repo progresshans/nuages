@@ -265,7 +265,7 @@ async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<(
     assert_eq!(report.page(1).await?.into_json(), cards);
     assert_eq!(
         tx.resource::<board_app::Article>("board.cards")?
-            .get(id.parse()?)
+            .get(id.parse::<nuages::data::Key<board_app::Article>>()?)
             .await?,
         cards["items"][0]
     );

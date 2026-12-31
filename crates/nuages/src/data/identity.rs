@@ -33,6 +33,7 @@ mod sealed {
 /// ```
 pub trait RecordKey<M: Model>:
     sealed::Key<M>
+    + super::lookup::Keys<M, Shape = super::lookup::Single>
     + Store
     + Copy
     + fmt::Display

@@ -11,6 +11,8 @@ pub use execute::Selected;
 mod decimal;
 pub(crate) mod document;
 mod identity;
+#[doc(hidden)]
+pub mod lookup;
 pub(crate) mod measurement;
 mod migration;
 mod named;
@@ -698,6 +700,14 @@ pub trait Model: Entity + Sized {
     }
 
     selectors::direct_reads!(Self => QuerySet<Self>);
+
+    /// Read one key, or one position per input key, including missing
+    /// and repeated keys. See [QuerySet::get] for examples.
+    fn get<K: lookup::Keys<Self>>(
+        keys: K,
+    ) -> impl Future<Output = Result<lookup::Rows<Self, K, Self>>> + Send {
+        async move { Self::query().get(keys).await }
+    }
 
     /// Look up a batch of keys in input order. Repeats keep their positions
     /// and missing keys yield `None`. See [QuerySet::get_many] for filtered reads.

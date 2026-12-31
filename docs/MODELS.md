@@ -625,32 +625,36 @@ let total = inventory.count().await?;
 
 ### 여러 키를 한 번에 조회하기
 
+`get(id)`는 단일 결과를, `get([id])`는 한 칸짜리 목록을 돌려준다. 정수 키와 UUID 키 모두 모델에 맞는 배열, 슬라이스, 벡터와 배열·벡터의 참조를 받는다. 문자열에서 변환할 때 단건인지 목록인지 모호하면 `let id: Key<Product> = text.parse()?;`처럼 키의 타입을 먼저 지정한다. 명시적인 `get_many(&ids)`도 계속 쓸 수 있다. 트랜잭션의 저수준 `tx.get`과 `tx.get_many`는 그대로 유지한다.
+
 키를 직접 넣어 찾는 `ResourceQuery::get`, `ListView::get`과 `view.objects().get`도 일괄 조회와 같은 ID 선택 권한을 요구한다. 등록된 조회가 ID를 공개하지 않으면 `Forbidden`이다. 해당 행에서만 가려진 ID는 단건 조회에서 `NotFound`, 일괄 조회에서 그 위치의 `None`으로 처리한다. `first`나 목록에서 해당 행을 볼 수 있어도 가려진 키로 결과를 연결하지 않는다. [개별 키와 일괄 조회의 대조](../crates/nuages/tests/storage/resource_reads.rs)
 
-[Supply 직원의 재고 확인](../examples/supply/src/stock_check.rs)은 스캔한 순서대로 같은 상품을 여러 번 요청할 수 있다. `get_many`는 요청한 키가 있는 위치에 공개 결과를 놓는다. 아래 예시는 앞의 `STOCK`과 `Product`를 사용한다.
+[Supply 직원의 재고 확인](../examples/supply/src/stock_check.rs)은 스캔한 순서대로 같은 상품을 여러 번 요청할 수 있다. `get`은 요청한 키가 있는 위치에 공개 결과를 놓는다. 아래 예시는 앞의 `STOCK`과 `Product`를 사용한다.
 
 ```rust
 let mut report = ctx.snapshot().await?;
 let mut products = STOCK.read(&mut report)?;
 let a = Key::<Product>::new(1)?;
 let b = Key::<Product>::new(2)?;
-let rows = products.get_many(&[b, a, b]).await?;
+let first = products.get(a).await?;
+let rows = products.get([b, a, b]).await?;
+assert_eq!(rows[1].as_ref(), Some(&first));
 assert_eq!(rows[0], rows[2]);
 report.commit().await?;
 ```
 
 | 출발점 | 입력한 키와 같은 길이로 받는 값 |
 | --- | --- |
-| `Product::get_many(&ids)`, `query.get_many(&ids)`, `tx.get_many(&query, &ids)` | `Vec<Option<Product>>`. 저장 전용 모델에 한한다. |
-| `query.select::<Card>().get_many(&ids)` | `Vec<Option<Card>>`. 평면 결과가 필요한 열에 내부 식별 키를 더해 읽는다. |
-| `items.get_many(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |
-| `items.select::<Scan>().get_many(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)처럼 결과 모양이 일정할 때 `Vec<Option<Scan>>`을 받는다. |
+| `Product::get(&ids)`, `query.get(&ids)`, `tx.get_many(&query, &ids)` | `Vec<Option<Product>>`. 저장 전용 모델에 한한다. |
+| `query.select::<Card>().get(&ids)` | `Vec<Option<Card>>`. 평면 결과가 필요한 열에 내부 식별 키를 더해 읽는다. |
+| `items.get(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |
+| `items.select::<Scan>().get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)처럼 결과 모양이 일정할 때 `Vec<Option<Scan>>`을 받는다. |
 
 조회한 행이 한 건이어야 하면 `one().await?`를 사용한다. 허용된 행이 없으면 `NotFound`, 두 건 이상이면 `MultipleObjects`다. 순서상 첫 결과만 필요하면 `first().await?`를 사용한다. 명시적인 키 조회, 고정 열을 선택한 결과와 권한이 적용된 동적 결과 모두 [기존 필터를 유지](../crates/nuages/tests/storage/resource_reads/first.rs)한다.
 
-- [등록한 리소스](../crates/nuages/src/resource/report.rs)와 `view.objects().get_many(&ids)`의 결과는 `Vec<Option<Value>>`다. 입력의 순서와 중복을 보존하며, 없는 키·범위 밖의 키·행별로 가려진 키는 모두 `None`이다. 공개 스키마나 호출자의 권한이 ID 자체를 공개하지 않으면 요청 전체를 `Forbidden`으로 거부한다. 조직 선택과 부모 확인도 기존 조회와 같다.
+- [등록한 리소스](../crates/nuages/src/resource/report.rs)와 `view.objects().get(&ids)`의 결과는 `Vec<Option<Value>>`다. 입력의 순서와 중복을 보존하며, 없는 키·범위 밖의 키·행별로 가려진 키는 모두 `None`이다. 공개 스키마나 호출자의 권한이 ID 자체를 공개하지 않으면 요청 전체를 `Forbidden`으로 거부한다. 조직 선택과 부모 확인도 기존 조회와 같다.
 - [조회 실행](../crates/nuages/src/resource/nested.rs)은 중복을 제거한 뒤 조건과 페이지용 바인딩을 제외한 여유에 맞춰 키를 나눈다. 한 묶음을 읽을 때는 일반 목록의 페이지 크기를 적용하지 않는다. 외부 입력으로 받을 목록의 크기는 각 엔드포인트에서 판단한다. 같은 키의 여러 위치를 복원할 때 모델이나 투영 타입에 `Clone`을 요구하지 않는다. 여러 관계의 결과는 같은 연결에서 관계별로 모아 읽는다. 내부 조인에 키를 사용하더라도 이를 공개 필드에 추가하지 않는다.
-- [직렬 조회와 대조](../crates/nuages/tests/storage/reports/resource.rs)한 예시에서 서로 다른 상품 4건, 중복 1건과 없는 키 1건은 `get`을 각각 호출하면 SQL 6회·반환 5행, `get_many`로는 SQL 1회·반환 4행이다. 조직·부모 확인이나 [중첩 읽기](../crates/nuages/tests/storage/nested_reads.rs)의 추가 조회는 별도로 센다.
+- [직렬 조회와 대조](../crates/nuages/tests/storage/reports/resource.rs)한 예시에서 서로 다른 상품 4건, 중복 1건과 없는 키 1건은 `get`을 각각 호출하면 SQL 6회·반환 5행, `get(&ids)`로는 SQL 1회·반환 4행이다. 조직·부모 확인이나 [중첩 읽기](../crates/nuages/tests/storage/nested_reads.rs)의 추가 조회는 별도로 센다.
 - 여러 SQL의 결과가 같은 시점을 반영해야 하면 스냅샷을 사용한다. `view.objects()`에서는 해당 요청의 스냅샷을 사용한다. SQL 묶음 크기와 별개로 모든 결과를 메모리에 보관하므로 긴 전체 목록은 페이지나 `stream`으로 읽는다.
 
 #### 등록한 크기 안에서 페이지 선택하기

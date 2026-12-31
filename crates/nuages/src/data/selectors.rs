@@ -198,7 +198,7 @@ macro_rules! aggregate_selector {
     };
 }
 // Model and single-source result starters always build the same unbound
-// plan. Batch lookup and cursors keep their distinct projection bounds.
+// plan. Key lookups and cursors keep their distinct projection bounds.
 macro_rules! direct_reads {
     ($model:ty => $plan:ty) => {
         /// Start a bounded query, including a direct await with no lookahead.
@@ -209,13 +209,6 @@ macro_rules! direct_reads {
         /// Skip rows in the same deterministic order used by this result.
         fn offset(count: u32) -> $crate::data::BoundedRows<$model, $plan> {
             Self::query().offset(count)
-        }
-
-        /// Read a single result by primary key.
-        fn get(
-            id: <$model as $crate::data::Model>::Id,
-        ) -> impl Future<Output = $crate::Result<Self>> + Send {
-            async move { Self::query().get(id).await }
         }
 
         /// Require exactly one match, distinguishing absence from duplicates.
