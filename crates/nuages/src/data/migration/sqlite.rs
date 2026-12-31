@@ -241,7 +241,7 @@ fn rebuild(
         violation: Some(format!("failed row verification on {original}")),
     });
     // A database with only UUID keys has no sqlite_sequence at all.
-    if table.column("id")?.kind == crate::data::Kind::Key {
+    if table.generated_integer_id() {
         // Preserve the issuance high-water mark even when the table is empty.
         script.push(Statement::bind(
             "INSERT INTO main.sqlite_sequence(name,seq)

@@ -23,7 +23,11 @@ struct Inquiry {
     subject: String,
     #[column(label = "문의 내용", multiline, max_len = 2000)]
     message: String,
-    #[column(label = "답변받을 연락처", max_len = 160)]
+    #[column(
+        label = "답변받을 연락처",
+        max_len = 160,
+        help = "답변이 필요할 때만 연락처를 적으세요."
+    )]
     contact: Option<String>,
     #[column(auto_now_add)]
     received_at: UtcDateTime,
@@ -45,11 +49,7 @@ pub(super) fn register(app: App) -> App {
         (
             q.subject.input(required_text),
             q.message.input(required_text),
-            q.contact.input(|i| {
-                i.trim()
-                    .empty_as_null()
-                    .help("답변이 필요할 때만 연락처를 적으세요.")
-            }),
+            q.contact.input(|i| i.trim().empty_as_null()),
         )
     });
     // Allow for percent-encoded UTF-8 on the HTML form as well as JSON.

@@ -89,10 +89,13 @@ impl<'conn> Historical<'conn> {
         if !self.models.iter().any(|name| name == label) {
             return Err(Error::Forbidden);
         }
-        self.schema
+        let table = self
+            .schema
             .models
             .get(label)
-            .ok_or_else(|| Error::Schema(format!("unknown historical model {label}")))
+            .ok_or_else(|| Error::Schema(format!("unknown historical model {label}")))?;
+        table.scalar_id()?;
+        Ok(table)
     }
 
     /// Resolve a declared model label to the table used by this migration.
@@ -104,6 +107,7 @@ impl<'conn> Historical<'conn> {
         let table = self.model(label)?;
         let c = table.column(column)?;
         let default = match &c.literal_default {
+            Some(LiteralDefault::Now) => None,
             Some(LiteralDefault::Integer(n)) => Some(HistoricalValue::Integer(*n)),
             Some(LiteralDefault::Text(s)) => Some(HistoricalValue::Text(s.clone())),
             None if c.kind == Kind::Revision => Some(HistoricalValue::Revision(Revision::INITIAL)),

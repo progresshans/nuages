@@ -224,7 +224,7 @@ pub(super) fn compile_checks(
     remove: &[CheckExpr],
 ) -> Result<Step> {
     let mut alter = Alter {
-        auto_increment: table.column("id")?.kind == Kind::Key,
+        auto_increment: table.generated_integer_id(),
         ..Alter::default()
     };
     for rule in remove {
@@ -293,7 +293,7 @@ pub(super) fn compile(
 ) -> Result<Step> {
     validate_mysql_keys(after)?;
     let mut alter = Alter {
-        auto_increment: after.column("id")?.kind == Kind::Key,
+        auto_increment: after.generated_integer_id(),
         ..Alter::default()
     };
     for (adding, keys) in [(false, remove), (true, add)] {

@@ -73,6 +73,7 @@ const POSTGRES: Queries = Queries {
                 WHEN 'pg_catalog.json'::regtype THEN 'json'
                 WHEN 'pg_catalog.jsonb'::regtype THEN 'jsonb'
                 WHEN 'pg_catalog.uuid'::regtype THEN 'uuid'
+                WHEN 'pg_catalog.float8'::regtype THEN 'double'
                 WHEN 'pg_catalog.bytea'::regtype THEN 'bytea'
                 WHEN 'pg_catalog.text[]'::regtype THEN 'text[]'
                 WHEN 'pg_catalog.int4[]'::regtype THEN 'integer[]'

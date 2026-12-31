@@ -6,6 +6,33 @@ use crate::{
     db::{self, Dialect, Pool},
 };
 
+#[test]
+fn explicit_upgrades_cannot_rewrite_a_tuple_identity() -> Result<()> {
+    macro_rules! record {
+        ($model:ident, $size:literal) => {
+            #[derive(Model)]
+            #[model(name = "store.Local", table = "store_local", primary_key(region, slot))]
+            struct $model {
+                #[column(max_len = $size)]
+                region: String,
+                slot: i64,
+            }
+        };
+    }
+    record!(Prior, 8);
+    record!(Changed, 24);
+    let root = tempfile::tempdir()?;
+    let initial = Migrations::new(root.path()).composite::<Prior>();
+    let first = initial.make()?.unwrap();
+    let original = std::fs::read(&first)?;
+    let changed = Migrations::new(root.path()).composite::<Changed>();
+    let widen = changed.widen("store.Local", "region")?;
+    assert!(matches!(changed.make_with(&[widen]), Err(Error::Schema(_))));
+    assert_eq!(std::fs::read(first)?, original);
+    assert!(initial.make()?.is_none());
+    Ok(())
+}
+
 #[derive(Model)]
 #[model(name = "test.Organization", table = "fixture_org")]
 struct Organization {

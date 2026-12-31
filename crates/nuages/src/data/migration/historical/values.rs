@@ -17,6 +17,8 @@ pub enum HistoricalValue {
     Key(ObjectId),
     Text(String),
     Integer(i64),
+    Binary(Vec<u8>),
+    Float(f64),
     Bool(bool),
     Date(Date),
     LocalTime(LocalTime),
@@ -53,6 +55,8 @@ impl HistoricalValue {
                         .normalize(value.clone(), false)
                         .is_ok_and(|v| &v == value)
             }
+            (Kind::Binary, Self::Binary(_)) => true,
+            (Kind::Float, Self::Float(v)) => v.is_finite(),
             (Kind::Text, Self::Text(s)) => {
                 !s.contains('\0') && column.max_len.is_none_or(|max| s.chars().count() <= max)
             }
@@ -118,6 +122,10 @@ impl HistoricalValue {
                 {
                     sql.push_bind(None::<String>)
                 }
+                Self::Null if column.kind == Kind::Binary => sql.push_bind(None::<Vec<u8>>),
+                Self::Null if column.kind == Kind::Float => sql.push_bind(None::<f64>),
+                Self::Binary(bytes) => sql.push_bind(bytes.as_slice()),
+                Self::Float(v) => sql.push_bind(*v),
                 Self::Null => sql.push_bind(None::<i64>),
                 Self::Key(ObjectId::Integer(key)) => sql.push_bind(key.get()),
                 Self::Key(ObjectId::Uuid(key)) => sql.push_bind(key.to_string()),
@@ -160,6 +168,8 @@ impl HistoricalValue {
                     precision,
                     scale,
                 },
+                Kind::Binary => Self::Binary(row.try_get(position)?),
+                Kind::Float => Self::Float(row.try_get(position)?),
                 Kind::Document => Self::Document(row.try_get::<String>(position)?.parse()?),
                 Kind::Pg(kind) => Self::Pg {
                     kind,

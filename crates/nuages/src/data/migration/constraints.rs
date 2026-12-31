@@ -31,6 +31,8 @@ pub struct ConstraintPlan {
 pub struct ModelConstraints {
     pub table: String,
     pub primary_key: String,
+    /// Physical members in key order. A scalar identity has one member.
+    pub primary_columns: Vec<String>,
     pub not_null: Vec<String>,
     pub max_lengths: BTreeMap<String, usize>,
     pub minimums: BTreeMap<String, i64>,
@@ -96,7 +98,16 @@ impl Migrations {
                 model.clone(),
                 ModelConstraints {
                     table: table.name.clone(),
-                    primary_key: "id".into(),
+                    primary_key: if table.primary.is_empty() {
+                        "id".into()
+                    } else {
+                        format!("({})", table.primary.join(", "))
+                    },
+                    primary_columns: if table.primary.is_empty() {
+                        vec!["id".into()]
+                    } else {
+                        table.primary.clone()
+                    },
                     not_null: table
                         .columns
                         .iter()
@@ -181,6 +192,23 @@ impl ConstraintPlan {
                 missing.push(format!("{}: missing table", expected.table));
                 continue;
             };
+            let mut actual = table
+                .columns
+                .iter()
+                .filter_map(|c| c.primary_key.map(|p| (p, &c.name)))
+                .collect::<Vec<_>>();
+            actual.sort_unstable_by_key(|(p, _)| *p);
+            if actual
+                .iter()
+                .map(|(_, name)| *name)
+                .ne(expected.primary_columns.iter())
+            {
+                missing.push(format!(
+                    "{}: primary key mismatch ({})",
+                    expected.table,
+                    expected.primary_columns.join(", ")
+                ));
+            }
             // Identity and key columns are necessary but insufficient.
             // The complete journal check below verifies the predicate via
             // sqlite_schema or PostgreSQL's pg_get_indexdef fingerprint.

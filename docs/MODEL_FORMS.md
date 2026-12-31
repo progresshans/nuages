@@ -2,6 +2,59 @@
 
 [모델과 폼](MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기) · [등록 요청](API.md) · [추가 입력과 검증](../crates/nuages/tests/storage/forms/fields.rs)
 
+## 모델 규칙 공유
+
+```rust
+fn pairs(value: &u16) -> std::result::Result<(), &'static str> {
+    if value % 2 == 0 { Ok(()) } else { Err("pairs") }
+}
+
+#[derive(Model)]
+#[model(name = "desk.Settings", table = "form_settings")]
+#[schema(fields(id, caption, note, seats, internal))]
+struct Settings {
+    id: Key<Self>,
+    #[column(blank, help = "빈 문자열도 저장할 수 있습니다.")]
+    caption: String,
+    #[column(blank = false)]
+    note: Option<String>,
+    #[column(validate = pairs, error_messages(pairs = "짝수로 입력하세요."))]
+    seats: u16,
+    #[column(editable = false, default = "system")]
+    internal: String,
+}
+```
+
+- `blank`는 명시한 빈 문자열을 입력으로 받는다. 생략 시 기존 값 유지, 생성 시 필수 여부와 구분한다. `Option`은 SQL NULL 허용 여부다. 기본 규칙은 비어 있는 필수 문자열을 거절하고 nullable 문자열의 빈 값과 NULL을 구분한다. `blank = false`는 nullable 값의 빈 문자열도 거절한다. URL·선택지 등 형식 검사도 통과해야 한다.
+- `editable = false`는 자동 입력에서 제외한다. 조회 권한과 별개다. 필수 열은 저장 시 채울 기본값 또는 전용 생성 동작이 필요하다. `help`는 폼·리소스·직원 화면에서 재사용하며 용도별 설명을 우선한다. [Agenda의 연락처](../examples/agenda/src/inquiries.rs)에서 예를 볼 수 있다.
+- `validate`는 타입이 지정된 값에 대해 정적 오류 코드를 돌려주는 순수 함수다. 직접 쓰기와 입력 검사 모두에서 호출할 수 있으므로 DB 접속·메일 발송 등 부수 효과를 넣지 않는다. 폼에서 받은 값은 저장 시에도 확인한다. 임의의 SQL 식으로 이 검사를 우회할 수 없으며 DB 제약으로 보장할 규칙은 CHECK도 사용한다.
+- `error_messages`는 코드별 기본 설명을 지정한다. API는 오류 코드와 경로를 유지하고 설명을 `params.message`로 내보낸다. 화면은 해당 언어에서 번역한 문구를 우선한다. [동일 값의 입력과 직접 갱신](../crates/nuages/tests/storage/forms/fields.rs)을 비교한다. 표시·검증 설정은 저장 이력에 포함하지 않는다.
+
+## 날짜 기준 중복 검사
+
+```rust
+#[derive(Model)]
+#[model(name = "journal.Post", table = "journal_post")]
+struct Post {
+    id: Key<Self>,
+    #[column(unique_for_date = published)]
+    title: String,
+    #[column(unique_for_month = published)]
+    series: Option<String>,
+    #[column(unique_for_year = published)]
+    edition: i32,
+    published: UtcDateTime,
+}
+```
+
+날짜 또는 UTC 시각을 기준으로 문자열·정수의 중복을 확인한다. 날짜는 연월일, 월은 연도에 관계없이 월 번호, 연도는 달력 연도를 비교한다. 값이나 날짜가 NULL이면 건너뛴다. 같은 행을 제외하고 변경한 값 또는 날짜에 대해서만 비교한다.
+
+직원·API·HTML의 리소스 저장은 접근이 허용된 대상 안에서 같은 트랜잭션으로 검사한다. 중복이면 422를 반환하며 변경을 취소한다. 현재 사용자에게 숨겨진 필드나 행별 가림이 필요한 입력은 중복 조회로 우회하지 않는다. 일반 저장 모델에서는 `atomic` 안에서 생성·수정한 결과에 `row.validate_unique_periods().await?`를 호출할 수 있다. [생성·수정과 서비스에서의 실패 처리](../crates/nuages/tests/storage/forms/periods.rs)
+
+이 규칙은 [Django의 날짜별 검증](https://docs.djangoproject.com/en/6.1/ref/models/fields/#unique-for-date)처럼 동시 요청을 직렬화하는 DB 제약을 설치하지 않는다. 각 트랜잭션에 보이는 행을 검사하므로 업무에서 반드시 유일해야 하면 기간 키를 모델에 두고 데이터베이스의 복합 고유 제약으로 보장한다. 조건부 일괄 변경과 직접 SQL에 자동 적용하지 않는다.
+
+복합 기본 키를 가진 저장 모델에서는 `unique_for_date`, `unique_for_month`, `unique_for_year`를 선언할 수 없다. 이 검증은 단일 객체 키를 기준으로 현재 행을 제외한다. 여러 열이 한 행을 식별한다면 필요한 기간을 별도 열로 저장하고 업무 조건에 맞는 `unique(...)` 제약을 선언한다.
+
 ## 입력받을 열 고르기
 
 ```rust

@@ -297,6 +297,10 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
         Kind::UuidRef | Kind::UuidKey => uuid(),
         Kind::Document => json!({"description":"A JSON document, including JSON null."}),
         Kind::Pg(pg) => pg.wire_schema(),
+        Kind::Float => json!({"type":"number", "format":"double"}),
+        Kind::Binary => {
+            json!({"type":"string","pattern":"^(?:[0-9a-f]{2})*$", "x-binary-encoding":"hex"})
+        }
         Kind::Bool => json!({"type":"boolean"}),
         Kind::Integer => {
             json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","format":"int64-decimal"})
@@ -390,7 +394,7 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
             // Resource and form binding both reject embedded NULs, even
             // for otherwise optional or nullable text.
             result["not"] = json!({"type":"string","pattern":r"\u0000"});
-            if !field.nullable {
+            if !field.allows_blank() {
                 result["minLength"] = 1.into();
             }
         }

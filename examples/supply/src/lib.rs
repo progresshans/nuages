@@ -3,6 +3,7 @@ mod demand;
 mod inventory;
 mod purchasing;
 mod restock;
+mod shelves;
 mod stock_check;
 
 use nuages::prelude::*;
@@ -72,5 +73,5 @@ fn build(share_report: bool) -> App {
             })
             .paged(),
         );
-    inventory::movements::register(app)
+    shelves::register(inventory::movements::register(app))
 }

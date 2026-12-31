@@ -2,6 +2,28 @@
 
 [모델과 ORM](MODELS.md) · [웹 입력](WEB.md) · [스키마 변경](DATABASES.md)
 
+## 생략한 값 채우기
+
+```rust
+#[derive(Model)]
+#[model(name = "archive.Entry", table = "archive_entry")]
+struct Entry {
+    id: Key<Self>,
+    #[column(default = 0)]
+    count: i64,
+    #[column(default_fn = Uuid::new_v4, max_len = 36)]
+    reference: Uuid,
+    #[column(db_default = now())]
+    issued: UtcDateTime,
+}
+```
+
+- `default`는 상수다. `default_fn`은 인자 없이 필드 타입 또는 `nuages::Result<T>`를 반환한다. ORM이 생성할 후보 행에서 해당 필드를 생략했을 때만 호출한다. [Supply의 재고 이동](../examples/supply/src/inventory/movements.rs)처럼 기록 시각을 직접 지정할 수도 있다. 명시적으로 전달한 NULL을 바꾸지 않는다.
+- 함수는 이력, 문서 생성, 조회나 수정에서 실행하지 않는다. INSERT가 충돌하거나 트랜잭션이 취소될 수 있으므로 전송·결제 같은 동작을 넣지 않는다. 충돌 갱신에서 생략한 필드는 기존 값을 유지하고 명시한 필드만 바꾼다. MySQL은 함수 기본값이 있는 충돌 처리에서 행 단위 경로를 사용한다.
+- `db_default = now()`는 UTC 시각을 DB에서 정한다. SQL로 직접 넣은 행에도 적용한다. SQLite는 밀리초, 서버 DB는 마이크로초 단위다. 일반 표현과 서버의 `native` 시각 모두 지원한다. `auto_now_add`와 달리 직접 지정한 값을 받을 수 있다. 입력을 막으려면 `editable = false`를 사용한다.
+- [복합 기본 키가 있는 저장 모델](MODELS.md#여러-열을-기본-키로-쓰는-저장-모델)도 일반 열에 상수·함수·DB 기본값과 `check`를 사용할 수 있다. 기본 키의 모든 구성 값은 직접 전달한다. [창고 선반 검사](../crates/nuages/tests/storage/query_flow/composite.rs)는 함수로 정한 값과 명시한 NULL을 구분하고, 변경 시 저장 시각과 기존 값을 유지한다.
+- 기존 시각 열에는 `Upgrade::literal_default::<Entry>("issued")`를 사용한다. 과거 데이터에 대한 값 채우기는 별도 결정이다. [기존 값 보존](../crates/nuages/tests/storage/defaults.rs)과 [충돌·일괄 삽입](../crates/nuages/tests/storage/query_flow/automatic.rs)을 함께 확인한다.
+
 ## 생성 시각과 수정 시각
 
 ```rust
@@ -31,6 +53,25 @@ struct Entry {
 애플리케이션의 저장 시각이므로 직접 SQL이나 DB의 외래키 동작에는 자동으로 적용되지 않는다. 과거 영수증에 적힌 시각처럼 사용자가 값을 지정해야 하는 필드는 일반 `UtcDateTime`을 사용한다. 자동 시각에는 NULL 허용이나 별도 기본값을 선언하지 않는다.
 
 이미 있는 필수 `UtcDateTime`에 옵션을 추가해도 테이블과 기존 이력 지문은 그대로다. 필수 열을 새로 추가한다면 기존 데이터에 어떤 시각을 부여할지 결정하고 단계별로 이전한다. [Agenda 문의](../examples/agenda/src/inquiries.rs)는 재제출을 판별하는 입력과 서버가 기록하는 시각을 분리한다. [구버전 행과 보호된 입력](../crates/nuages/tests/storage/defaults.rs) · [일괄 쓰기와 충돌 갱신](../crates/nuages/tests/storage/query_flow/automatic.rs)
+
+## 부동소수점과 바이트
+
+```rust
+#[derive(Model)]
+#[model(name = "sensor.Sample", table = "sensor_sample")]
+#[schema(fields(id, reading, packet))]
+struct Sample {
+    id: Key<Self>,
+    reading: f64,
+    packet: Option<Binary>,
+}
+```
+
+`reading`은 JSON 숫자와 HTML 숫자 입력을 받아 SQLite REAL, PostgreSQL DOUBLE PRECISION, MySQL DOUBLE에 저장한다. 유한한 값만 허용하고 양수·음수 0은 같은 값으로 비교한다. 측정값과 금액의 오차 요구가 다르다. 정확한 계산은 고정소수점 타입을 쓴다.
+
+`Binary::new([0, 255])`는 실제 바이트를 BLOB, BYTEA, LONGBLOB으로 저장한다. 노출할 때 스키마에 명시한다. 문자열 `"00ff"`로 전송하고 빈 바이트 `""`와 SQL NULL을 구분한다. 바이트열 자체에 대한 이식 가능한 인덱스나 고유 키를 제공하지 않는다. 파일 수명 주기와 다운로드 권한이 필요한 경우에는 [첨부 저장소](FILES.md)를 사용한다.
+
+[세 DB에서 실행할 검사](../crates/nuages/tests/storage/query_flow/physical.rs)는 정렬, 0, 자리 표시자, 범위 밖 숫자, NUL을 포함한 바이트와 빈 값에 같은 계약을 사용한다. 기존 테이블 초안은 64비트 실수로 확인할 수 있는 열만 f64로 선택한다. PostgreSQL REAL은 별도의 단정밀도 타입이다.
 
 ## 정수의 범위와 저장 열
 
@@ -101,9 +142,9 @@ HTML 편집기와 모델 폼은 위 JSON을 텍스트로 받는다. 배열이나
 | 필요한 값 | 현재 쓰는 방식 | 별도 설계할 부분 |
 |---|---|---|
 | 정수·금액 | 정수 폭과 `min`·`max`를 지정한다. 고정소수점은 `Decimal`과 통화 코드를 쓴다. | 부동소수점은 비유한 값, 비교·커서·외부 표현을 별도로 정한다. |
-| 날짜·시간 | `Date`, `LocalTime`, `UtcDateTime`과 생성·수정 시각을 지원한다. | 앱에서 정한 고정 길이 시간차에는 마이크로초 단위의 [정수 래퍼](MODELS.md#사용자-정의-필드와-조회-조건)를 쓸 수 있다. 달력 간격과 일반적인 기간 산술은 포함하지 않는다. |
+| 날짜·시간 | `Date`, `LocalTime`, `UtcDateTime`과 생성·수정 시각을 지원한다. | 고정 길이 시간차에는 마이크로초 단위의 [TimeDelta](TEXT_FIELDS.md#기본-타입을-선택할-때)를 쓴다. 달력 간격과 일반적인 기간 산술은 포함하지 않는다. |
 | 문자열과 열거형 | [공통 필드 규칙](TEXT_FIELDS.md)으로 정규화, 이메일·HTTP(S) 주소·슬러그, 표시 이름과 저장값을 나눈다. | 정규화 규칙을 추가하기 전에 예전 값의 유효성과 고유 값 충돌을 확인한다. |
-| 생성 기본값 | 상수와 자동 시각은 필드에 둔다. 사용자나 주문에 따라 달라지는 값은 서비스에서 지정한다. | 임의의 함수를 마이그레이션에서 재실행하지 않는다. 재시도와 충돌 갱신이 있는 서비스에서는 이미 처리한 요청을 확인한 뒤 새 값을 선택한다. |
-| 문서·파일·관계 | JSON 문서는 [저장·경로 규칙](DATABASES.md)을, 문서 `File<Self>`와 대표 이미지 `Image<Self>`는 키와 첨부 이름을 담는 [가상 필드](FILES.md#모델에서-파일과-이미지를-선언하기)다. 파일 읽기와 변경은 리소스에서 권한을 확인한다. 일대일은 고유 참조, 다대다는 명시한 연결 모델을 쓴다. | 복합 고유 제약과 복합 기본 키를 구분한다. 범용 복합 기본 키는 현재 정수·UUID 식별자 계약에 포함하지 않는다. |
+| 생성 기본값 | 상수·함수·DB 기본값과 자동 시각을 구분한다. 사용자나 주문에 따라 달라지는 값은 서비스에서 지정한다. | 임의의 함수를 마이그레이션에서 재실행하지 않는다. 재시도와 충돌 갱신이 있는 서비스에서는 이미 처리한 요청을 확인한 뒤 새 값을 선택한다. |
+| 문서·파일·관계 | JSON 문서는 [저장·경로 규칙](DATABASES.md)을, 문서 `File<Self>`와 대표 이미지 `Image<Self>`는 키와 첨부 이름을 담는 [가상 필드](FILES.md#모델에서-파일과-이미지를-선언하기)다. 파일 읽기와 변경은 리소스에서 권한을 확인한다. 일대일은 `OneToOne`을 쓰고 다대다는 단순한 연결 모델을 자동으로 생성하거나 업무 속성이 있는 중간 모델을 지정한다. | 직접 저장 모델은 여러 열로 한 행을 식별할 수 있다. 리소스와 관리자를 사용할 때는 정수·UUID 키와 업무용 복합 고유 제약을 함께 쓴다. |
 
 `#[derive(ModelField)]`는 내부 스칼라의 저장 표현을 재사용한다. 물리적인 열 타입을 바꾸려면 기존 데이터를 보존하는 별도 마이그레이션을 작성한다.

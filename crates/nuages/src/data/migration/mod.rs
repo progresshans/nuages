@@ -202,6 +202,11 @@ impl Migrations {
         migrations
     }
 
+    pub fn composite<M: super::CompositeModel>(mut self) -> Self {
+        self.models.push((M::NAME, Table::from_composite::<M>));
+        self
+    }
+
     // The application registry has already expanded all implicit links.
     pub(crate) fn model_only<M: Model>(mut self) -> Self {
         self.models.push((M::NAME, Table::from_model::<M>));

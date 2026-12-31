@@ -107,6 +107,14 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 
 일반 조회와 리소스에는 타입이 지정된 키를 넘긴다. 정책을 적용한 운영 도구에서는 `app.audit_key("agenda.reservations", reservation.id).await?`로 원래 키를 사용한다. 기존 `audit(resource, id)`는 양의 정수만 받는다. UUID 기본 키 테이블도 새 설치, 일반 선택 열 추가, [명시적 일반 열 변경](../crates/nuages/src/data/migration/uuid_tests/edits.rs), 인덱스와 모델 단위 고유 제약의 변경·역적용을 지원한다. 기존 행이나 참조의 키는 교체하지 않는다.
 
+#### 복합 기본 키와 데이터 보존
+
+[`primary_key(warehouse, bin)`](MODELS.md#여러-열을-기본-키로-쓰는-저장-모델)은 SQLite·PostgreSQL·MySQL에서 같은 순서의 `PRIMARY KEY (warehouse, bin)` 제약을 만든다. 별도 `id`를 발급하지 않는다. 기존 단일 키 모델의 이력에는 새 기본 키 목록을 쓰지 않으므로 이미 적용한 파일과 지문을 유지한다. `constraint_plan`과 `verified_constraints`의 `primary_columns`는 열 이름을 물리 키 순서대로 제공한다. 실제 설치 상태는 후자에서 확인한다.
+
+기본 키는 서로 다른 필수 열 두 개 이상으로 구성한다. 키는 값이 자동으로 바뀌지 않는 타입을 선택하고 MySQL의 문자열 키에는 전체 길이가 InnoDB 색인에 맞는 `max_len`을 지정한다. [변경 검사](../crates/nuages/tests/storage/query_flow/composite.rs)는 기존 행에 선택 열을 추가하고 재시작한 뒤 같은 키가 여전히 같은 행을 가리키는지 확인한다. 키 구성·순서나 키 열 정의를 바꾸는 작업은 일반 열 추가로 추정하지 않는다. 새 테이블에 복사하고 대조한 다음 호출자를 이전한다.
+
+복합 기본 키가 있는 모델에서 일반 모델을 가리키는 참조를 둘 수 있다. 반대로 하나의 `Ref<T>`나 `UuidRef<T>`로 복합 기본 키를 가리킬 수 없다. 기존 단일 `ObjectId`를 입력받는 이력 행 처리, 기준점 등록, 중단 후 이어 쓰는 데이터 이전과 삭제 영향 추적에는 이 모델을 사용하지 않는다.
+
 #### 날짜와 시각
 
 [공연 시간표](../examples/agenda/src/performances.rs)의 `day: Date`는 0001-01-01부터 9999-12-31까지의 날짜다. `doors_at: LocalTime`은 시간대가 없는 시각이다. `17:50`, `17:50:00`과 소수 초를 1~6자리로 입력할 수 있다. `starts_at: Option<UtcDateTime>`에는 초와 UTC 오프셋이 필요하다. `2028-02-29T18:30:00.123456+09:00`을 저장하면 `2028-02-29T09:30:00.123456Z`로 읽힌다. 윤초, 7자리 이상 소수 초와 범위를 벗어난 날짜는 거부한다. 잘못된 값은 폼과 JSON에서 해당 필드 오류로 돌려준다.

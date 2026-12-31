@@ -127,6 +127,7 @@ pub struct Input {
     repeated: bool,
     source: Option<(&'static Field, InputUse)>,
     text_rule: Option<TextRule>,
+    validator: Option<crate::data::FieldValidator>,
     pub(crate) field: Field,
     required: bool,
     trim: bool,
@@ -138,6 +139,14 @@ pub struct Input {
     non_negative: bool,
     confirm: Option<&'static str>,
 }
+pub(crate) fn float_input(field: &Field, text: &str) -> std::result::Result<Value, FieldError> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(Value::from)
+        .ok_or_else(|| FieldError::new(field.name, "invalid_value"))
+}
+
 impl Input {
     fn new(name: &'static str, kind: Kind) -> Self {
         Self {
@@ -145,6 +154,7 @@ impl Input {
             repeated: false,
             source: None,
             text_rule: None,
+            validator: None,
             field: Field {
                 readable: true,
                 create: true,
@@ -194,6 +204,10 @@ impl Input {
         let mut input = Self::new(source.name, source.kind);
         input.source = Some((source, usage));
         input.text_rule = M::text_rule(source.name);
+        input.validator = M::validator(source.name);
+        input.field.blank = source.blank;
+        input.field.error_messages = source.error_messages;
+        input.control.help = source.help;
         input.field.text_format = source.text_format;
         input.required = matches!(usage, InputUse::Create(_)) && source.required_on_create();
         input.field.label = source.label;
@@ -529,6 +543,9 @@ impl Input {
                     .map_err(|_| invalid())?;
             }
         }
+        if f.kind == Kind::Float && html && !value.is_null() {
+            value = float_input(f, value.as_str().ok_or_else(invalid)?)?;
+        }
         if f.numeric_integer && html && !value.is_null() {
             let text = value.as_str().ok_or_else(invalid)?;
             value = f.integer_input(text)?.into();
@@ -698,6 +715,7 @@ impl Form {
                 if html
                     && !input.required
                     && !f.nullable
+                    && !f.allows_blank()
                     && value.is_string()
                     && input.blank_control(value)
                 {
@@ -707,7 +725,11 @@ impl Form {
                 let clean = |value: &Value| {
                     input
                         .clean(value, html)
-                        .and_then(|value| Control::check(f.name, value, options.as_deref()))
+                        .and_then(|value| {
+                            f.check_input(&value, input.validator)?;
+                            Control::check(f.name, value, options.as_deref())
+                        })
+                        .map_err(|e| f.input_error(e))
                 };
                 if input.repeated {
                     let Some(items) = value.as_array() else {
@@ -734,7 +756,7 @@ impl Form {
                         }
                     }
                     if items.is_empty() && input.required {
-                        errors.push(FieldError::new(f.name, "required"));
+                        errors.push(f.input_error(FieldError::new(f.name, "required")));
                     }
                     values.0.insert(f.name.to_owned(), Value::Array(normalized));
                     continue;
@@ -752,9 +774,19 @@ impl Form {
                 && !f.nullable
                 && !input.required
             {
-                values.0.insert(f.name.into(), false.into());
+                let unchecked = Value::Bool(false);
+                match f.check_input(&unchecked, input.validator) {
+                    Ok(()) => {
+                        values.0.insert(f.name.into(), unchecked);
+                    }
+                    Err(err) => errors.push(f.input_error(err)),
+                }
             } else if input.required {
-                errors.push(FieldError::new(f.name, "required"))
+                errors.push(f.input_error(FieldError::new(f.name, "required")))
+            } else if let Some((source, InputUse::Create(_))) = input.source
+                && let Some(error) = source.check_null(f.name, input.validator)
+            {
+                errors.push(error);
             }
         }
     }
@@ -816,9 +848,14 @@ impl Form {
                     && !input.model_boolean()
                     && !matches!(input.source, Some((_, InputUse::Update(_))))
                     && fields.get(f.name).is_some_and(|v| {
-                        v.is_null()
-                            || v == ""
-                            || v.as_array().is_some_and(Vec::is_empty)
+                        // A submitted blank may override a nonempty default.
+                        // Likewise a nullable default can be cleared explicitly.
+                        (v.is_null()
+                            && !input
+                                .source
+                                .is_some_and(|(source, _)| !source.implicit_null()))
+                            || (v == "" && f.kind != Kind::Binary && !f.allows_blank())
+                            || (input.repeated && v.as_array().is_some_and(Vec::is_empty))
                             || (!f.nullable && f.kind == Kind::Bool && v == false)
                     })
                 {
@@ -881,7 +918,7 @@ impl Form {
             };
             let mut descriptor = json!({
                 "name":field.name, "label":field.label,
-                "required":confirmed || (input.required && !field.nullable),
+                "required":confirmed || (input.required && !field.nullable && !field.allows_blank()),
                 "nullable":field.nullable && !confirmed,
                 "widget":widget, "write_only":!field.readable, "multiple":input.repeated
             });
@@ -929,6 +966,12 @@ impl Form {
                 } else {
                     schema["pattern"] = pattern.source.into();
                 }
+            }
+            // Empty-as-null is a transport rule, applied before model validation.
+            if i.empty_as_null
+                && let Some(properties) = schema.as_object_mut()
+            {
+                properties.remove("minLength");
             }
             i.control.describe(&mut schema, f.nullable);
             spec::normalized_text(&mut schema, i.trim, i.text_rule);

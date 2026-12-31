@@ -18,11 +18,13 @@ use nuages::prelude::*;
 
 mod automatic;
 mod bounds;
+mod composite;
 mod current;
 #[cfg(feature = "html")]
 #[path = "permissions.rs"]
 mod permissions;
 mod pg_collections;
+mod physical;
 mod unique;
 
 // An unoptimized build can reserve space for every scenario's future
@@ -44,12 +46,14 @@ fn run(url: Option<String>) -> Result<()> {
         .as_deref()
         .and_then(|s| s.split_once(':'))
         .map_or("sqlite", |(scheme, _)| scheme);
-    let configured = |published, masks| {
+    let with_slots = |published, masks, slots| {
         let app = App::new("Sessions").accounts(Accounts::username());
         let app = pg_collections::register(app, engine, published);
         let app = automatic::register(app);
+        let app = physical::register(app);
         let app = bounds::register(app, published);
         let app = comparisons::register(app);
+        let app = composite::register(app, slots);
         let app = expr_update::register(app);
         let app = nested::register(app);
         let app = nested_reads::register(app, published);
@@ -81,19 +85,36 @@ fn run(url: Option<String>) -> Result<()> {
         };
         (app, snapshot_gate)
     };
+    let configured = |published, masks| with_slots(published, masks, composite::Stage::Current);
     let definition = |published| configured(published, listing::Masks::Columns);
-    let legacy = definition(false).0.project(root.path())?;
+    let slot_project = |stage| {
+        with_slots(false, listing::Masks::Columns, stage)
+            .0
+            .project(root.path())
+    };
+    let legacy = slot_project(composite::Stage::Original)?;
     let first = legacy.migrations().make()?.unwrap();
     let original = std::fs::read(&first)?;
     steps.run(|| legacy.migration_command("apply"))?;
     let app = steps.run(|| legacy.start())?;
     steps.run(|| bounds::seed(&app))?;
     steps.run(|| pg_collections::seed(&app, engine))?;
+    steps.run(|| composite::seed(&app))?;
     let prior = steps.run(|| audit_scope::seed(&app))?;
     let directory = steps.run(|| nested_reads::seed(&app))?;
     steps.run(|| listing::seed(&app))?;
     steps.run(|| reports::resource::seed(&app))?;
     steps.run(|| app.close());
+    // Reversible index changes and additive column changes have separate
+    // histories. Build the index while the original shelf rows are live.
+    let indexed = slot_project(composite::Stage::Indexed)?;
+    let preview = indexed.migrations().preview()?.unwrap();
+    assert!(
+        matches!(preview.changes.as_slice(), [MigrationChange::AlterKey { model, columns, unique: false, add: true }]
+        if model == "rack.Slot" && columns == &["units"])
+    );
+    indexed.migrations().make()?;
+    steps.run(|| indexed.migration_command("apply"))?;
     let (app, snapshot_gate) = definition(true);
     let project = app.audit_scopes().project(root.path())?;
     assert!(project.migrations().make()?.is_some());
@@ -102,6 +123,7 @@ fn run(url: Option<String>) -> Result<()> {
     let app = steps.run(|| project.start())?;
     steps.run(|| bounds::exercise(&app))?;
     steps.run(|| pg_collections::exercise(&app, engine, url.as_deref()))?;
+    steps.run(|| composite::exercise(&app))?;
     steps.run(|| comparisons::exercise(&app, root.path()))?;
     steps.run(|| expr_update::exercise(&app, engine))?;
     steps.run(|| nested::exercise(&app, root.path(), engine))?;
@@ -109,6 +131,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| through::exercise(&app))?;
     steps.run(|| unique::exercise(&app))?;
     steps.run(|| automatic::exercise(&app))?;
+    steps.run(|| physical::exercise(&app))?;
     steps.run(|| current::exercise(&app))?;
     let (offers, memos) = steps.run(|| listing::exercise(&app))?;
     steps.run(|| nested_reads::exercise(&app, &directory))?;

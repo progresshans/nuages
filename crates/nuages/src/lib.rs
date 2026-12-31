@@ -8,8 +8,8 @@ compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 extern crate self as nuages;
 mod db;
 mod deadline;
+pub use data::{Binary, Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
 pub use data::{Deferred, FetchMode, QuerySet, atomic};
-pub use data::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
 pub use data::{PgArray, PgRange};
 pub use deadline::Deadline;
 pub mod error;
@@ -93,6 +93,7 @@ pub use web::{
 };
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor, PasswordProfile, SessionKey};
+    pub use crate::data::CompositeModel;
     pub use crate::data::OneToOne;
     pub use crate::data::{
         Annotations, FromQuery, Lookup, ModelField, QueryView, Selected, projection,
@@ -125,10 +126,10 @@ pub mod prelude {
     pub use crate::{
         AttachedFile, Attachment, AttachmentRef, AttachmentStream, File, FileField, FileStorage,
     };
+    pub use crate::{Binary, Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{ChildWrites, RelationView, TaskRetry, TransactionRetry};
-    pub use crate::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
         Schema, Values, WriteView,

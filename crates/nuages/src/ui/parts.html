@@ -130,6 +130,8 @@
 {% set field = problem.path[0] if problem.path else none %}
 {% set translated = error_message(problem.code, field, problem.translation_scope|default(none)) if error_message is defined and not resolved else none %}
 {% if translated %}{{ translated }}
+{% elif problem.message %}{{ problem.message }}
+{% elif problem.params and problem.params.message %}{{ problem.params.message }}
 {% elif not problem.message and problem.code == 'too_small' and problem.params and problem.params.min is defined %}
   {% if lang == 'en' %}Enter a value of at least {{ problem.params.min }}.{% else %}{{ problem.params.min }} 이상의 값을 입력하세요.{% endif %}
 {% else %}

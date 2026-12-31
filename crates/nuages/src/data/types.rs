@@ -210,6 +210,8 @@ pub struct Row(pub(super) crate::db::Row);
 pub enum Scalar {
     Null,
     Integer(i64),
+    Float(u64),
+    Binary(Vec<u8>),
     Text(String),
     Bool(bool),
     // Typed predicates and assignments are infallible builders. Keep the
@@ -235,6 +237,26 @@ pub trait Store: Sized {
     fn revision(&self) -> Option<Revision> {
         None
     }
+}
+
+/// An insertion factory can return either the field itself or a fallible value.
+#[doc(hidden)]
+pub trait InsertValue<T> {
+    fn into_value(self) -> Result<T>;
+}
+impl<T: Store> InsertValue<T> for T {
+    fn into_value(self) -> Result<T> {
+        Ok(self)
+    }
+}
+impl<T: Store> InsertValue<T> for Result<T> {
+    fn into_value(self) -> Result<T> {
+        self
+    }
+}
+#[doc(hidden)]
+pub fn __insert_value<T: Store, V: InsertValue<T>>(value: V) -> Result<Scalar> {
+    Ok(value.into_value()?.scalar())
 }
 
 impl Store for String {

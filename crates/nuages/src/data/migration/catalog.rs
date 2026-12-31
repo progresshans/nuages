@@ -58,6 +58,12 @@ impl Column {
             (Dialect::Postgres, kind) if crate::data::PgType::from_type(kind).is_some() => {
                 crate::data::PgType::from_type(kind).map(crate::data::PgType::rust_type)
             }
+            (Dialect::Sqlite, "real") | (Dialect::Postgres | Dialect::MySql, "double") => {
+                Some("f64")
+            }
+            (Dialect::Sqlite, "blob")
+            | (Dialect::Postgres, "bytea")
+            | (Dialect::MySql, "tinyblob" | "blob" | "mediumblob" | "longblob") => Some("Binary"),
             (Dialect::Sqlite, "bool" | "boolean") => Some("bool"),
             (_, "bigint")
             | (Dialect::Sqlite, "int" | "integer" | "smallint")

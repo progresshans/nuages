@@ -92,6 +92,9 @@ pub(super) struct Schema {
 pub(super) struct Table {
     pub name: String,
     pub columns: Vec<Column>,
+    // An empty tuple preserves the implicit id and exact historical digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary: Vec<String>,
     // All names below are physical. Optional metadata keeps P0/P1 snapshots
     // and their exact generated SQL unchanged when these features are absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +152,10 @@ impl Column {
                     crate::data::postgres::REQUIRES_POSTGRES.into(),
                 ));
             }
+            Kind::Binary => format!("{name} BLOB CHECK (typeof({name}) IN ('blob', 'null'))"),
+            Kind::Float => format!(
+                "{name} REAL CHECK ({name} BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308)"
+            ),
             Kind::Document => format!("{name} TEXT COLLATE BINARY"),
             Kind::Text => {
                 let length = self
@@ -214,7 +221,42 @@ fn sqlite_uuid(name: &str) -> String {
     )
 }
 
+struct Definition {
+    table: &'static str,
+    fields: &'static [crate::data::Field],
+    primary: &'static [&'static str],
+    scope: Option<&'static str>,
+    unique: &'static [&'static [&'static str]],
+    indexes: &'static [&'static [&'static str]],
+    conditional: Vec<(&'static [&'static str], CheckExpr)>,
+    checks: Vec<CheckExpr>,
+    text_rule: fn(&str) -> Option<crate::data::TextRule>,
+    validator: fn(&str) -> Option<crate::data::FieldValidator>,
+}
+
 impl Table {
+    /// Only a generated integer identity owns a sequence or AUTO_INCREMENT.
+    /// A tuple member named id never supplies a counter.
+    pub(super) fn generated_integer_id(&self) -> bool {
+        self.primary.is_empty() && self.columns.iter().any(|c| c.kind == Kind::Key)
+    }
+
+    pub(super) fn primary_member(&self, name: &str) -> bool {
+        self.primary.iter().any(|column| column == name)
+    }
+
+    // A payload/key component named id is still not a scalar object ID.
+    // Diagnose operations with an ObjectId cursor before constructing SQL.
+    pub(super) fn scalar_id(&self) -> Result<&Column> {
+        if !self.primary.is_empty() {
+            return Err(Error::Schema(format!(
+                "{} has a composite primary key; this operation requires a single object ID",
+                self.name
+            )));
+        }
+        self.column("id")
+    }
+
     pub fn column(&self, name: &str) -> Result<&Column> {
         self.columns
             .iter()
@@ -223,8 +265,53 @@ impl Table {
     }
 
     pub(super) fn from_model<M: Model>() -> Result<Self> {
-        let name = M::TABLE;
-        let fields = M::FIELDS;
+        Self::from_fields(Definition {
+            table: M::TABLE,
+            fields: M::FIELDS,
+            primary: &[],
+            scope: M::SCOPE,
+            unique: M::UNIQUE,
+            indexes: M::INDEXES,
+            conditional: M::conditional_unique(),
+            checks: M::checks(),
+            text_rule: M::text_rule,
+            validator: M::validator,
+        })
+    }
+
+    pub(super) fn from_composite<M: crate::data::CompositeModel>() -> Result<Self> {
+        if M::FIELDS
+            .iter()
+            .any(|f| M::PRIMARY.contains(&f.name) && f.generated_on_omission())
+        {
+            return Err(Error::Schema(format!(
+                "{} requires explicit values for every primary key member",
+                M::NAME
+            )));
+        }
+        if M::PRIMARY.len() < 2 {
+            return Err(Error::Schema(format!(
+                "{} needs at least two primary key fields",
+                M::NAME
+            )));
+        }
+        Self::from_fields(Definition {
+            table: M::TABLE,
+            fields: M::FIELDS,
+            primary: M::PRIMARY,
+            scope: None,
+            unique: M::UNIQUE,
+            indexes: M::INDEXES,
+            conditional: Vec::new(),
+            checks: M::checks(),
+            text_rule: M::text_rule,
+            validator: M::validator,
+        })
+    }
+
+    fn from_fields(model: Definition) -> Result<Self> {
+        let name = model.table;
+        let fields = model.fields;
         let physical = |field: &str| -> Result<String> {
             fields
                 .iter()
@@ -247,17 +334,22 @@ impl Table {
             keys.sort();
             Ok(keys)
         };
-        let scope = M::SCOPE.map(physical).transpose()?;
-        let mut unique = groups(M::UNIQUE)?;
+        let primary = model
+            .primary
+            .iter()
+            .map(|f| physical(f))
+            .collect::<Result<Vec<_>>>()?;
+        let scope = model.scope.map(physical).transpose()?;
+        let mut unique = groups(model.unique)?;
         if let Some(scope) = &scope {
             let parent = vec![scope.clone(), "id".into()];
             if let Err(i) = unique.binary_search(&parent) {
                 unique.insert(i, parent);
             }
         }
-        let indexes = groups(M::INDEXES)?;
+        let indexes = groups(model.indexes)?;
         let mut conditional_unique = Vec::new();
-        for (keys, predicate) in M::conditional_unique() {
+        for (keys, predicate) in model.conditional {
             let columns = keys
                 .iter()
                 .map(|field| physical(field))
@@ -265,7 +357,7 @@ impl Table {
             conditional_unique.push(super::keys::ConditionalKey { columns, predicate });
         }
         conditional_unique.sort();
-        let mut checks = M::checks();
+        let mut checks = model.checks;
         // Materialize upper bounds as ordinary named checks. Old snapshots
         // and databases without an upper bound keep their original digest.
         for field in fields {
@@ -292,11 +384,12 @@ impl Table {
         checks.sort();
         let mut names = BTreeSet::new();
         let mut columns = Vec::new();
-        if fields
-            .iter()
-            .filter(|f| f.kind.is_key() && f.column == "id")
-            .count()
-            != 1
+        if primary.is_empty()
+            && fields
+                .iter()
+                .filter(|f| f.kind.is_key() && f.column == "id")
+                .count()
+                != 1
             || fields.iter().filter(|f| f.kind == Kind::Revision).count() > 1
         {
             return Err(Error::Schema(format!(
@@ -304,6 +397,13 @@ impl Table {
             )));
         }
         for field in fields {
+            if let Some(value) = field.default_value() {
+                field
+                    .check_input(&value, (model.validator)(field.name))
+                    .map_err(|err| {
+                        Error::Schema(format!("{name}.{} default fails {}", field.name, err.code))
+                    })?;
+            }
             if let Some(crate::data::TextFormat::Choices(choices)) = field.text_format
                 && (field.multiline
                     || choices
@@ -316,7 +416,7 @@ impl Table {
                 )));
             }
             if let Some(LiteralDefault::Text(value)) = field.literal_default
-                && let Some(rule) = M::text_rule(field.name)
+                && let Some(rule) = (model.text_rule)(field.name)
                 && !rule.accepts_stored(value)
             {
                 return Err(Error::Schema(format!(
@@ -348,6 +448,7 @@ impl Table {
                 unique: field.unique,
                 default: field.default,
                 literal_default: field.literal_default.map(|v| match v {
+                    LiteralDefault::Now => LiteralDefault::Now,
                     LiteralDefault::Integer(n) => LiteralDefault::Integer(n),
                     LiteralDefault::Text(s) => LiteralDefault::Text(s.to_owned()),
                 }),
@@ -360,6 +461,7 @@ impl Table {
         Ok(Self {
             name: name.into(),
             columns,
+            primary,
             scope,
             unique,
             indexes,
@@ -370,18 +472,57 @@ impl Table {
 
     fn validate_keys(&self) -> Result<()> {
         self.validate_conditional()?;
-        let id = self.column("id")?;
-        if !id.kind.is_key()
-            || id.nullable
-            || self.columns.iter().filter(|c| c.kind.is_key()).count() != 1
-        {
-            return Err(Error::Schema(format!(
-                "{} requires one non-null primary key named id",
-                self.name
-            )));
+        if self.primary.is_empty() {
+            let id = self.column("id")?;
+            if !id.kind.is_key()
+                || id.nullable
+                || self.columns.iter().filter(|c| c.kind.is_key()).count() != 1
+            {
+                return Err(Error::Schema(format!(
+                    "{} requires one non-null primary key named id",
+                    self.name
+                )));
+            }
+        } else {
+            if self.primary.len() < 2
+                || self.scope.is_some()
+                || self
+                    .columns
+                    .iter()
+                    .any(|c| c.kind.is_key() || c.kind == Kind::Revision)
+            {
+                return Err(Error::Schema(format!(
+                    "invalid composite primary key on {}",
+                    self.name
+                )));
+            }
+            for name in &self.primary {
+                let column = self.column(name)?;
+                if column.nullable
+                    || column.default.is_some()
+                    || column.literal_default.is_some()
+                    || !matches!(
+                        column.kind,
+                        Kind::Integer
+                            | Kind::Text
+                            | Kind::Bool
+                            | Kind::Date
+                            | Kind::LocalTime
+                            | Kind::UtcDateTime
+                            | Kind::Decimal { .. }
+                            | Kind::Ref
+                            | Kind::UuidRef
+                    )
+                {
+                    return Err(Error::Schema(format!(
+                        "invalid primary key member {}.{name}",
+                        self.name
+                    )));
+                }
+            }
         }
         let mut seen = BTreeSet::new();
-        for key in self.unique.iter().chain(&self.indexes) {
+        for key in self.keys() {
             if key.is_empty() || !seen.insert(key) {
                 return Err(Error::Schema(format!(
                     "duplicate or empty key on {}",
@@ -390,9 +531,9 @@ impl Table {
             }
             let mut columns = BTreeSet::new();
             for name in key {
-                if self.column(name)?.kind == Kind::Document {
+                if matches!(self.column(name)?.kind, Kind::Document | Kind::Binary) {
                     return Err(Error::Schema(format!(
-                        "{}.{}: JSON document indexes and unique keys are not supported",
+                        "{}.{}: document and blob indexes and unique keys are not supported",
                         self.name, name
                     )));
                 }
@@ -447,9 +588,9 @@ impl Table {
                     self.name, column.name
                 )));
             }
-            if column.kind == Kind::Document && column.unique {
+            if matches!(column.kind, Kind::Document | Kind::Binary) && column.unique {
                 return Err(Error::Schema(format!(
-                    "{}.{}: JSON document uniqueness is not supported",
+                    "{}.{}: document and blob uniqueness is not supported",
                     self.name, column.name
                 )));
             }
@@ -469,6 +610,18 @@ impl Table {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn keys(&self) -> impl Iterator<Item = &Vec<String>> {
+        (!self.primary.is_empty())
+            .then_some(&self.primary)
+            .into_iter()
+            .chain(&self.unique)
+            .chain(&self.indexes)
+    }
+
+    pub(super) fn primary_sql(&self) -> Option<String> {
+        (!self.primary.is_empty()).then(|| format!("PRIMARY KEY ({})", column_list(&self.primary)))
     }
 
     pub fn unique_sql(&self) -> impl Iterator<Item = String> + '_ {
@@ -538,6 +691,7 @@ impl Table {
                 ));
             }
         }
+        columns.extend(self.primary_sql());
         columns.extend(self.unique_sql());
         columns.extend(self.check_sql());
         columns.extend(relations);
@@ -619,6 +773,12 @@ impl Schema {
         let target_model = self.table(target);
         let public_account = self.uuid_identity()?;
         let key = match target_model {
+            Some(table) if !table.primary.is_empty() => {
+                return Err(Error::Schema(format!(
+                    "{}.{} cannot reference the composite primary key on {target}",
+                    source.name, field.name
+                )));
+            }
             Some(table) => table.column("id")?.kind,
             None if public_account == Some(target) => Kind::UuidKey,
             None if field.kind == Kind::UuidRef => {
@@ -819,7 +979,17 @@ impl Schema {
                     "model removal or rename is ambiguous for {name}"
                 )));
             };
-            if before.column("id")?.kind != after.column("id")?.kind {
+            if before.primary != after.primary
+                || before
+                    .primary
+                    .iter()
+                    .any(|name| before.column(name).ok() != after.column(name).ok())
+            {
+                return Err(Error::Schema(format!(
+                    "changing primary key fields or their order on {name} requires a separate table and data migration"
+                )));
+            }
+            if before.primary.is_empty() && before.column("id")?.kind != after.column("id")?.kind {
                 return Err(Error::Schema(format!(
                     "changing the primary key type of {name} requires a separate data migration"
                 )));

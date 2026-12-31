@@ -9,6 +9,7 @@ pub(super) fn expand(
     model: &Ident,
     fields: &FieldsNamed,
     rt: &Tokens,
+    record: &Tokens,
     assertions: &mut Vec<Tokens>,
 ) -> Result<Tokens> {
     if expressions.is_empty() {
@@ -18,6 +19,7 @@ pub(super) fn expand(
         model,
         fields,
         rt,
+        record,
         assertions,
     };
     let checks = expressions
@@ -38,6 +40,7 @@ pub(super) fn unique_if(
     model: &Ident,
     fields: &FieldsNamed,
     rt: &Tokens,
+    record: &Tokens,
     assertions: &mut Vec<Tokens>,
 ) -> Result<Tokens> {
     if declarations.is_empty() {
@@ -47,6 +50,7 @@ pub(super) fn unique_if(
         model,
         fields,
         rt,
+        record,
         assertions,
     };
     let mut entries = Vec::new();
@@ -75,6 +79,7 @@ struct Compiler<'a> {
     model: &'a Ident,
     fields: &'a FieldsNamed,
     rt: &'a Tokens,
+    record: &'a Tokens,
     assertions: &'a mut Vec<Tokens>,
 }
 
@@ -113,7 +118,7 @@ fn integer(expr: &Expr) -> Result<i64> {
 impl Compiler<'_> {
     fn field(&self, expr: &Expr) -> Result<(String, Tokens)> {
         let model = self.model;
-        let rt = self.rt;
+        let record = self.record;
         let Expr::Path(path) = inner(expr) else {
             return Err(Error::new_spanned(expr, "CHECK requires a model field"));
         };
@@ -137,7 +142,7 @@ impl Compiler<'_> {
             })?;
         Ok((
             name.to_string(),
-            quote!(<#model as #rt::Model>::FIELDS[#position]),
+            quote!(<#model as #record>::FIELDS[#position]),
         ))
     }
 

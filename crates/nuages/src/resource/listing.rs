@@ -182,8 +182,8 @@ impl Inputs<'_> {
 fn blank_options(field: &Field) -> &'static [&'static str] {
     match (field.kind, field.nullable) {
         (Kind::Bool, _) => &[],
-        (Kind::Text, true) => &["null", "empty"],
-        (Kind::Text, false) => &["empty"],
+        (Kind::Text | Kind::Binary, true) => &["null", "empty"],
+        (Kind::Text | Kind::Binary, false) => &["empty"],
         (_, true) => &["null"],
         _ => &[],
     }
@@ -223,6 +223,7 @@ fn filter_value(
             "null" if field.nullable => Value::Null,
             _ => return Err(invalid()),
         },
+        Kind::Float => crate::forms::float_input(field, value).map_err(|_| invalid())?,
         Kind::Revision => input::positive_int(value)?.into(),
         _ => value.into(),
     }))

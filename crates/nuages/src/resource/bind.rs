@@ -33,7 +33,7 @@ pub(super) fn expected(input: &Fields, form: bool, name: Option<&str>) -> Result
 fn blank_choice(field: &Field) -> bool {
     // A link cannot be an empty string. Clearing a nullable URL in an HTML
     // form therefore has exactly one meaning, including on an edit.
-    field.kind == Kind::Text
+    (field.allows_blank() || field.kind == Kind::Binary)
         && field.nullable
         && field.readable
         && field.text_format != Some(crate::data::TextFormat::Url)
@@ -95,6 +95,9 @@ fn decode_form<M: Model>(
         } else {
             value
         });
+    }
+    if field.kind == Kind::Float {
+        return crate::forms::float_input(field, text);
     }
     if field.numeric_integer {
         return field.integer_input(text).map(Value::from);
@@ -168,7 +171,7 @@ pub(crate) fn decode(
             let raw = value.as_str().ok_or_else(|| fail("invalid_type"))?;
             let normalized = rule.and_then(|r| r.normalized(raw));
             let s = normalized.as_deref().unwrap_or(raw);
-            if s.is_empty() && !field.nullable {
+            if s.is_empty() && !field.allows_blank() {
                 return Err(fail("blank"));
             }
             if s.contains('\0') {
@@ -189,6 +192,11 @@ pub(crate) fn decode(
         Kind::Integer => {
             field.parse_integer(value)?;
         }
+        Kind::Float if value.as_f64().is_some_and(f64::is_finite) => {}
+        Kind::Binary
+            if value
+                .as_str()
+                .is_some_and(|s| s.parse::<crate::Binary>().is_ok()) => {}
         Kind::Bool if value.is_boolean() => {}
         Kind::Pg(pg) => {
             return pg
@@ -292,7 +300,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let picker = self.has_picker(f);
             if form && !create && picker && submitted.is_none_or(|v| v == "keep") {
                 if options.required(false) {
-                    errors.push(FieldError::new(name, "required"));
+                    errors.push(f.input_error(FieldError::new(name, "required")));
                 }
                 continue;
             }
@@ -301,8 +309,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             // Access checks above still apply to every submitted key.
             if form && !create && !picker && !field.readable && submitted.is_none_or(|v| v == "") {
                 if options.required(false) || extra.is_some_and(|form| form.confirms(name)) {
-                    errors.push(FieldError::new(name, "required"));
+                    errors.push(f.input_error(FieldError::new(name, "required")));
                 }
+                continue;
+            }
+            // Dynamic defaults have no prefilled browser value. Do not try
+            // to parse the untouched empty control as a UUID or timestamp.
+            if form
+                && create
+                && field.generated_on_omission()
+                && !field.nullable
+                && !field.allows_blank()
+                && !options.required(true)
+                && submitted.is_some_and(|v| v == "")
+            {
                 continue;
             }
             let rule = M::text_rule(f.name);
@@ -318,6 +338,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                 });
                 result.and_then(|v| {
+                    field.check_input(&v, M::validator(f.name))?;
                     crate::forms::Control::check(
                         name,
                         v,
@@ -330,12 +351,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 && !f.nullable
                 && !options.required(create)
             {
-                Ok(Value::Bool(false))
+                field
+                    .check_input(&Value::Bool(false), M::validator(f.name))
+                    .map(|()| Value::Bool(false))
             } else {
                 if options.required(create)
                     || (create || (form && columns.is_none())) && f.required_on_create()
                 {
-                    errors.push(FieldError::new(name, "required"));
+                    errors.push(f.input_error(FieldError::new(name, "required")));
+                } else if create && let Some(error) = f.check_null(name, M::validator(f.name)) {
+                    errors.push(error);
                 }
                 continue;
             };
@@ -363,7 +388,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     match assignment {
                         Ok(change) => values.push(change),
                         Err(Error::Invalid(_)) => {
-                            errors.push(FieldError::new(name, "invalid_value"))
+                            errors.push(f.input_error(FieldError::new(name, "invalid_value")))
                         }
                         Err(error) => return Err(error),
                     }
@@ -372,7 +397,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     if e.path.first().is_some_and(|s| s == f.name) {
                         e.path[0] = name.into();
                     }
-                    errors.push(e)
+                    errors.push(f.input_error(e))
                 }
             }
         }
@@ -420,7 +445,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let required = confirmed || if hidden_edit {
                     options.required(false)
                 } else {
-                    !f.nullable && (f.kind != Kind::Bool || options.required(create))
+                    !f.nullable && !f.allows_blank() && (!create || !f.generated_on_omission() || options.required(true)) && (f.kind != Kind::Bool || options.required(create))
                 };
                 let initial = if f.readable {
                     row.map(|m| m.value(f)).or_else(|| f.default_value())

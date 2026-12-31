@@ -62,7 +62,7 @@ macro_rules! cells {
         }
     )+}
 }
-cells!(String, Vec<u8>);
+cells!(String, Vec<u8>, f64);
 
 impl Cell for i64 {
     fn decode(row: &Row, idx: Index<'_>) -> Result<Self> {

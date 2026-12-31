@@ -2,6 +2,7 @@
 mod annotations;
 mod check;
 mod choices;
+mod composite;
 mod links;
 mod load;
 mod media;
@@ -487,12 +488,20 @@ struct Column {
     max: Option<i64>,
     index: bool,
     db_column: Option<LitStr>,
+    blank: Option<bool>,
+    editable: Option<bool>,
+    help: Option<LitStr>,
+    messages: Vec<(String, LitStr)>,
+    validate: Option<Path>,
+    periods: Vec<(Ident, Ident)>,
     unique: bool,
     multiline: bool,
     native: bool,
     from_actor: bool,
     timestamp: Option<Ident>,
     default: Option<Lit>,
+    factory: Option<Path>,
+    db_now: bool,
     on_delete: Option<Ident>,
     private: bool,
 }
@@ -503,6 +512,22 @@ impl Column {
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("column")) {
             attr.parse_nested_meta(|meta| {
                 match option_name(&meta, &mut seen)?.as_str() {
+                    "blank" => col.blank = Some(if meta.input.peek(syn::Token![=]) {
+                        meta.value()?.parse::<syn::LitBool>()?.value
+                    } else { true }),
+                    "editable" => col.editable = Some(meta.value()?.parse::<syn::LitBool>()?.value),
+                    "help" => col.help = Some(meta.value()?.parse()?),
+                    "validate" => col.validate = Some(meta.value()?.parse()?),
+                    "error_messages" => {
+                        let mut codes = BTreeSet::new();
+                        meta.parse_nested_meta(|err| {
+                            let key = option_name(&err, &mut codes)?;
+                            let message = err.value()?.parse::<LitStr>()?;
+                            if message.value().trim().is_empty() { return Err(err.error("empty error message")); }
+                            col.messages.push((key,message));
+                            Ok(())
+                        })?;
+                    }
                     "label" => col.label = Some(meta.value()?.parse()?),
                     "max_len" => {
                         let len = meta.value()?.parse::<LitInt>()?;
@@ -516,6 +541,9 @@ impl Column {
                     "max" => col.max = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?),
                     "index" => col.index = true,
                     "db_column" => col.db_column = Some(meta.value()?.parse()?),
+                    "unique_for_date"|"unique_for_month"|"unique_for_year" => {
+                        col.periods.push((meta.path.require_ident()?.clone(),meta.value()?.parse()?));
+                    }
                     "unique" => col.unique = true,
                     "multiline" => col.multiline = true,
                     "native" => col.native = true,
@@ -527,6 +555,14 @@ impl Column {
                         col.timestamp = Some(meta.path.require_ident()?.clone());
                     }
                     "private" => col.private = true,
+                    "default_fn" => col.factory=Some(meta.value()?.parse()?),
+                    "db_default" => {
+                        let call:syn::ExprCall=meta.value()?.parse()?;
+                        if !matches!(&*call.func, syn::Expr::Path(path) if path.path.is_ident("now")) || !call.args.is_empty() {
+                            return Err(meta.error("expected now() for a database timestamp"));
+                        }
+                        col.db_now=true;
+                    }
                     "default" => col.default = Some(meta.value()?.parse()?),
                     "on_delete" => {
                         let action = meta.value()?.parse::<Ident>()?;
@@ -542,7 +578,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Use a field attribute such as `max_len`, `default` or `on_delete`. Multi-field constraints belong to #[model(...)]"
                     ))),
                 }
                 Ok(())
@@ -577,6 +613,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut audit = false;
     let mut read_all = false;
     let mut scope: Option<Ident> = None;
+    let mut primary = Vec::new();
     let mut unique = Vec::new();
     let mut indexes = Vec::new();
     let mut ordering = Vec::new();
@@ -629,7 +666,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                     conditional.push((keys, predicate));
                     return Ok(());
                 }
-                if meta.path.is_ident("unique") || meta.path.is_ident("index") {
+                if meta.path.is_ident("unique") || meta.path.is_ident("index") || meta.path.is_ident("primary_key") {
                     let mut keys = Vec::new();
                     let mut included = BTreeSet::new();
                     meta.parse_nested_meta(|part| {
@@ -642,6 +679,13 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                     })?;
                     if keys.is_empty() {
                         return Err(meta.error("select at least one model field"));
+                    }
+                    if meta.path.is_ident("primary_key") {
+                        if keys.len() < 2 || !primary.is_empty() {
+                            return Err(meta.error("declare a single composite primary_key with at least two fields"));
+                        }
+                        primary = keys;
+                        return Ok(());
                     }
                     let out = if meta.path.is_ident("unique") {
                         &mut unique
@@ -711,6 +755,26 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         Some(link) => link.rt.clone(),
         None => runtime(path)?,
     };
+    let composite = !primary.is_empty();
+    if composite
+        && (media.present()
+            || scope.is_some()
+            || audit
+            || schema.is_some()
+            || !paths.collections.is_empty()
+            || !ordering.is_empty()
+            || !conditional.is_empty())
+    {
+        return Err(Error::new_spanned(
+            model,
+            "a composite storage model cannot use media, scope, audit, schema, inverse relationships, ordering or conditional keys",
+        ));
+    }
+    let record = if composite {
+        quote!(#rt::CompositeModel)
+    } else {
+        quote!(#rt::Model)
+    };
     let mut descriptors = Vec::new();
     let mut editor_fields = Vec::new();
     let mut account_refs = Vec::new();
@@ -722,11 +786,14 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut read = Vec::new();
     let mut readers = Vec::new();
     let mut text_rules = Vec::new();
+    let mut periods = Vec::new();
+    let mut validators = Vec::new();
+    let mut factories = Vec::new();
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
-    let model_checks = check::expand(&rules, model, fields, &rt, &mut checks)?;
-    let partial_keys = check::unique_if(&conditional, model, fields, &rt, &mut checks)?;
+    let model_checks = check::expand(&rules, model, fields, &rt, &record, &mut checks)?;
+    let partial_keys = check::unique_if(&conditional, model, fields, &rt, &record, &mut checks)?;
     let mut create_fields = Vec::new();
     let mut patch_fields = Vec::new();
     let mut create_assign = Vec::new();
@@ -778,15 +845,58 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             max,
             index: indexed,
             db_column,
+            blank,
+            editable,
+            help,
+            messages,
+            validate,
+            periods: period_rules,
             unique,
             multiline,
             native,
             from_actor,
             timestamp,
             default,
+            factory,
+            db_now,
             on_delete,
             private,
         } = Column::parse(field)?;
+        for (rule, other) in period_rules {
+            if composite {
+                return Err(Error::new_spanned(
+                    rule,
+                    "calendar uniqueness needs a scalar model identity; use a database unique key for composite storage",
+                ));
+            }
+            let Some(date_index) = fields
+                .named
+                .iter()
+                .position(|f| f.ident.as_ref() == Some(&other))
+            else {
+                return Err(Error::new_spanned(
+                    &other,
+                    unknown_field("calendar constraint", &other.to_string(), fields),
+                ));
+            };
+            if date_index == index {
+                return Err(Error::new_spanned(
+                    &other,
+                    "the calendar source must be a separate field",
+                ));
+            }
+            let part = match rule.to_string().as_str() {
+                "unique_for_date" => quote!(#rt::CalendarPart::Date),
+                "unique_for_month" => quote!(#rt::CalendarPart::Month),
+                _ => quote!(#rt::CalendarPart::Year),
+            };
+            let date_name = other.to_string();
+            checks.push(quote_spanned!{rule.span()=>const _:()={
+                assert!(matches!(<#model as #rt::Model>::FIELDS[#date_index].kind,#rt::Kind::Date|#rt::Kind::UtcDateTime),"unique_for requires a date or UTC instant");
+                assert!(matches!(<#model as #rt::Model>::FIELDS[#index].kind,#rt::Kind::Integer|#rt::Kind::Text),"unique_for requires a text or integer value");
+            };});
+            periods.push(quote!(#rt::PeriodRule{field:#key,calendar:#date_name,part:#part}));
+        }
         let selected = schema.as_mut().and_then(|s| s.remove(&key)).map(|(_, s)| s);
         if private && selected.is_some() {
             return Err(Error::new_spanned(
@@ -804,7 +914,19 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         } = selected.unwrap_or_default();
         let related: Vec<_> = related.iter().map(Ident::to_string).collect();
         let label = label.unwrap_or_else(|| LitStr::new(&key, ident.span()));
-        let is_id = ident == "id";
+        let is_id = !composite && ident == "id";
+        if composite && (from_actor || timestamp.is_some()) {
+            return Err(Error::new_spanned(
+                ident,
+                "a composite storage model uses explicit values for actor and timestamps",
+            ));
+        }
+        if primary.contains(&key) && (default.is_some() || factory.is_some() || db_now) {
+            return Err(Error::new_spanned(
+                ident,
+                "supply every primary key field on create",
+            ));
+        }
         if is_id {
             id_type = Some(ty.clone());
         }
@@ -822,7 +944,14 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 "server-managed fields cannot be writable",
             ));
         }
-        let writable = !read_all
+        if editable == Some(false) && (write_only || create_only || update_only) {
+            return Err(Error::new_spanned(
+                ident,
+                "non-editable fields cannot declare a write direction",
+            ));
+        }
+        let writable = editable != Some(false)
+            && !read_all
             && !server
             && timestamp.is_none()
             && !private
@@ -852,7 +981,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             indexes.push(single);
         }
         let column = if let Some(name) = db_column {
-            if key == "id" && name.value() != "id" {
+            if is_id && name.value() != "id" {
                 return Err(Error::new_spanned(name, "the primary column is named id"));
             }
             quote!(#name)
@@ -861,7 +990,48 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 if #store::KIND.is_ref() { concat!(#key,"_id") } else { #key }
             }
         };
-        let text_options = multiline || max_len.is_some();
+        let text_options = multiline || max_len.is_some() || blank.is_some();
+        let blank = blank.map_or(quote!(None), |b| quote!(Some(#b)));
+        let help = help.map_or(quote!(None), |v| quote!(Some(#v)));
+        let messages = messages
+            .iter()
+            .map(|(code, message)| quote!((#code,#message)));
+        if let Some(validate) = &validate {
+            if server || timestamp.is_some() {
+                return Err(Error::new_spanned(
+                    ident,
+                    "validation requires a scalar user field",
+                ));
+            }
+            validators.push(quote! {
+                #key => Some(|value| {
+                    let typed = <#ty as #rt::ValidatedValue>::from_scalar(value)?;
+                    #validate(&typed)
+                })
+            });
+        }
+        let has_factory = factory.is_some();
+        if (db_now || has_factory)
+            && (server || timestamp.is_some() || default.is_some() || (db_now && has_factory))
+        {
+            return Err(Error::new_spanned(
+                ident,
+                "choose a single source of the inserted value",
+            ));
+        }
+        if let Some(factory) = factory {
+            factories.push(quote! { #key => Some(#rt::__insert_value::<#ty,_>(#factory())) });
+            checks.push(quote_spanned!{ident.span()=> const _:()=assert!(!#store::KIND.is_ref() && !matches!(#store::KIND,#rt::Kind::Revision),"default_fn requires a scalar");});
+        }
+        if db_now {
+            if validate.is_some() {
+                return Err(Error::new_spanned(
+                    ident,
+                    "database time cannot use a Rust validator",
+                ));
+            }
+            checks.push(quote_spanned!{ident.span()=> const _:()=assert!(matches!(#store::KIND,#rt::Kind::UtcDateTime),"db_default = now() requires UtcDateTime");});
+        }
         let timestamp = if let Some(attr) = timestamp {
             if default.is_some() {
                 return Err(Error::new_spanned(
@@ -882,7 +1052,11 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             quote!(None)
         };
         let mut boolean = quote!(None);
-        let mut literal = quote!(None);
+        let mut literal = if db_now {
+            quote!(Some(#rt::LiteralDefault::Now))
+        } else {
+            quote!(None)
+        };
         if let Some(default) = default {
             let expected = match &default {
                 Lit::Bool(b) => {
@@ -941,6 +1115,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 __nuages_field.unique = #unique || (#store::ONE_TO_ONE && !#keyed);
                 __nuages_field.default = #boolean;
                 __nuages_field.literal_default = #literal;
+                __nuages_field.factory = #has_factory;
                 if let Some(rule) = #store::TEXT_RULE {
                     __nuages_field.text_format = rule.format;
                 }
@@ -952,8 +1127,11 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 __nuages_field.from_actor = #from_actor;
                 __nuages_field.timestamp = #timestamp;
                 __nuages_field.label = #label;
+                __nuages_field.help = #help;
+                __nuages_field.blank = #blank;
+                __nuages_field.error_messages = &[#(#messages),*];
                 __nuages_field.multiline = #multiline;
-                __nuages_field.readable = #exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document));
+                __nuages_field.readable = #exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document|#rt::Kind::Binary));
                 __nuages_field.create = #exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision);
                 __nuages_field.update = #exposed && #update && !matches!(#store::KIND,#rt::Kind::Revision);
                 __nuages_field.related = &[#(#related),*];
@@ -967,7 +1145,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             editor_fields.push(quote! {
                 {
                     let f = &<Self as #rt::Model>::FIELDS[#index];
-                    let show = #visible && !f.kind.is_ref() && !matches!(f.kind, #rt::Kind::Document);
+                    let show = #visible && !f.kind.is_ref() && !matches!(f.kind, #rt::Kind::Document | #rt::Kind::Binary);
                     f.__admin_field(show, show && #writable && !matches!(f.kind, #rt::Kind::Revision))
                 }
             });
@@ -982,7 +1160,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         handles.push(quote! {
             #[doc = #column_doc]
             pub const #handle: #rt::Column<Self,#ty> =
-                #rt::Column::__new(&<Self as #rt::Model>::FIELDS[#index]);
+                #rt::Column::__new(&<Self as #record>::FIELDS[#index]);
         });
         handle_fields.push(quote! {
             #[doc = #column_doc]
@@ -991,7 +1169,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         handle_values.push(quote!(#ident: #model::#handle));
         // Keep the decoder's local binding in the same hygiene context as
         // its declaration, even when an outer macro supplied the field type.
-        let decoded = quote!(#store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?);
+        let decoded = quote!(#store::read(row, <Self as #record>::FIELDS[#index].column)?);
         if is_id && media.present() {
             owner = quote!(let __nuages_owner = #decoded;);
             read.push(quote!(#ident: __nuages_owner));
@@ -1004,6 +1182,47 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
     }
 
+    if composite {
+        let (key, input) = composite::key(&rt, model, &primary, &paths)?;
+        let handle_set = format_ident!("__Nuages{}CompositeColumns", model);
+        let unique = unique.iter().map(|names| quote!(&[#(#names),*]));
+        let indexes = indexes.iter().map(|names| quote!(&[#(#names),*]));
+        return Ok(quote! {
+            #(#checks)*
+            #input
+            impl #model { #(#handles)* }
+            const _: () = {
+                #vis struct #handle_set { #(#handle_fields),* }
+                impl #rt::CompositeModel for #model {
+                    const NAME: &'static str = #name;
+                    const TABLE: &'static str = #table;
+                    const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
+                    const PRIMARY: &'static [&'static str] = &[#(#primary),*];
+                    const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
+                    const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
+                    #model_checks
+                    #key
+                    type Columns = #handle_set;
+                    fn cols() -> &'static Self::Columns {
+                        static SET: #handle_set = #handle_set { #(#handle_values),* };
+                        &SET
+                    }
+                    fn validator(field: &str) -> Option<#rt::FieldValidator> {
+                        match field { #(#validators,)* _ => None }
+                    }
+                    fn insert_default(field: &str) -> Option<#rt::Result<#rt::Scalar>> {
+                        match field { #(#factories,)* _ => None }
+                    }
+                    fn text_rule(field: &str) -> Option<#rt::TextRule> {
+                        match field { #(#text_rules,)* _ => None }
+                    }
+                    fn decode(row: &#rt::Row) -> #rt::Result<Self> {
+                        Ok(Self { #(#read),* })
+                    }
+                }
+            };
+        });
+    }
     let mut media_bindings = Vec::new();
     let model_media = media.expand(
         &rt,
@@ -1069,12 +1288,19 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             fn text_rule(field: &str) -> Option<#rt::TextRule> {
                 match field { #(#text_rules,)* _ => None }
             }
+            fn insert_default(field:&str)->Option<#rt::Result<#rt::Scalar>> {
+                match field { #(#factories,)* _=>None }
+            }
+            fn validator(field: &str)->Option<#rt::FieldValidator> {
+                match field { #(#validators,)* _ => None }
+            }
             const AUDIT_REQUIRED: bool = #audit;
             const READ_ALL: bool = #read_all;
             const SCOPE: Option<&'static str> = #scope;
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
             #link_entries
+            const PERIODS:&'static [#rt::PeriodRule]=&[#(#periods),*];
             #default_order
             #model_checks
             #partial_keys

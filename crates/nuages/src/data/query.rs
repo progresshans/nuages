@@ -49,6 +49,7 @@ pub use change::JsonLookup;
 use change::Node;
 pub use change::{SqlFunction, ValueExpr};
 mod comparison;
+pub mod composite;
 mod postgres;
 use comparison::Operand;
 pub use comparison::{Compare, Ordered, QueryLiteral};
@@ -155,6 +156,12 @@ pub(crate) fn scalar(field: &Field, value: Json) -> Result<Scalar> {
         (Kind::Document, value) => {
             Ok(super::JsonDocument::unwrap_wire(value, field.nullable)?.scalar())
         }
+        (Kind::Float, Json::Number(n)) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(Store::scalar)
+            .ok_or(Error::Invalid(field.name)),
+        (Kind::Binary, Json::String(s)) => Ok(s.parse::<super::Binary>()?.scalar()),
         (Kind::Bool, Json::Bool(b)) => Ok(Scalar::Bool(b)),
         (Kind::Pg(pg), value) => Ok(Scalar::Text(pg.normalize(value, false)?.to_string())),
         (Kind::Date, Json::String(s)) => Ok(s.parse::<super::Date>()?.scalar()),
@@ -213,6 +220,11 @@ impl<M: Model> Assignment<M> {
         let value = match (field.kind, self.1.literal()?) {
             (_, Scalar::Null) if field.nullable => Json::Null,
             (Kind::Text | Kind::UuidRef, Scalar::Text(v)) => Json::String(v.clone()),
+            (Kind::Integer, Scalar::Integer(v)) if field.numeric_integer => Json::from(*v),
+            (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => {
+                Json::from(f64::from_bits(*bits))
+            }
+            (Kind::Binary, Scalar::Binary(bytes)) => Json::String(hex::encode(bytes)),
             (Kind::Integer | Kind::Ref, Scalar::Integer(v)) => v.json(),
             (Kind::Bool, Scalar::Bool(v)) => v.json(),
             (Kind::Pg(pg), Scalar::Text(v)) => pg.normalize(serde_json::from_str(v)?, false)?,
@@ -1089,6 +1101,13 @@ fn bind_value(sql: &mut Sql, kind: Kind, name: &'static str, value: &Scalar) -> 
         {
             sql.push_bind(None::<String>)
         }
+        Scalar::Null if kind == Kind::Float => sql.push_bind(None::<f64>),
+        Scalar::Null if kind == Kind::Binary => sql.push_bind(None::<Vec<u8>>),
+        Scalar::Binary(bytes) => sql.push_bind(bytes.as_slice()),
+        Scalar::Float(bits) if f64::from_bits(*bits).is_finite() => {
+            sql.push_bind(f64::from_bits(*bits))
+        }
+        Scalar::Float(_) => return Err(Error::Invalid(name)),
         Scalar::Null => sql.push_bind(None::<i64>),
         Scalar::Integer(n) => sql.push_bind(*n),
         Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(name)),
@@ -1225,6 +1244,55 @@ fn predicate(
     Ok(())
 }
 
+fn validate_literal(
+    field: &Field,
+    value: &Scalar,
+    text_rule: Option<super::TextRule>,
+    validator: Option<super::FieldValidator>,
+) -> Result<()> {
+    match (field.kind, value) {
+        (_, Scalar::Null) if field.nullable => (),
+        (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
+        (Kind::Text, Scalar::Text(text)) => {
+            field.validate_text(text)?;
+            // Explicit storage() and expression literals can supply a
+            // plain String. Do not let them bypass the model's rule.
+            if text_rule.is_some_and(|rule| !rule.accepts_stored(text)) {
+                return Err(Error::Invalid(field.name));
+            }
+        }
+        (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => (),
+        (Kind::Binary, Scalar::Binary(_)) => (),
+        (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
+        (Kind::Pg(kind), Scalar::Text(text)) => {
+            kind.normalize(serde_json::from_str(text)?, false)?;
+        }
+        (Kind::Integer, Scalar::Integer(n)) => field
+            .validate_integer(*n)
+            .map_err(|_| Error::Invalid(field.name))?,
+        (
+            Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
+            Scalar::Integer(n),
+        ) => {
+            let (min, max) = field.kind.encoded_range()?;
+            if !(min..=max).contains(n) {
+                return Err(Error::Invalid(field.name));
+            }
+        }
+        (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
+        (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
+        _ => return Err(Error::Invalid(field.name)),
+    }
+    if let Some(validate) = validator {
+        validate(value).map_err(|code| {
+            Error::Validation(vec![
+                field.input_error(crate::FieldError::new(field.name, code)),
+            ])
+        })?;
+    }
+    Ok(())
+}
+
 fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     let mut seen = BTreeSet::new();
     for Assignment(field, node, _) in values {
@@ -1245,42 +1313,20 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             }
             // An arbitrary SQL expression cannot run a Rust value codec.
             // Reject before changing any rows, including bulk updates.
+            if M::validator(field.name).is_some() {
+                return Err(Error::Invalid("expression for a validated field"));
+            }
             if M::text_rule(field.name).is_some() {
                 return Err(Error::Invalid("expression for a custom text field"));
             }
             continue;
         };
-        match (field.kind, value) {
-            (_, Scalar::Null) if field.nullable => (),
-            (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
-            (Kind::Text, Scalar::Text(text)) => {
-                field.validate_text(text)?;
-                // Explicit storage() and expression literals can supply a
-                // plain String. Do not let them bypass the model's rule.
-                if M::text_rule(field.name).is_some_and(|rule| !rule.accepts_stored(text)) {
-                    return Err(Error::Invalid(field.name));
-                }
-            }
-            (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
-            (Kind::Pg(kind), Scalar::Text(text)) => {
-                kind.normalize(serde_json::from_str(text)?, false)?;
-            }
-            (Kind::Integer, Scalar::Integer(n)) => field
-                .validate_integer(*n)
-                .map_err(|_| Error::Invalid(field.name))?,
-            (
-                Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
-                Scalar::Integer(n),
-            ) => {
-                let (min, max) = field.kind.encoded_range()?;
-                if !(min..=max).contains(n) {
-                    return Err(Error::Invalid(field.name));
-                }
-            }
-            (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
-            (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
-            _ => return Err(Error::Invalid(field.name)),
-        }
+        validate_literal(
+            field,
+            value,
+            M::text_rule(field.name),
+            M::validator(field.name),
+        )?;
     }
     for Assignment(field, node, _) in values {
         if !matches!(node, Node::Literal(_)) {
@@ -1288,17 +1334,30 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         }
     }
     if insert {
-        for f in M::FIELDS {
-            if !seen.contains(f.name)
-                && f.required_on_create()
-                && !f.kind.is_key()
-                && f.kind != Kind::Revision
-            {
-                return Err(Error::Invalid(f.name));
-            }
-        }
+        validate_omissions(M::FIELDS, &seen, M::validator)?;
     } else if values.is_empty() && !M::FIELDS.iter().any(|f| f.kind == Kind::Revision) {
         return Err(Error::Invalid("empty update"));
+    }
+    Ok(())
+}
+
+// Scalar and tuple identities share omission semantics. A missing nullable
+// value is validated as NULL only when no default supplies a value.
+fn validate_omissions(
+    fields: &[Field],
+    seen: &BTreeSet<&str>,
+    validator: fn(&str) -> Option<super::FieldValidator>,
+) -> Result<()> {
+    for field in fields {
+        if seen.contains(field.name) {
+            continue;
+        }
+        if let Some(error) = field.check_null(field.name, validator(field.name)) {
+            return Err(Error::Validation(vec![error]));
+        }
+        if field.required_on_create() && !field.kind.is_key() && field.kind != Kind::Revision {
+            return Err(Error::Invalid(field.name));
+        }
     }
     Ok(())
 }
@@ -1308,6 +1367,25 @@ pub(super) use unique::Unique;
 mod batch;
 mod through;
 pub(super) use batch::{GROUP_BINDS, insert_with_target};
+
+// Factories run only on omitted values, inside the actual write unit.
+// The resulting assignments still pass ordinary storage validation.
+fn apply_factories<M>(
+    values: &mut Vec<Assignment<M>>,
+    fields: &'static [Field],
+    generate: fn(&str) -> Option<Result<Scalar>>,
+) -> Result<()> {
+    for field in fields.iter().filter(|field| field.factory) {
+        if !values.iter().any(|a| a.0.name == field.name) {
+            values.push(Assignment(
+                field,
+                Node::Literal(generate(field.name).ok_or(Error::Invalid(field.name))??),
+                PhantomData,
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn prepare_insert<M: Model>(
     values: &mut Vec<Assignment<M>>,
@@ -1322,6 +1400,7 @@ fn prepare_insert<M: Model>(
             Some(_) => return Err(Error::Forbidden),
         }
     }
+    apply_factories(values, M::FIELDS, M::insert_default)?;
     // Reject caller-supplied primary keys before inserting our own. An
     // integer key is left to the engine, including in multi-row inserts.
     validate(values, true)?;
