@@ -70,6 +70,12 @@ nullable!(
 impl<const P: u8, const S: u8> OptionalValue for Decimal<P, S> {
     type Optional = Option<Self>;
 }
+impl<T: crate::data::PgElement> OptionalValue for crate::PgArray<T> {
+    type Optional = Option<Self>;
+}
+impl<T: crate::data::PgEndpoint> OptionalValue for crate::PgRange<T> {
+    type Optional = Option<Self>;
+}
 impl<T: Store> OptionalValue for Option<T> {
     type Optional = Self;
 }

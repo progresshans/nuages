@@ -157,6 +157,11 @@ impl Column {
                 "{name} INTEGER DEFAULT 1 CHECK ({name} BETWEEN 1 AND {})",
                 Revision::MAX
             ),
+            Kind::Pg(_) => {
+                return Err(Error::Schema(
+                    crate::data::postgres::REQUIRES_POSTGRES.into(),
+                ));
+            }
             Kind::Binary => format!("{name} BLOB CHECK (typeof({name}) IN ('blob', 'null'))"),
             Kind::Float => format!(
                 "{name} REAL CHECK ({name} BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308)"
@@ -617,6 +622,12 @@ impl Table {
                     self.name, column.name
                 )));
             }
+            if matches!(column.kind, Kind::Pg(_)) && !column.native {
+                return Err(Error::Schema(format!(
+                    "{}.{} needs native PostgreSQL storage",
+                    self.name, column.name
+                )));
+            }
             if matches!(column.kind, Kind::Document | Kind::Binary) && column.unique {
                 return Err(Error::Schema(format!(
                     "{}.{}: document and blob uniqueness is not supported",
@@ -899,6 +910,24 @@ impl Schema {
         }
     }
 
+    pub(super) fn postgres_only(&self) -> bool {
+        self.models.values().any(|table| {
+            table
+                .columns
+                .iter()
+                .any(|column| matches!(column.kind, Kind::Pg(_)))
+        })
+    }
+
+    pub(super) fn require_engine(&self, dialect: crate::db::Dialect) -> Result<()> {
+        if dialect != crate::db::Dialect::Postgres && self.postgres_only() {
+            return Err(Error::Schema(
+                crate::data::postgres::REQUIRES_POSTGRES.into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn catalog(&self) -> Result<BTreeMap<String, String>> {
         let mut objects = BTreeMap::new();
         let mut tables = BTreeSet::new();
@@ -931,7 +960,23 @@ impl Schema {
             }
             table.validate_keys()?;
             table.validate_checks()?;
-            register(&table.name, table.sqlite_sql(self)?, true)?;
+            // Neutral catalog users validate identifiers and references
+            // on all drivers. SQLite rendering is unavailable for native
+            // PostgreSQL collections. for_sqlite rejects such histories
+            // before comparing physical definitions or executing any DDL.
+            let ddl = if table
+                .columns
+                .iter()
+                .any(|field| matches!(field.kind, Kind::Pg(_)))
+            {
+                for field in &table.columns {
+                    self.scope_pair(table, field)?;
+                }
+                String::new()
+            } else {
+                table.sqlite_sql(self)?
+            };
+            register(&table.name, ddl, true)?;
             for (index, sql) in table.index_sql() {
                 register(&index, sql, false)?;
             }

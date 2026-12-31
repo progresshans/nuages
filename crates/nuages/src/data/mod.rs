@@ -29,6 +29,8 @@ mod period;
 #[doc(hidden)]
 pub use period::{CalendarPart, PeriodRule};
 mod native;
+mod postgres;
+pub use postgres::{PgArray, PgElement, PgEndpoint, PgRange, PgType};
 #[cfg(feature = "dto")]
 #[doc(hidden)]
 pub mod projection_dto;
@@ -243,6 +245,7 @@ pub enum Kind {
     UuidRef,
     Text,
     Document,
+    Pg(PgType),
     Bool,
     Integer,
     Float,
@@ -384,6 +387,7 @@ impl Kind {
                 | Self::UuidKey
                 | Self::UuidRef
                 | Self::Document
+                | Self::Pg(_)
         )
     }
 

@@ -151,6 +151,49 @@ assert_eq!(item.subtotal, 1350);
 - 같은 행의 저장된 정수 열과 다른 정수 열 또는 정수 리터럴에 `+`, `-`, `*` 중 하나를 적용한다. 참조에는 Rust 필드 이름을 쓴다. 입력 중 NULL이 가능하면 결과도 `Option`이어야 한다. 복합 기본 키의 정수 열은 식의 입력으로 쓸 수 있다. 계산 열 자체를 키 구성 요소로 지정할 수 없다. 식의 피연산자나 결과로 자동 발급 키·UUID·다른 계산 열·고정 소수점은 지원하지 않는다. 다른 모델의 값, 여러 단계 연산이나 DB 함수가 필요하면 조회 식이나 서비스 로직을 사용한다.
 - 기존 값에 한 번 적용하는 기본값과 달리 이후 행 변경에도 계속 적용된다. 계산 열에는 상수·함수·DB 기본값, 검증 함수, 날짜별 고유성 검사 또는 자동 시각을 함께 지정할 수 없다. 외부 DB의 임의 생성 식은 자동 추론하지 않는다. [이전, 범위 초과와 복구](DATABASES.md#저장-계산-열을-추가할-때)
 
+## PostgreSQL 전용 배열과 구간
+
+[Agenda 장소 검색](../examples/agenda/src/venues.rs)은 시설 목록과 대관 기간, 수용 인원을 모델에 지정한다. PostgreSQL을 쓰는 구성에서만 등록한다.
+
+```rust
+#[derive(Model)]
+#[model(name = "agenda.Venue", table = "agenda_venue")]
+struct Venue {
+    id: Key<Self>,
+    amenities: PgArray<String>,
+    open_days: PgRange<Date>,
+    group_size: PgRange<i32>,
+}
+
+let days = PgRange::new("2028-02-01".parse::<Date>()?, "2028-03-01".parse()?)?;
+let venue = Venue::create([
+    Venue::AMENITIES.set(PgArray::new(["piano".to_owned(), "stage".to_owned()])),
+    Venue::OPEN_DAYS.set(days),
+    Venue::GROUP_SIZE.set(PgRange::new(2, 6)?),
+]).await?;
+
+let day: Date = "2028-02-29".parse()?;
+let rooms = Venue::filter(|v| {
+    v.amenities.contains("piano") & v.open_days.contains(day) & v.group_size.contains(5)
+}).await?;
+```
+
+| 선언 | 저장 열 | JSON 예 |
+|---|---|---|
+| `PgArray<String>` | `text[]` | `["piano","stage"]` |
+| `PgArray<i32>` | `integer[]` | `[1,2]` |
+| `PgArray<i64>` | `bigint[]` | `["1","9223372036854775807"]` |
+| `PgArray<Date>` | `date[]` | `["2028-02-29"]` |
+| `PgRange<i32>` | `int4range` | `[2,6]` |
+| `PgRange<i64>` | `int8range` | `["-1","10"]` |
+| `PgRange<Date>` | `daterange` | `["2028-02-29",null]` |
+
+배열은 순서와 중복을 보존한다. 원소 한 개의 포함은 `contains`, 여러 개는 `contains_all`로 검사한다. 포함 여부는 PostgreSQL의 중복 처리 규칙을 따른다. `overlaps`는 원소가 하나라도 겹치는지, `contained_by`는 주어진 배열에 모든 원소가 포함되는지 검사한다.
+
+구간은 시작을 포함하고 끝은 제외한다. `PgRange::new(2, 6)?`에 5는 포함되고 6은 포함되지 않는다. 두 끝이 같으면 빈 구간으로 정규화한다. 역순 입력은 거절한다. `PgRange::bounds(Some(2), None)?`처럼 한쪽을 열 수 있다. 구간끼리는 `overlaps`, `contains_range`, `contained_by`를 사용한다.
+
+HTML 편집기와 모델 폼은 위 JSON을 텍스트로 받는다. 배열이나 구간 자체를 비워 둘 수 있으면 `Option`을 사용한다. 구간에서 `[]`는 빈 구간, `[null,null]`은 양끝이 열린 구간, `null`은 열 자체의 NULL이다. [DB와 기존 데이터 범위](DATABASES.md#postgresql-배열과-구간)
+
 ## 저장 타입과 입력 타입을 정하는 법
 
 | 필요한 값 | 현재 쓰는 방식 | 별도 설계할 부분 |

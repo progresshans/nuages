@@ -207,6 +207,10 @@ impl DraftColumn {
 
 pub(super) fn caution(col: &Column, dialect: Dialect) -> Option<DraftIssue> {
     match (dialect, col.data_type.as_str()) {
+        (Dialect::Postgres, kind) if crate::data::PgType::from_type(kind).is_some() => Some(issue(
+            "native_collection",
+            "check one-dimensional, one-based arrays without null elements and representable range endpoints",
+        )),
         (Dialect::Sqlite, "bool" | "boolean") => Some(issue(
             "boolean_values",
             "verify that stored flags contain only 0 or 1",
@@ -254,6 +258,7 @@ pub(super) fn storage(col: &Column) -> String {
         | "mediumtext" | "longtext" | "uuid" | "date" | "datetime" | "time" | "timestamp"
         | "timestamptz" | "json" | "jsonb" | "blob" | "longblob" | "bytea" | "real" | "double"
         | "float" => base.to_owned(),
+        kind if crate::data::PgType::from_type(kind).is_some() => base.to_owned(),
         _ => "unknown".to_owned(),
     }
 }

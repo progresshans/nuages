@@ -75,6 +75,13 @@ const POSTGRES: Queries = Queries {
                 WHEN 'pg_catalog.uuid'::regtype THEN 'uuid'
                 WHEN 'pg_catalog.float8'::regtype THEN 'double'
                 WHEN 'pg_catalog.bytea'::regtype THEN 'bytea'
+                WHEN 'pg_catalog.text[]'::regtype THEN 'text[]'
+                WHEN 'pg_catalog.int4[]'::regtype THEN 'integer[]'
+                WHEN 'pg_catalog.int8[]'::regtype THEN 'bigint[]'
+                WHEN 'pg_catalog.date[]'::regtype THEN 'date[]'
+                WHEN 'pg_catalog.int4range'::regtype THEN 'int4range'
+                WHEN 'pg_catalog.int8range'::regtype THEN 'int8range'
+                WHEN 'pg_catalog.daterange'::regtype THEN 'daterange'
                 ELSE 'unsupported' END,
             CASE WHEN a.atttypid='pg_catalog.varchar'::regtype AND a.atttypmod>=4
                 THEN (a.atttypmod - 4)::bigint END,

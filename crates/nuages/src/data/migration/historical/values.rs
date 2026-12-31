@@ -29,6 +29,11 @@ pub enum HistoricalValue {
         scale: u8,
     },
     Document(JsonDocument),
+    /// The stable public JSON shape, paired with its original PostgreSQL type.
+    Pg {
+        kind: crate::data::PgType,
+        value: serde_json::Value,
+    },
     Revision(Revision),
 }
 
@@ -44,6 +49,12 @@ impl HistoricalValue {
             | (Kind::UtcDateTime, Self::UtcDateTime(_))
             | (Kind::Document, Self::Document(_))
             | (Kind::Revision, Self::Revision(_)) => true,
+            (Kind::Pg(pg), Self::Pg { kind, value }) => {
+                *kind == pg
+                    && pg
+                        .normalize(value.clone(), false)
+                        .is_ok_and(|v| &v == value)
+            }
             (Kind::Binary, Self::Binary(_)) => true,
             (Kind::Float, Self::Float(v)) => v.is_finite(),
             (Kind::Text, Self::Text(s)) => {
@@ -104,7 +115,10 @@ impl HistoricalValue {
             // PostgreSQL needs the correct parameter type even when it is NULL.
             match self {
                 Self::Null
-                    if matches!(column.kind, Kind::Text | Kind::UuidRef | Kind::Document) =>
+                    if matches!(
+                        column.kind,
+                        Kind::Text | Kind::UuidRef | Kind::Document | Kind::Pg(_)
+                    ) =>
                 {
                     sql.push_bind(None::<String>)
                 }
@@ -123,6 +137,7 @@ impl HistoricalValue {
                 Self::UtcDateTime(t) => sql.push_bind(t.raw()),
                 Self::Decimal { scaled, .. } => sql.push_bind(*scaled),
                 Self::Document(doc) => sql.push_bind(doc.to_string()),
+                Self::Pg { value, .. } => sql.push_bind(value.to_string()),
                 Self::Revision(version) => sql.push_bind(version.get()),
             };
             Ok(())
@@ -156,6 +171,13 @@ impl HistoricalValue {
                 Kind::Binary => Self::Binary(row.try_get(position)?),
                 Kind::Float => Self::Float(row.try_get(position)?),
                 Kind::Document => Self::Document(row.try_get::<String>(position)?.parse()?),
+                Kind::Pg(kind) => Self::Pg {
+                    kind,
+                    value: kind.normalize(
+                        serde_json::from_str(&row.try_get::<String>(position)?)?,
+                        true,
+                    )?,
+                },
                 Kind::Revision => Self::Revision(Revision::new(row.try_get(position)?)?),
             }
         };

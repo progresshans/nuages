@@ -162,6 +162,12 @@ let found = copies.read(async |tx| {
 
 `get_in`과 `all_in`은 검증에 사용한 읽기 전용 스냅샷을 그대로 받는다. [검사 예제](../crates/nuages/src/data/migration/catalog/existing/tests/partial.rs)는 물리 열 순서가 기본 키 순서와 다른 테이블에서 키 순서를 잘못 지정한 모델과 등록하지 않은 모델을 거절한다. 이 방식은 [관리 대상 복합 키](DATABASES.md#복합-기본-키와-데이터-보존)로 자동 전환하거나 기준점 이력을 쓰지 않는다.
 
+### 기존 PostgreSQL 배열과 구간
+
+`text[]`, `integer[]`, `bigint[]`, `date[]`와 `int4range`, `int8range`, `daterange`는 [PostgreSQL 전용 타입](MODEL_FIELDS.md#postgresql-전용-배열과-구간)으로 제안한다. 이 타입은 원래부터 네이티브 열을 읽으므로 `existing().model::<Venue>()`를 사용한다. `native().column(...)`에 같은 컬렉션을 다시 지정하지 않는다.
+
+초안 생성은 테이블의 실제 행을 읽지 않는다. `native_collection` 경고가 있으면 다차원 배열, 1 이외의 시작 첨자, NULL 원소와 표현 범위를 벗어난 날짜가 있는지 검토한다. 모델로 읽을 때 표현할 수 없는 행은 오류를 반환한다.
+
 ## 서버 DB의 네이티브 열 읽기
 
 PostgreSQL이나 MySQL이 직접 관리하는 테이블에서 날짜·시각·금액·JSON이 Nuages의 일반 저장 표현과 다를 수 있다. [`NativeRead`](../crates/nuages/src/data/migration/catalog/existing/native.rs)는 선언한 외부 열에 한해 SELECT에서 단위를 변환한다. 연결과 모델을 프로젝트의 HTTP 리소스나 마이그레이션에 등록하지 않는다. `inspectdb`의 기본 Rust 초안은 이 해석을 자동으로 선택하지 않는다.

@@ -80,6 +80,9 @@ impl Comparison {
     ) -> Result<()> {
         let mut check = self.check;
         self.visit_local(&mut check)?;
+        if matches!(self.kind, Kind::Pg(_)) && self.right.is_some() {
+            return Err(Error::Invalid("use a native PostgreSQL column comparison"));
+        }
         if self.kind == Kind::Document && self.right.is_some() {
             return Err(Error::Invalid("JSON document comparison"));
         }

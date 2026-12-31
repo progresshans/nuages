@@ -543,6 +543,9 @@ impl Input {
                 value = Value::Null;
             } else if f.kind == Kind::Bool {
                 value = bind::form_bool(f, &value)?;
+            } else if matches!(f.kind, Kind::Pg(_)) {
+                value = serde_json::from_str(value.as_str().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
             }
         }
         if f.kind == Kind::Float && html && !value.is_null() {
@@ -914,6 +917,7 @@ impl Form {
                 }
                 Kind::Bool => "checkbox",
                 _ if !field.readable => "password",
+                Kind::Pg(_) => "textarea",
                 _ if field.multiline => "textarea",
                 _ => text_widget(field),
             };

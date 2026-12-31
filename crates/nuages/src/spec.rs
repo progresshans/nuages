@@ -296,6 +296,7 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
         Kind::Ref | Kind::Key => key(),
         Kind::UuidRef | Kind::UuidKey => uuid(),
         Kind::Document => json!({"description":"A JSON document, including JSON null."}),
+        Kind::Pg(pg) => pg.wire_schema(),
         Kind::Float => json!({"type":"number", "format":"double"}),
         Kind::Binary => {
             json!({"type":"string","pattern":"^(?:[0-9a-f]{2})*$", "x-binary-encoding":"hex"})

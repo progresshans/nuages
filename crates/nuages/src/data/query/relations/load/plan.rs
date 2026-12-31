@@ -96,6 +96,7 @@ fn same_predicate(left: &Arc<Expr>, right: &Arc<Expr>) -> bool {
         (Expr::Constant(a), Expr::Constant(b)) => a == b,
         (Expr::Eq(a, x), Expr::Eq(b, y)) => a == b && x == y,
         (Expr::In(a, x), Expr::In(b, y)) => a == b && x == y,
+        (Expr::Pg(a, p, x), Expr::Pg(b, q, y)) => a == b && p == q && x == y,
         (Expr::Contains(a, x), Expr::Contains(b, y))
         | (Expr::IContains(a, x), Expr::IContains(b, y)) => a == b && x == y,
         (Expr::Compare(a, op, x), Expr::Compare(b, other, y)) => a == b && op == other && x == y,
