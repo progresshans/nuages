@@ -1,6 +1,6 @@
 //! Only the two declared columns of the six-column catalog may be read.
 use super::*;
-use crate::data::{CursorKey, DraftStatus, catalog};
+use crate::data::{CompositeModel, CursorKey, DraftStatus, catalog};
 
 #[derive(Model)]
 #[model(name = "legacy.Code", table = "legacy_codes")]
@@ -17,6 +17,41 @@ struct Pair {
     code: String,
 }
 
+#[derive(Model)]
+#[model(
+    name = "legacy.ScannedPair",
+    table = "legacy_pair",
+    primary_key(branch, id)
+)]
+struct ScannedPair {
+    id: i64,
+    #[column(max_len = 24)]
+    code: String,
+    branch: i64,
+}
+
+#[derive(Model)]
+#[model(
+    name = "legacy.PairKey",
+    table = "legacy_pair",
+    primary_key(branch, id)
+)]
+struct PairKey {
+    id: i64,
+    branch: i64,
+}
+
+#[derive(Model)]
+#[model(
+    name = "legacy.Reversed",
+    table = "legacy_pair",
+    primary_key(id, branch)
+)]
+struct Reversed {
+    id: i64,
+    branch: i64,
+}
+
 pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
     for statement in [
         "CREATE TABLE legacy_codes (
@@ -25,7 +60,8 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
         "INSERT INTO legacy_codes VALUES (1, 'SKU-A', TRUE, 14.25, NULL, 31)",
         "CREATE TABLE legacy_pair (
              id BIGINT NOT NULL, code VARCHAR(24) NOT NULL, branch BIGINT NOT NULL,
-             PRIMARY KEY(id, branch))",
+             PRIMARY KEY(branch, id))",
+        "INSERT INTO legacy_pair (id, code, branch) VALUES (8, 'SKU-9', 9), (8, 'SKU-7', 7)",
     ] {
         db::query(statement).execute(pool).await?;
     }
@@ -52,8 +88,9 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
     assert!(codes.columns[3].storage.ends_with("(12,2)"));
     assert_eq!(codes.columns[4].issue.unwrap().code, "temporal_encoding");
     assert_eq!(table("legacy_publisher").status, DraftStatus::Generated);
-    assert_eq!(table("legacy_pair").status, DraftStatus::Skipped);
-    assert_eq!(table("legacy_pair").issue.unwrap().code, "primary_key");
+    assert_eq!(table("legacy_pair").status, DraftStatus::Generated);
+    assert!(draft.source.contains("primary_key(branch, id)"));
+    assert!(!draft.source.contains("SKU-9"));
     assert_eq!(table("no_such_table").issue.unwrap().code, "missing_table");
     assert!(draft.source.contains("LegacyPublisher") && !draft.source.contains("LegacyCodes"));
     assert!(!serde_json::to_string(&draft)?.contains("SKU-A"));
@@ -66,6 +103,41 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
         db::Dialect::Sqlite => assert_eq!(codes.columns[2].scalar, Some("bool")),
     }
     let before = catalog::read(pool).await?;
+    let pairs = project.existing().composite::<ScannedPair>();
+    assert!(pairs.compare().await?.is_compatible());
+    pairs
+        .read(async |tx| {
+            assert!(tx.is_read_only());
+            let rows = ScannedPair::query()
+                .get_in(tx, [(9, 8), (7, 8), (8, 9)])
+                .await?;
+            assert_eq!(rows[0].as_ref().unwrap().code, "SKU-9");
+            assert_eq!(rows[1].as_ref().unwrap().code, "SKU-7");
+            assert!(rows[2].is_none());
+            assert!(matches!(
+                PairKey::query().all_in(tx).await,
+                Err(Error::Forbidden)
+            ));
+            Ok(())
+        })
+        .await?;
+    let ordered = project
+        .existing()
+        .partial_composite::<PairKey>()
+        .read(async |tx| PairKey::query().all_in(tx).await)
+        .await?;
+    assert_eq!(
+        ordered.iter().map(PairKey::pk).collect::<Vec<_>>(),
+        [(7, 8), (9, 8)]
+    );
+    assert!(
+        !project
+            .existing()
+            .partial_composite::<Reversed>()
+            .compare()
+            .await?
+            .is_compatible()
+    );
     let strict = project.existing().model::<Code>();
     assert_eq!(strict.compare().await?.differences.len(), 4);
     let blocked: Result<()> = strict

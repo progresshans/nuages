@@ -95,16 +95,32 @@ impl DraftTable {
                 DraftColumn::inspect(dialect, col, index + 1, unique)
             })
             .collect::<Vec<_>>();
-        let mut keys = columns.iter().filter(|c| c.primary_key.is_some());
-        let valid_key = matches!(keys.next(),Some(c) if c.name.as_deref()==Some("id")
-            && c.primary_key==Some(1) && !c.nullable && c.scalar==Some("i64"))
-            && keys.next().is_none();
+        let mut keys = columns
+            .iter()
+            .filter(|c| c.primary_key.is_some())
+            .collect::<Vec<_>>();
+        keys.sort_unstable_by_key(|c| c.primary_key);
+        let valid_key = match keys.as_slice() {
+            [] => false,
+            [c] => {
+                c.name.as_deref() == Some("id")
+                    && c.primary_key == Some(1)
+                    && !c.nullable
+                    && c.scalar == Some("i64")
+            }
+            keys => keys.iter().enumerate().all(|(i, c)| {
+                c.primary_key == Some(i + 1)
+                    && !c.nullable
+                    && c.issue.is_none()
+                    && !table.columns[c.position - 1].identity
+            }),
+        };
         let (status, why) = if !valid_key {
             (
                 DraftStatus::Skipped,
                 Some(issue(
                     "primary_key",
-                    "expected a single non-null integer id key representable as i64",
+                    "expected a non-null integer id or an ordered composite key with non-null scalar members",
                 )),
             )
         } else if columns.iter().all(|c| c.issue.is_none()) {
