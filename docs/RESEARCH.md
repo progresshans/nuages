@@ -1,5 +1,15 @@
 # Nuages 설계 근거와 확인 범위
 
+## 모델과 관리자 통합 전 대조
+
+[9e55834e](https://github.com/progresshans/nuages/tree/9e55834ebf1d548a8741733a913b2b1659132ed0)와 Django 6.1.4의 SQLite 조회를 비교했다. [공연 자료](https://github.com/progresshans/nuages/blob/9e55834e/crates/nuages/tests/storage/relations.rs#L162-L198)의 관계를 한 조직으로 단순화했다. 유효한 1·3번과 유효하지 않은 2번 입장권이 있을 때 Django에서 두 조건을 한 filter에 주면 0건, 두 호출로 나누면 같은 공연 2건, distinct 후 1건이다. Nuages의 두 독립 EXISTS는 1건, any는 0건이었다. [다중 관계](https://docs.djangoproject.com/en/6.1/topics/db/queries/#spanning-multi-valued-relationships)의 조건 경계를 따르고 부모 중복은 피한다. 발표자 이름의 NULL에는 미지정 발표자도 포함한다.
+
+입장권과 발표자가 각각 세 건인 공연에서 [복수 집계](https://docs.djangoproject.com/en/6.1/topics/db/aggregation/#combining-multiple-aggregations)를 단순 JOIN하면 건수와 합계는 9·9·18, 두 Count만 distinct로 바꾸면 3·3·18이었다. 합계까지 독립 계산한 결과 3·3·6을 유지한다. [alias](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#alias)는 필터·정렬·출력 표현을 공유하는 기준이다. 물리적인 실행 횟수는 계획에서 확인한다.
+
+Django의 [기본 관리자 등록](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/#modeladmin-objects) 전후 기본 조회 SQL이 같았다. [모델 권한](https://docs.djangoproject.com/en/6.1/topics/auth/default/#default-permissions)은 애플리케이션에서도 쓰고 [LogEntry](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/#logentry-objects)는 관리자 변경을 기록한다. Nuages의 기존 보호 리소스는 등록 시 직접 조회 가능 여부까지 바꾼다. 이 차이가 B·D의 분리 근거다.
+
+소비 앱 65개 Rust 소스의 호출 지점을 비교했다. 직접 Query 생성은 14곳에서 13곳으로 줄었다. 남은 것은 Shop 승인 5·주문 2, Agenda 강연 5·초대 1곳이다. 직접 SQL 건수가 아니다. 수동 JSON 객체 스키마의 properties는 8파일 15곳이며 일부는 의도한 외부 형식이다. 고정 계약을 먼저 확인하고 반복 선언을 줄인다.
+
 [현재 제품 범위](ROADMAP.md#지금) · [리팩토링 결정](DECISIONS.md#전면-리팩토링의-제품-결정) · [비밀번호 방식 비교](#비밀번호-저장-방식을-고른-근거) · [P66 이전의 비교](#p58-이후-조회와-변경을-직접-비교한-결과)
 
 ## ORM 공개 API의 추가 비교
