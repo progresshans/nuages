@@ -251,6 +251,14 @@ fn an_independent_editor_cannot_bypass_a_protected_mount_or_expose_a_private_col
         app().admin(goods).mount(public()),
         app().admin(goods).admin(goods),
         app().admin(|site| {
+            site.register::<Goods>()
+                .list(|g| g.id)
+                .order_by(|g| g.label);
+        }),
+        app().admin(|site| {
+            site.register::<Title>().list(|t| t.text).sortable(|t| t.id);
+        }),
+        app().admin(|site| {
             site.register::<Title>().list(|t| t.editor_secret);
         }),
         app().admin(|site| {

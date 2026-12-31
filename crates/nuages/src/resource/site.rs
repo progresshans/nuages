@@ -5,7 +5,7 @@ use std::{any::TypeId, collections::BTreeMap, pin::Pin, sync::Arc};
 use axum::http::Method;
 use serde_json::{Value, json};
 
-use super::{Admin, Model, Permission, Policy, Resource};
+use super::{Admin, Model, Policy, Resource};
 use crate::{
     App, Context, Error, Response, Result,
     data::Kind,
@@ -55,19 +55,7 @@ impl<M: Policy<Site>, Site: 'static> Entry for Resource<M, Site> {
             // Only summarize model grants on an already visible surface.
             // Record actions continue to require the row and write policies.
             let grants = if M::STAFF_PERMISSIONS {
-                let actor = ctx.require_user()?;
-                Permission::ALL
-                    .into_iter()
-                    .filter(|&grant| {
-                        actor.can_model::<M>(grant)
-                            && match grant {
-                                Permission::View => true,
-                                Permission::Add => add.is_some(),
-                                Permission::Change | Permission::Delete => manages,
-                            }
-                    })
-                    .map(Permission::name)
-                    .collect()
+                super::access::available::<M>(ctx.require_user()?, manages, add.is_some())
             } else {
                 Vec::new()
             };

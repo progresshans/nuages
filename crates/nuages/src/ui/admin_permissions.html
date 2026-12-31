@@ -15,6 +15,7 @@
 </form>
 {% if target %}
 <h2><bdi>{{ target }}</bdi></h2>
+<p class="rights-help">{{ t("staff_usage_help") }}</p>
 {% for row in models %}
 <form action="{{ edit_rights|local_url }}" method="post" class="access-row">
   {{ ui.csrf_input() }}
@@ -22,7 +23,23 @@
   <input type="hidden" name="model" value="{{ row.model }}">
   <input type="hidden" name="previous" value="{{ row.previous }}">
   <fieldset>
-    <legend>{{ row.label }} <small>{{ row.model }}</small></legend>
+    <legend>{{ row.label }}{% if row.label != row.model %} <small>{{ row.model }}</small>{% endif %}</legend>
+    <div class="staff-usage">
+      {% for editor in row.editors %}
+      <p>
+        {% if row.editors|length > 1 %}{{ editor.label }} <small>{{ editor.resource }}</small> · {% endif %}
+        {% if editor.read_only %}<strong>{{ t("read_only") }}</strong> · {% endif %}
+        {{ t("staff_available") }} ·
+        {% for permission in editor.available %}
+          <span data-permission="{{ permission }}">{{ t("grant_" ~ permission) }}</span>{% if not loop.last %}, {% endif %}
+        {% else %}{{ t("staff_none") }}{% endfor %}
+        {% if editor.missing %}
+          <br>{{ t("staff_needs_view") }} ·
+          {% for permission in editor.missing %}<code>{{ permission }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
+        {% endif %}
+      </p>
+      {% endfor %}
+    </div>
     {% for grant in row.options %}
     <label><input type="checkbox" name="{{ grant.name }}" value="1"{% if grant.direct %} checked{% endif %}>
       {{ t("grant_" ~ grant.name) }}

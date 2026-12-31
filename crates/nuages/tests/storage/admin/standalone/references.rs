@@ -166,6 +166,92 @@ async fn related_text_honors_grants_and_never_fetches_per_product() -> Result<()
     app.close().await
 }
 
+#[tokio::test]
+async fn grant_preview_preserves_stored_rights_and_respects_editor_limits() -> Result<()> {
+    use Permission::*;
+    use serde_json::json;
+    let app = App::new("Store")
+        .accounts(Accounts::username())
+        .admin_site("/admin/")
+        .admin(|site| {
+            site.register::<Product>()
+                .list(|p| p.title)
+                .order_by(|p| p.id.asc())
+                .related(|p| p.category.name)
+                .read_only()
+                .page("titles", "Titles", |_, page| {
+                    Response::json_attachment("titles.json", page)
+                });
+            site.register::<Category>();
+        })
+        .test()
+        .await?;
+    for title in ["Zulu", "Amber"] {
+        app.scope(Product::create([Product::TITLE.set(title.into())]))
+            .await?;
+    }
+    let clerk = app.test_staff::<Product>("clerk", &[View, Change]).await?;
+    let manager = app.test_user("manager").await?;
+    let auth = app.auth()?;
+    auth.set_staff(manager.id(), true).await?;
+    auth.set_permission_manager(manager.id(), true).await?;
+    let mut console = manager.login().await?;
+    let url = "/admin/permissions/?user=clerk";
+    let export = "/admin/desk/product/pages/titles/";
+    fn product_rights(html: &str) -> &str {
+        html.split("<form")
+            .find(|form| form.contains(r#"name="model" value="desk.Product""#))
+            .unwrap()
+    }
+
+    let before = console.get(url).await?.expect_status(200);
+    let row = product_rights(before.text()?);
+    assert!(row.contains("읽기 전용") && row.contains("desk.Category.view"));
+    assert!(row.contains(r#"name="change" value="1" checked"#));
+    assert!(!row.contains("data-permission="));
+    clerk.login().await?.get(export).await?.expect_status(403);
+    auth.provision_staff(clerk.id(), "catalog", "desk.Category.view")
+        .await?;
+    let after = console.get(url).await?.expect_status(200);
+    let row = product_rights(after.text()?);
+    assert!(after.text()?.contains("그룹에서 허용"));
+    assert!(!row.contains("desk.Category.view"));
+    assert!(row.contains(r#"data-permission="view""#));
+    assert!(!row.contains(r#"data-permission="change""#));
+    // Keep the existing direct change grant even when this desk is read-only.
+    assert!(row.contains(r#"name="change" value="1" checked"#));
+    console
+        .post_form(
+            "/admin/permissions/",
+            &[
+                ("user", "clerk"),
+                ("model", "desk.Product"),
+                ("previous", "view,change"),
+                ("view", "1"),
+                ("change", "1"),
+            ],
+        )
+        .await?
+        .expect_status(303);
+    assert!(auth.find_user("clerk").await?.can_model::<Product>(Change));
+
+    // The registration may use the key already present in staff links for
+    // ordering. It does not expose that key in a download or user sort menu.
+    let mut viewer = clerk.login().await?;
+    let rows = viewer.get(export).await?.expect_status(200).json()?;
+    assert_eq!(rows["items"], json!([{"title":"Zulu"}, {"title":"Amber"}]));
+    viewer
+        .get("/admin/desk/product/?sort=id")
+        .await?
+        .expect_status(400);
+    viewer
+        .get("/admin/desk/product/1/change/")
+        .await?
+        .expect_status(404);
+    console.get(export).await?.expect_status(403);
+    app.close().await
+}
+
 #[test]
 fn a_related_column_requires_a_visible_reference_and_target_editor() -> Result<()> {
     let dir = tempfile::tempdir()?;

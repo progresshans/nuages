@@ -123,6 +123,13 @@ fn text(key: &str, english: bool) -> &str {
             "계정을 검색하고 모델별로 저장하세요. 쓰기에는 조회 권한도 필요합니다. 그룹 권한은 유지됩니다. 변경한 직원은 다시 로그인해야 합니다.",
             "Find an account and save one model at a time. Include View for writes. Group grants are unchanged. The affected user must sign in again.",
         ),
+        "staff_usage_help" => (
+            "체크 상자는 모델에 저장할 개인 권한입니다. 현재 기본 작업에는 그룹 권한과 각 관리 화면의 제한이 반영됩니다. 개별 항목과 맞춤 작업은 실행할 때 권한을 다시 확인합니다.",
+            "Checkboxes set direct model permissions. Available actions include group grants and account for each editor’s limits. Individual records and custom actions have their own checks.",
+        ),
+        "staff_available" => ("현재 기본 작업", "Available actions"),
+        "staff_none" => ("없음", "None"),
+        "staff_needs_view" => ("추가로 필요한 조회 권한", "Missing view permissions"),
         "grant_view" => ("조회", "View"),
         "grant_add" => ("추가", "Add"),
         "grant_change" => ("수정", "Change"),
