@@ -1,5 +1,7 @@
 //! Run exactly once in a fresh database supplied by ./db test.
 pub(in crate::data::migration) mod account;
+#[cfg(feature = "mysql")]
+mod created;
 #[path = "../../../../tests/support/phase.rs"]
 mod phase;
 use super::super::{composite, upgrade_tests};
@@ -360,6 +362,11 @@ async fn column_changes(
     upgrade_tests::rename::constrained::exercise(pool, &base, root).await?;
     let base = || upgrade_tests::rename::constrained::register(base());
     super::super::removal::tests::exercise(pool, &base, root).await?;
+    #[cfg(feature = "mysql")]
+    if let Pool::MySql(db, _) = pool {
+        let base = || super::super::removal::tests::register(base());
+        created::exercise(db, &base, root).await?;
+    }
     #[cfg(feature = "postgres")]
     if let Pool::Postgres(pg, _) = pool {
         compacted_columns(pg).await?;
@@ -484,6 +491,14 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     let base = || upgrade_tests::rename::register(base());
     let base = || upgrade_tests::rename::constrained::register(base());
     let base = || super::super::removal::tests::register(base());
+    #[cfg(feature = "mysql")]
+    let base = || {
+        if pool.dialect() == Dialect::MySql {
+            created::register(base())
+        } else {
+            base()
+        }
+    };
     let base = || crate::data::identity::tests::register(base());
     let installed = upgrade_tests::original(base()).project(root.path())?;
     installed.migrations().make()?;
