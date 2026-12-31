@@ -9,6 +9,7 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
             assert_queries(0, async {
                 assert!(matches!(plan.count().await, Err(Error::Forbidden)));
                 assert!(matches!(plan.exists().await, Err(Error::Forbidden)));
+                assert!(matches!(plan.get([]).await, Err(Error::Forbidden)));
                 assert!(matches!(plan.limit(0).all().await, Err(Error::Forbidden)));
             })
             .await;
@@ -36,6 +37,7 @@ pub(super) async fn exercise(app: &Application, schedule: &Schedule) -> Result<(
     tx.run(async {
         metric_pages(schedule).await?;
         named_records(schedule).await?;
+        keyed_records(schedule).await?;
         let totals = Show::annotate(|s| s.tickets.count())
             .order_by(|s| s.id.asc())
             .limit(1)
@@ -284,6 +286,10 @@ async fn metric_pages(schedule: &Schedule) -> Result<()> {
         assert_queries(0, hidden.all()).await,
         Err(Error::Forbidden)
     ));
+    assert!(matches!(
+        assert_queries(0, hidden.get([])).await,
+        Err(Error::Forbidden)
+    ));
     Ok(())
 }
 
@@ -369,15 +375,35 @@ async fn named_records(schedule: &Schedule) -> Result<()> {
     assert_eq!((stats.statements, stats.bind_count), (1, 6));
     let (count, stats) = measure_queries(aliases.count()).await;
     assert_eq!((count?, stats.bind_count), (2, 4));
+    let keys = [opening, preview, closing, workshop, opening];
+    let (positions, stats) = measure_queries(aliases.get(&keys)).await;
+    assert_eq!(
+        positions?
+            .into_iter()
+            .map(|s| s.map(|s| s.id))
+            .collect::<Vec<_>>(),
+        [Some(opening), None, Some(closing), None, Some(opening)]
+    );
+    // Four distinct keys + the count query's four parameters. In particular
+    // the selected ordering's conditional SUM does not run on a key lookup.
+    assert_eq!(
+        (stats.statements, stats.bind_count, stats.rows_returned),
+        (1, 8, 2)
+    );
 
     assert_queries(0, async {
         let shadow = Show::annotate_as::<Shadow>();
         assert!(matches!(shadow.count().await, Err(Error::Invalid(_))));
+        assert!(matches!(shadow.get([]).await, Err(Error::Invalid(_))));
         assert!(matches!(shadow.first().await, Err(Error::Invalid(_))));
         // The parent itself has a private field which the result would
         // expose via Deref, even though the measure uses a public path.
         let hidden = Speaker::annotate_as::<FullSpeaker>();
         assert!(matches!(hidden.all().await, Err(Error::Forbidden)));
+        assert!(matches!(
+            hidden.get([schedule.host]).await,
+            Err(Error::Forbidden)
+        ));
         assert!(matches!(hidden.exists().await, Err(Error::Forbidden)));
         assert!(matches!(
             Speaker::alias::<FullSpeaker>().count().await,
@@ -385,5 +411,57 @@ async fn named_records(schedule: &Schedule) -> Result<()> {
         ));
     })
     .await;
+    Ok(())
+}
+
+async fn keyed_records(schedule: &Schedule) -> Result<()> {
+    let [opening, preview, workshop, closing] = schedule.ids;
+    let ranked = Show::annotate_as::<Programme>()
+        .filter(|s| s.ticket_count.gte(1) & s.valid_total.is_not_null())
+        .order_by(|s| (s.ticket_count, s.name.asc()));
+    assert!(assert_queries(0, ranked.get([])).await?.is_empty());
+    let keys = vec![preview, workshop, Key::new(99_999)?, opening, preview];
+    let (rows, stats) = measure_queries(ranked.get(&keys)).await;
+    let mut rows: Vec<Option<Programme>> = rows?;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    assert!(rows[1].is_none() && rows[2].is_none());
+    rows[0].as_mut().unwrap().show.name.clear();
+    assert_eq!(rows[4].as_ref().unwrap().name, "Preview");
+    let first = rows[3].as_ref().unwrap();
+    assert_eq!(
+        (
+            first.id,
+            first.ticket_count,
+            first.seat_total,
+            first.valid_total
+        ),
+        (opening, 3, Some(6), Some(4))
+    );
+    // Neither a missing relation nor a NULL measure means a missing parent.
+    let unnamed = Show::filter(|s| s.lead.name.is_null()).annotate(|s| s.tickets.seat.sum());
+    let keys = [closing, opening, workshop];
+    let slots = assert_queries(1, unnamed.get(keys.as_slice())).await?;
+    assert_eq!(slots[0].as_ref().unwrap().1, Some(6));
+    assert!(slots[1].is_none());
+    assert_eq!(slots[2].as_ref().unwrap().1, None);
+
+    let teams = Team::query().annotate(|t| t.shows.count());
+    let repeated = assert_queries(1, teams.get(vec![schedule.team; 2])).await?;
+    assert_eq!(repeated[1].as_ref().unwrap().1, 4);
+
+    // Cross the ordinary 900-parameter group. A repeated ID in the last
+    // slot must still be fetched just once, in the first statement.
+    let mut keys = vec![closing];
+    for n in 100_000..100_900 {
+        keys.push(Key::new(n)?);
+    }
+    keys.extend([opening, closing]);
+    let (items, stats) = measure_queries(ranked.get_many(&keys)).await;
+    let items = items?;
+    assert_eq!((stats.statements, stats.rows_returned), (2, 2));
+    assert!(items[1..901].iter().all(Option::is_none));
+    for (index, key) in [(0, closing), (901, opening), (902, closing)] {
+        assert_eq!(items[index].as_ref().unwrap().id, key);
+    }
     Ok(())
 }

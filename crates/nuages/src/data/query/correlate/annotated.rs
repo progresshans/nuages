@@ -4,7 +4,7 @@ use super::{
 };
 use crate::data::{
     BoundedRows, Bounds, Filter, HasColumns, Order, OrderTerms, QueryScope, QuerySet, QuerySource,
-    current::access,
+    current::access, keyed_rows, lookup,
 };
 use crate::db::TxMode::Snapshot;
 
@@ -219,12 +219,51 @@ impl<M: Model, A: Annotations<M>, R: Layout<M, A>> Annotated<M, A, R> {
         Ok(self.rows(Bounds::FIRST).await?.pop())
     }
 
-    /// Narrow this branch by primary key before computing the annotations.
-    pub async fn get(&self, id: M::Id) -> Result<R::Item> {
+    /// Restrict the parents by key before computing their annotations.
+    /// A batch preserves the input order, repetitions and missing slots.
+    pub async fn get<K: lookup::Keys<M>>(&self, keys: K) -> Result<lookup::Rows<M, K, R::Item>> {
+        lookup::read!(self, keys, M, R::Item)
+    }
+
+    async fn get_one(&self, id: M::Id) -> Result<R::Item> {
         let parent = self.source.query.refine(Filter::<M>::by_id(id)?);
-        self.read(&parent, ProjectionSpan::Rows(Bounds::FIRST))
-            .await?
-            .exactly_one()
+        access(Snapshot, async |tx| {
+            let plan = self.plan(tx, &parent, Purpose::Keys)?;
+            let row = plan.sql.fetch_one(tx.connection_mut()).await?;
+            self.decode(&Row(row), &plan.aliases)
+        })
+        .await
+    }
+
+    /// Read each distinct parent once in a single snapshot. Repeated
+    /// positions receive independent results without requiring Clone.
+    pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<R::Item>>> {
+        access(Snapshot, async |tx| {
+            let parent = &self.source.query;
+            // Validate even an empty request. The complete plan reserves
+            // parameters for child scopes and reduction filters as well
+            // as the parent predicates before sizing the key batches.
+            let reserved = self.plan(tx, parent, Purpose::Keys)?.sql.bind_count();
+            let width = relations::batch_width(tx.connection_mut().dialect(), reserved)?;
+            let id = M::field("id")?;
+            let column = Column::<M, M::Id>::__new(id);
+            let (keys, mut results) = keyed_rows(ids);
+            for batch in keys.chunks(width) {
+                let selected = parent.refine(column.is_in(batch.iter().copied()));
+                let plan = self.plan(tx, &selected, Purpose::Keys)?;
+                plan.sql
+                    .collect_rows(tx.connection_mut(), |raw| {
+                        let row = Row(raw);
+                        let key = M::Id::read(&row, id.column)?;
+                        results.insert(key, self.decode(&row, &plan.aliases)?, |_| {
+                            self.decode(&row, &plan.aliases)
+                        })
+                    })
+                    .await?;
+            }
+            Ok(results.items)
+        })
+        .await
     }
 
     /// Require exactly one parent, fetching at most one additional match.

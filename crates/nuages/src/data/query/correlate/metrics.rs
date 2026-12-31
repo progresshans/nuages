@@ -223,9 +223,9 @@ impl<M: Model> Controls<M> {
         self.tests.is_empty() && self.order.is_empty()
     }
 
-    /// A count/probe drops the ORDER BY, but an illegal ordering must
-    /// still fail. The model key is added only to break final page ties.
-    fn required(&self, rows: bool) -> Result<BTreeSet<usize>> {
+    /// Keyed and cardinality reads skip ORDER BY, but an illegal ordering
+    /// must still fail. The model key only breaks final page ties.
+    fn required(&self, ordered: bool) -> Result<BTreeSet<usize>> {
         let mut keys = BTreeSet::new();
         for test in &self.tests {
             test.require(&mut keys);
@@ -233,7 +233,7 @@ impl<M: Model> Controls<M> {
         for sort in &*self.order {
             match sort {
                 Sort::Metric(key, ..) => {
-                    if rows {
+                    if ordered {
                         keys.insert(*key);
                     }
                 }
@@ -253,13 +253,13 @@ impl<M: Model> Controls<M> {
         dialect: Dialect,
         aliases: &[String],
         parent: &QuerySet<M>,
-        rows: bool,
+        ordered: bool,
     ) -> Result<()> {
         for (i, test) in self.tests.iter().enumerate() {
             sql.push(if i == 0 { " WHERE " } else { " AND " });
             test.write(sql, aliases)?;
         }
-        if !rows {
+        if !ordered {
             return Ok(());
         }
         if self.order.is_empty() {
@@ -289,6 +289,9 @@ impl<M: Model> Controls<M> {
 #[derive(Clone, Copy)]
 pub(super) enum Purpose {
     Rows(ProjectionSpan),
+    // The caller supplies positions. Apply all parent and metric filters
+    // but do not calculate a sort-only alias or sort the results again.
+    Keys,
     Count,
     Exists,
 }
@@ -305,16 +308,17 @@ impl AnnotationPlan {
         project: bool,
         purpose: Purpose,
     ) -> Result<Self> {
-        if let Purpose::Rows(span) = purpose
-            && project
-            && controls.empty()
-        {
-            return Self::compile(tx, parent, annotations, None, span);
+        let window = match purpose {
+            Purpose::Rows(span) => Some(span),
+            _ => None,
+        };
+        let rows = window.is_some() || matches!(purpose, Purpose::Keys);
+        if rows && project && controls.empty() {
+            return Self::compile(tx, parent, annotations, None, window);
         }
         let parent = tx.prepare(parent)?;
         let dialect = tx.connection_mut().dialect();
-        let rows = matches!(purpose, Purpose::Rows(_));
-        let required = controls.required(rows)?;
+        let required = controls.required(window.is_some())?;
         let mut sql = db::query(r#"WITH "$measures" AS (SELECT "#);
         if rows {
             sql.push(
@@ -347,7 +351,7 @@ impl AnnotationPlan {
         parent.row_source(&mut sql, dialect, &[], None)?;
         sql.push(") SELECT ");
         match purpose {
-            Purpose::Rows(_) => {
+            Purpose::Rows(_) | Purpose::Keys => {
                 sql.push(
                     M::FIELDS
                         .iter()
@@ -382,10 +386,10 @@ impl AnnotationPlan {
             }
         }
         sql.push(r#" FROM "$measures" AS q0"#);
-        controls.apply(&mut sql, dialect, &aliases, &parent, rows)?;
+        controls.apply(&mut sql, dialect, &aliases, &parent, window.is_some())?;
         match purpose {
             Purpose::Rows(span) => Self::span(&mut sql, dialect, span)?,
-            Purpose::Count => {}
+            Purpose::Keys | Purpose::Count => {}
             Purpose::Exists => {
                 sql.push(" LIMIT 1");
             }
