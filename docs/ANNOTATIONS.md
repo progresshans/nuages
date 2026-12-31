@@ -68,6 +68,20 @@ for row in rows {
 
 `#[source]`는 전체 부모를 제공하므로 모든 저장 열이 읽을 수 있어야 한다. 비공개 열이 있는 모델과 권한이 연결된 리소스는 필요한 열만 선택하고 해당 요청의 읽기 범위를 유지해야 한다. 집계용 별칭은 모델의 필드·열 이름을 가릴 수 없다. 모델의 저장 열이나 마이그레이션에는 새 선언이 추가되지 않는다.
 
+## 집계 조건으로 여러 키 찾기
+
+[Shop 장바구니](../examples/shop/src/catalog.rs)의 상품 순서를 유지하면서 태그가 두 개 이상인 상품을 찾는다. 같은 조회에서 키 하나를 넘기면 단건을 읽는다.
+
+```rust
+let products = Product::annotate_as::<TaggedProduct>()
+    .filter(|p| p.tag_count.gte(2));
+let slots: Vec<Option<TaggedProduct>> = products.get(&ids).await?;
+let product: TaggedProduct = products.get(id).await?;
+```
+
+- `annotate`, `annotate_expr`, `annotate_as`는 계산값을 포함하고 `alias`, `alias_expr`는 부모만 반환한다. 조회의 정렬과 관계없이 입력한 키의 순서와 중복을 유지한다. 누락된 행과 조직·집계 조건에 맞지 않는 행의 자리는 `None`이다. 부모가 존재하면서 합계가 NULL이면 해당 자리에 부모 결과가 있고 합계 필드만 `None`이다.
+- 같은 키는 한 번만 조회한다. 많은 키를 조회할 때는 부모와 자식 조건에 쓰인 매개변수까지 고려해 한 스냅샷에서 나눠 읽는다. 정렬에만 필요한 별칭의 계산은 생략하지만, 빈 목록에서도 접근 권한과 선언은 확인한다. [집계와 위치 검사](../crates/nuages/tests/storage/relations/annotations.rs) · [조직별 장바구니 검사](../examples/shop/tests/commerce/isolation.rs)
+
 ## 관리자 목록에 허용된 자식 수 표시하기
 
 [Supply 상품별 대기 발주 화면](../examples/supply/src/demand.rs)은 발주 관리자가 현재 볼 수 있는 대기 행만 센다. 상품 재고를 읽는 직원에게 발주 목록 권한이 없으면 이 화면도 허용하지 않는다.

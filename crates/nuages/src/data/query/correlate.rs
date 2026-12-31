@@ -334,7 +334,7 @@ impl AnnotationPlan {
         parent: &QuerySet<M>,
         annotations: &A,
         columns: Option<String>,
-        window: ProjectionSpan,
+        window: Option<ProjectionSpan>,
     ) -> Result<Self> {
         let parent = tx.prepare(parent)?;
         let dialect = tx.connection_mut().dialect();
@@ -364,8 +364,10 @@ impl AnnotationPlan {
             list.aliases
         };
         parent.row_source(&mut sql, dialect, &[], None)?;
-        parent.order(&mut sql, dialect)?;
-        Self::span(&mut sql, dialect, window)?;
+        if let Some(window) = window {
+            parent.order(&mut sql, dialect)?;
+            Self::span(&mut sql, dialect, window)?;
+        }
         check_binds(&sql, dialect)?;
         Ok(Self { sql, aliases })
     }
@@ -401,7 +403,7 @@ impl Transaction {
             source.query,
             &annotations,
             Some(columns),
-            ProjectionSpan::Page(number, size),
+            Some(ProjectionSpan::Page(number, size)),
         )?;
         let rows = plan.sql.fetch_all(self.connection_mut()).await?;
         decode_page(rows, number, size, |row| {

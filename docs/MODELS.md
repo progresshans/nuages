@@ -649,6 +649,7 @@ report.commit().await?;
 | --- | --- |
 | `Product::get(&ids)`, `query.get(&ids)`, `tx.get_many(&query, &ids)` | `Vec<Option<Product>>`. 직접 접근이 허용된 모델에 한한다. |
 | `query.select::<Card>().get(&ids)`, `Card::get(&ids)` | `Vec<Option<Card>>`. 저장 조회의 이름 있는 결과는 단일 참조와 컬렉션을 함께 읽을 수 있다. 내부 식별 키는 결과에 추가하지 않는다. |
+| `Product::annotate_as::<TaggedProduct>().get(&ids)` | [태그 수를 포함하는 결과](ANNOTATIONS.md#집계-조건으로-여러-키-찾기)를 입력 위치대로 돌려준다. `alias::<TaggedProduct>()`는 조건을 만족한 상품만 같은 위치에 담는다. |
 | `Product::with(\|p\| p.category).prefetch(\|p\| p.tags).get(&ids)` | 각 위치에서 미리 읽은 관계에 접근한다. 중복된 부모가 같은 자식 목록을 공유할 수 있다. |
 | `items.get(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |
 | `items.select::<Scan>().get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)처럼 결과 모양이 일정할 때 `Vec<Option<Scan>>`을 받는다. |

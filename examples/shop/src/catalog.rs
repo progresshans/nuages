@@ -195,3 +195,16 @@ pub async fn tagged_products(
         .order_by(|p| (p.tag_count, p.code.asc()));
     cmd.run(ranked.page((page, PAGE_SIZE))).await
 }
+
+/// Compare a saved cart with a tag-count filter without dropping a line
+/// or making one query per product. A gap never discloses another shop.
+pub async fn tagged_cart(
+    mut cmd: Command,
+    org: Key<Organization>,
+    minimum: i64,
+    lines: &[Key<Product>],
+) -> Result<Vec<Option<TaggedProduct>>> {
+    membership(&mut cmd, org).await?;
+    let products = Product::annotate_as::<TaggedProduct>().filter(|p| p.tag_count.gte(minimum));
+    cmd.run(products.get(lines)).await
+}

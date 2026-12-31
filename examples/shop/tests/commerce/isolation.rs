@@ -241,6 +241,24 @@ pub(super) async fn check(
     .await?;
     assert_eq!(filtered.items.len(), 1);
     assert_eq!(filtered.items[0].code, "NOTE-A5");
+    let lines = [fixture.pen, outside.id, fixture.notebook, fixture.pen];
+    for minimum in [0, 2] {
+        let selected = shop_app::catalog::tagged_cart(
+            app.snapshot_for(fixture.buyer).await?,
+            fixture.org,
+            minimum,
+            &lines,
+        )
+        .await?;
+        let pen = (minimum <= 1).then_some((fixture.pen, 1));
+        assert_eq!(
+            selected
+                .into_iter()
+                .map(|item| item.map(|p| (p.id, p.tag_count)))
+                .collect::<Vec<_>>(),
+            [pen, None, Some((fixture.notebook, 2)), pen]
+        );
+    }
 
     let other_path = format!("/api/organizations/{foreign_org}/products/");
     buyer.get(&other_path).await?.expect_status(404);
