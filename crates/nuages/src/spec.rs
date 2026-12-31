@@ -379,7 +379,7 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
             // Resource and form binding both reject embedded NULs, even
             // for otherwise optional or nullable text.
             result["not"] = json!({"type":"string","pattern":r"\u0000"});
-            if !field.nullable {
+            if !field.allows_blank() {
                 result["minLength"] = 1.into();
             }
         }

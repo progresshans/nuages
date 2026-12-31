@@ -306,6 +306,7 @@ impl Rules {
         if (options.readable(f) || options.plain_entry(f))
             && (options.writable(f, true) || options.writable(f, false))
         {
+            options.control.help = options.control.help.or(f.help);
             options.control.inherit_choices(f);
         }
         options

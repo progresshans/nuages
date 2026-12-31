@@ -69,6 +69,9 @@ where
     const UNIQUE: &'static [&'static [&'static str]] = M::UNIQUE;
     const INDEXES: &'static [&'static [&'static str]] = M::INDEXES;
 
+    fn validator(name: &str) -> Option<crate::data::FieldValidator> {
+        M::validator(name)
+    }
     fn text_rule(name: &str) -> Option<TextRule> {
         M::text_rule(name)
     }

@@ -299,6 +299,13 @@ impl Table {
             )));
         }
         for field in fields {
+            if let Some(value) = field.default_value() {
+                field
+                    .check_input(&value, M::validator(field.name))
+                    .map_err(|err| {
+                        Error::Schema(format!("{name}.{} default fails {}", field.name, err.code))
+                    })?;
+            }
             if let Some(crate::data::TextFormat::Choices(choices)) = field.text_format
                 && (field.multiline
                     || choices

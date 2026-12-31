@@ -127,6 +127,7 @@ pub struct Input {
     repeated: bool,
     source: Option<(&'static Field, InputUse)>,
     text_rule: Option<TextRule>,
+    validator: Option<crate::data::FieldValidator>,
     pub(crate) field: Field,
     required: bool,
     trim: bool,
@@ -145,6 +146,7 @@ impl Input {
             repeated: false,
             source: None,
             text_rule: None,
+            validator: None,
             field: Field {
                 readable: true,
                 create: true,
@@ -194,6 +196,10 @@ impl Input {
         let mut input = Self::new(source.name, source.kind);
         input.source = Some((source, usage));
         input.text_rule = M::text_rule(source.name);
+        input.validator = M::validator(source.name);
+        input.field.blank = source.blank;
+        input.field.error_messages = source.error_messages;
+        input.control.help = source.help;
         input.field.text_format = source.text_format;
         input.required = matches!(usage, InputUse::Create(_)) && source.required_on_create();
         input.field.label = source.label;
@@ -695,6 +701,7 @@ impl Form {
                 if html
                     && !input.required
                     && !f.nullable
+                    && !f.allows_blank()
                     && value.is_string()
                     && input.blank_control(value)
                 {
@@ -704,7 +711,11 @@ impl Form {
                 let clean = |value: &Value| {
                     input
                         .clean(value, html)
-                        .and_then(|value| Control::check(f.name, value, options.as_deref()))
+                        .and_then(|value| {
+                            f.check_input(&value, input.validator)?;
+                            Control::check(f.name, value, options.as_deref())
+                        })
+                        .map_err(|e| f.input_error(e))
                 };
                 if input.repeated {
                     let Some(items) = value.as_array() else {
@@ -731,7 +742,7 @@ impl Form {
                         }
                     }
                     if items.is_empty() && input.required {
-                        errors.push(FieldError::new(f.name, "required"));
+                        errors.push(f.input_error(FieldError::new(f.name, "required")));
                     }
                     values.0.insert(f.name.to_owned(), Value::Array(normalized));
                     continue;
@@ -751,7 +762,7 @@ impl Form {
             {
                 values.0.insert(f.name.into(), false.into());
             } else if input.required {
-                errors.push(FieldError::new(f.name, "required"))
+                errors.push(f.input_error(FieldError::new(f.name, "required")))
             }
         }
     }
@@ -877,7 +888,7 @@ impl Form {
             };
             let mut descriptor = json!({
                 "name":field.name, "label":field.label,
-                "required":confirmed || (input.required && !field.nullable),
+                "required":confirmed || (input.required && !field.nullable && !field.allows_blank()),
                 "nullable":field.nullable && !confirmed,
                 "widget":widget, "write_only":!field.readable, "multiple":input.repeated
             });
