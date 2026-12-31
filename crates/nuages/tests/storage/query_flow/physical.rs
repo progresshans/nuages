@@ -20,6 +20,8 @@ struct Reading {
     price: Amount,
     #[column(native)]
     comparison: Option<Amount>,
+    #[column(native)]
+    fraction: Option<WideDecimal<38, 30>>,
 }
 
 async fn high_precision() -> Result<()> {
@@ -66,12 +68,19 @@ async fn high_precision() -> Result<()> {
             .comparison,
         Some(amounts[4])
     );
+    let fraction: WideDecimal<38, 30> = "-99999999.999999999999999999999999999999".parse()?;
     let missing = Reading::create([
         Reading::PRICE.set(amounts[3]),
         Reading::COMPARISON.set(None),
+        Reading::FRACTION.set(Some(fraction)),
     ])
     .await?;
     assert!(missing.comparison.is_none());
+    assert_eq!(missing.fraction, Some(fraction));
+    assert_eq!(
+        Reading::filter(|r| r.fraction.eq(fraction)).one().await?.id,
+        missing.id
+    );
     assert!(form.json(br#"{"price":1.25}"#).is_err());
     assert!(form.json(br#"{"price":"-0.0000000000001"}"#).is_err());
     Ok(())

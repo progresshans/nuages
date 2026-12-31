@@ -122,16 +122,22 @@ pub(super) fn read(driver: Dialect, kind: Kind, col: &str) -> String {
         (Postgres | MySql, WideDecimal { precision, scale }) => {
             // Keep the projected ordinal identical to the portable encoding.
             let len = usize::from(precision) + 1;
-            let bias = 10u128.pow(precision.into());
-            let unit = 10u128.pow(scale.into());
-            let text = if driver == Postgres {
-                "TEXT"
+            let bias = format!("1{}", "0".repeat(usize::from(precision)));
+            let (units, text) = if driver == Postgres {
+                let unit = format!("1{}", "0".repeat(usize::from(scale)));
+                (format!("{col} * {unit}"), "TEXT")
             } else {
-                "CHAR CHARACTER SET ascii"
+                // DECIMAL(38,30) times 10^30 can need 68 intermediate
+                // digits. MySQL keeps only 65. The fixed-scale decimal
+                // spelling preserves all signed units without division.
+                (
+                    format!(
+                        "REPLACE(CAST(CAST({col} AS DECIMAL({precision},{scale})) AS CHAR CHARACTER SET ascii), '.', '')"
+                    ),
+                    "CHAR CHARACTER SET utf8mb4",
+                )
             };
-            format!(
-                "LPAD(CAST(CAST({col} * {unit} AS DECIMAL(38,0)) + {bias} AS {text}), {len}, '0')"
-            )
+            format!("LPAD(CAST(CAST({units} AS DECIMAL(38,0)) + {bias} AS {text}), {len}, '0')")
         }
         (Postgres | MySql, Decimal { scale, .. }) => {
             let ty = if driver == Postgres {
