@@ -14,11 +14,7 @@ mod spending;
 mod upgrade;
 mod workload;
 
-use nuages::{
-    Client,
-    data::{FillKind, MigrationDecision},
-    prelude::*,
-};
+use nuages::{Client, prelude::*};
 use shop_app::{catalog, models::*};
 
 const ORIGIN: &str = "http://127.0.0.1:8000";
@@ -123,16 +119,13 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     ] {
         assert_eq!(original["paths"][path], expanded["paths"][path]);
     }
-    // Only this fixture's old contract guarantees one item per link.
+    // A generated addition needs no application value for existing rows.
     let draft = project.migrations().review_draft()?;
-    assert!(draft.blocker.is_some());
-    assert!(matches!(draft.decisions.as_slice(),
-        [MigrationDecision::Fill { model, field, kind: FillKind::Integer, minimum: Some(1), has_default: false, .. }]
-        if model == "shop.Line" && field == "quantity"));
-    assert!(project.migrations().preview().is_err());
-    project
-        .migrations()
-        .make_with(&[Upgrade::fill_integer::<Line>("quantity", 1)])?;
+    assert!(draft.blocker.is_none() && draft.decisions.is_empty());
+    assert!(draft.automatic.iter().any(|change| matches!(change,
+        MigrationChange::AddColumn { model, column }
+        if model == "shop.Line" && column == "subtotal_minor")));
+    project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
     phase(|| upgrade::check(&app, previous, password)).await?;
