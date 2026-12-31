@@ -323,7 +323,7 @@ struct Shadow {
 
 async fn named_records(schedule: &Schedule) -> Result<()> {
     let [opening, preview, workshop, closing] = schedule.ids;
-    let source = Show::annotate_as::<Programme>().filter(|s| s.open);
+    let source = Show::annotate_as::<Programme>();
     let ranked = source
         .clone()
         .filter(|s| s.ticket_count.gte(1) & s.seat_total.is_not_null())
@@ -344,6 +344,12 @@ async fn named_records(schedule: &Schedule) -> Result<()> {
     );
     assert_eq!(ranked.page((2, 2)).await?.items[0].show.id, preview);
     assert_eq!(ranked.count().await?, 3);
+    // The revocation exercise already closed Opening. Verify its omission
+    // on a separate branch, without changing the original ordered page.
+    let open = ranked.clone().filter(|s| s.open);
+    assert_eq!(open.count().await?, 2);
+    assert_eq!(open.first().await?.unwrap().id, closing);
+    assert!(matches!(open.get(opening).await, Err(Error::NotFound)));
     assert!(matches!(ranked.get(workshop).await, Err(Error::NotFound)));
     let absent = source.filter(|s| s.ticket_count.eq(0)).one().await?;
     assert_eq!((absent.id, absent.seat_total), (workshop, None));
