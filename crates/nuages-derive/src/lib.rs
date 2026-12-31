@@ -73,14 +73,17 @@ pub fn projection(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Declare reusable filtering and ordering methods for a model.
+/// Declare reusable query extensions and reads for a model.
 ///
 /// Place `#[queryset(Product)]` on `impl ProductQueries { ... }`. The
 /// identifier names a generated extension trait. Import that trait to
 /// chain methods on existing queries, requests and resource reports.
 /// The model also receives a static entry point for each method.
-/// All methods must share one visibility and take `self` by value,
-/// returning `Self`. Choose a name distinct from built-in model and query
+/// All methods share one visibility and take `self` by value. Return `Self`
+/// for conditions or `Selected<Model, View>` for a named result.
+/// Async methods returning `Result<T>` execute on storage queries. Mark a
+/// shared reduction with `#[aggregate]` to use it on authorized reads too.
+/// Choose a name distinct from built-in model and query
 /// methods, such as `with_count` instead of `count`. A free function like
 /// `fn count<Q: QueryScope<Product>>(source: Q) -> Q` can keep the original name.
 /// See `nuages::data::QuerySet` for examples.

@@ -34,6 +34,14 @@ pub struct ProductView {
     pub tags: Vec<NamedRef>,
 }
 
+#[queryset(Product)]
+impl CatalogQueries {
+    /// Use stable catalog order and include the buyer-facing category and tags.
+    pub(crate) fn catalog(self) -> Selected<Product, ProductView> {
+        self.order_by(|p| p.id.asc()).select::<ProductView>()
+    }
+}
+
 /// Organization membership comes from the command's authenticated actor.
 /// The order workflow checks its own can_order permission on this row.
 pub(crate) async fn membership(cmd: &mut Command, org: Key<Organization>) -> Result<Membership> {
@@ -47,12 +55,7 @@ pub async fn list(
     page: u32,
 ) -> Result<Page<ProductView>> {
     membership(&mut cmd, org).await?;
-    cmd.run(
-        ProductView::query()
-            .order_by(|p| p.id.asc())
-            .page((page, PAGE_SIZE)),
-    )
-    .await
+    cmd.run(Product::catalog().page((page, PAGE_SIZE))).await
 }
 
 pub async fn get(

@@ -1,10 +1,12 @@
-//! Derive a model entry point and one source-preserving extension trait.
-//! Bodies are type-checked once against QueryScope, never copied into a
-//! storage query and two separate resource implementations.
+//! Named queries keep the incoming source. A model terminal may use all
+//! storage operations, but can never receive a resource as a storage query.
 
 use super::{Error, Path, Result, Tokens, Type, quote, runtime};
 use quote::ToTokens;
-use syn::{FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, Pat, ReturnType, ext::IdentExt};
+use syn::{
+    FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemImpl, Pat, PathArguments, ReturnType,
+    ext::IdentExt,
+};
 
 pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
     let Type::Path(path) = &*block.self_ty else {
@@ -34,13 +36,13 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
             "a queryset needs at least one method",
         ));
     };
-    let visibility = &method(first)?.vis;
+    let visibility = &method(first)?.0.vis;
     let expected = visibility.to_token_stream().to_string();
     let runtime = runtime(None)?;
     let mut methods = Tokens::new();
     let mut starters = Tokens::new();
     for item in &block.items {
-        let method = method(item)?;
+        let (method, operation) = method(item)?;
         let vis = &method.vis;
         if vis.to_token_stream().to_string() != expected {
             return Err(Error::new_spanned(
@@ -49,7 +51,11 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
             ));
         }
 
-        let attrs = &method.attrs;
+        let attrs: Vec<_> = method
+            .attrs
+            .iter()
+            .filter(|a| !a.path().is_ident("aggregate"))
+            .collect();
         let signature = &method.sig;
         let function = &signature.ident;
         if let Some(error) = name_error(function) {
@@ -61,8 +67,9 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
             methods.extend(quote! { #(#gates)* #diagnostic });
             continue;
         }
-        let must_use = (!attrs.iter().any(|attr| attr.path().is_ident("must_use")))
-            .then(|| quote!(#[must_use]));
+        let must_use = (signature.asyncness.is_none()
+            && !attrs.iter().any(|attr| attr.path().is_ident("must_use")))
+        .then(|| quote!(#[must_use]));
         let body = &method.block;
         let mut inputs = Vec::new();
         let mut arguments = Vec::new();
@@ -84,19 +91,62 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
             inputs.push(quote!(#id: #ty));
             arguments.push(id);
         }
-        methods.extend(quote! {
-            #(#attrs)*
-            #must_use
-            #signature #body
-        });
-        starters.extend(quote! {
-            #(#attrs)*
-            #must_use
-            #vis fn #function(#(#inputs),*) -> #runtime::QuerySet<#model> {
-                <#runtime::QuerySet<#model> as #name>::#function(
-                    <#model as #runtime::Model>::query(), #(#arguments),*
+        let query = quote!(#runtime::QuerySet<#model>);
+        let call = quote! {
+            <#query as #name>::#function(<#model as #runtime::Model>::query(), #(#arguments),*)
+        };
+        let (member, result) = match operation {
+            Operation::Condition => (quote!(#signature #body), quote!(-> #query)),
+            Operation::Projection(selected) => {
+                let mut member = signature.clone();
+                member.output = syn::parse_quote!(-> #selected);
+                let output = &signature.output;
+                (
+                    quote!(#member where Self: #runtime::named_read::NamedRead<#model> #body),
+                    quote!(#output),
                 )
             }
+            Operation::Terminal | Operation::Aggregate => {
+                let ReturnType::Type(_, output) = &signature.output else {
+                    unreachable!()
+                };
+                let future =
+                    quote!(-> impl ::core::future::Future<Output = #output> + ::core::marker::Send);
+                let receiver = signature.receiver().unwrap();
+                let this = &receiver.self_token;
+                let parameters = &signature.inputs;
+                let member = if matches!(operation, Operation::Aggregate) {
+                    quote! {
+                        fn #function(#parameters) #future
+                            where Self: #runtime::named_read::NamedRead<#model>
+                        { async move #body }
+                    }
+                } else {
+                    // Bind the user's original `self` to its concrete query. A
+                    // local trait keeps self hygienic even in nested macros.
+                    quote! {
+                        fn #function(#this, #(#inputs),*) #future
+                            where Self: ::core::convert::Into<#query>
+                        {
+                            trait __NuagesTerminal {
+                                fn run(self, #(#inputs),*) #future;
+                            }
+                            impl __NuagesTerminal for #query {
+                                async fn run(#parameters) -> #output #body
+                            }
+                            <#query as __NuagesTerminal>::run(
+                                ::core::convert::Into::into(#this), #(#arguments),*
+                            )
+                        }
+                    }
+                };
+                (member, future)
+            }
+        };
+        methods.extend(quote!(#(#attrs)* #must_use #member));
+        starters.extend(quote! {
+            #(#attrs)* #must_use
+            #vis fn #function(#(#inputs),*) #result { #call }
         });
     }
     let attrs = &block.attrs;
@@ -150,13 +200,19 @@ fn name_error(ident: &Ident) -> Option<Error> {
     ))
 }
 
-fn method(item: &ImplItem) -> Result<&ImplItemFn> {
+enum Operation {
+    Condition,
+    Projection(Type),
+    Terminal,
+    Aggregate,
+}
+
+fn method(item: &ImplItem) -> Result<(&ImplItemFn, Operation)> {
     let ImplItem::Fn(method) = item else {
         return Err(Error::new_spanned(item, "a queryset contains only methods"));
     };
     let sig = &method.sig;
     if method.defaultness.is_some()
-        || sig.asyncness.is_some()
         || sig.constness.is_some()
         || sig.unsafety.is_some()
         || sig.abi.is_some()
@@ -166,7 +222,7 @@ fn method(item: &ImplItem) -> Result<&ImplItemFn> {
     {
         return Err(Error::new_spanned(
             sig,
-            "expected a synchronous queryset method without type parameters, fn name(self, ...) -> Self",
+            "expected a queryset method without type parameters or a where clause",
         ));
     }
     if !sig
@@ -178,15 +234,60 @@ fn method(item: &ImplItem) -> Result<&ImplItemFn> {
             "take self by value to preserve the query source",
         ));
     }
-    if !matches!(&sig.output, ReturnType::Type(_, ty)
-        if matches!(&**ty, Type::Path(path) if path.path.is_ident("Self")))
+    let mut shared = false;
+    for attr in method
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("aggregate"))
     {
-        return Err(Error::new_spanned(
-            sig,
-            "return Self to keep the original query source",
-        ));
+        if sig.asyncness.is_none() || shared || !matches!(&attr.meta, syn::Meta::Path(_)) {
+            return Err(Error::new_spanned(
+                attr,
+                "use #[aggregate] once on an async function",
+            ));
+        }
+        shared = true;
     }
-    Ok(method)
+    if let ReturnType::Type(_, ty) = &sig.output
+        && let Type::Path(path) = &**ty
+        && let Some(last) = path.path.segments.last()
+    {
+        if sig.asyncness.is_some() {
+            if last.ident == "Result" && matches!(&last.arguments, PathArguments::AngleBracketed(_))
+            {
+                return Ok((
+                    method,
+                    if shared {
+                        Operation::Aggregate
+                    } else {
+                        Operation::Terminal
+                    },
+                ));
+            }
+        } else if path.path.is_ident("Self") {
+            return Ok((method, Operation::Condition));
+        } else if last.ident == "Selected"
+            && let PathArguments::AngleBracketed(args) = &last.arguments
+            && args.args.len() == 2
+            && args
+                .args
+                .iter()
+                .all(|arg| matches!(arg, GenericArgument::Type(_)))
+        {
+            let mut selected = path.clone();
+            let PathArguments::AngleBracketed(args) =
+                &mut selected.path.segments.last_mut().unwrap().arguments
+            else {
+                unreachable!()
+            };
+            args.args.push(syn::parse_quote!(Self));
+            return Ok((method, Operation::Projection(Type::Path(selected))));
+        }
+    }
+    Err(Error::new_spanned(
+        sig,
+        "return Self for a condition, Selected<Model, View> for a projection, or Result<T> for an async read",
+    ))
 }
 
 #[cfg(test)]
@@ -278,6 +379,17 @@ mod tests {
             ),
             syn::parse_quote!(
                 async fn load(self) -> Self {
+                    self
+                }
+            ),
+            syn::parse_quote!(
+                fn reset(self) -> Selected<Product, Card, QuerySet<Product>> {
+                    Product::select::<Card>()
+                }
+            ),
+            syn::parse_quote!(
+                #[aggregate]
+                fn reset(self) -> Self {
                     self
                 }
             ),

@@ -788,12 +788,44 @@ let budget_card = cards.refine(Product::PRICE.lt(100)).first().await?;
 
 매크로가 `ProductQueries`라는 확장 트레이트와 모델에서 바로 호출하는 함수를 만든다. 다른 모듈에서 `.available()`처럼 이어 쓰려면 그 모듈에 `use crate::catalog::ProductQueries;`처럼 정의한 트레이트를 가져온다. `Product::available()`에는 모델만 있으면 된다.
 
-- 메서드는 같은 공개 범위로 선언하고 `self`를 받아 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
+- 메서드는 같은 공개 범위로 선언하고 `self`를 값으로 받는다. 조건과 정렬은 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
 - 본문에서 `self.filter`, `self.filter_expr`, `self.order_by`, `self.order_by_expr`와 정렬 클로저를 조합한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
 - [Shop 상품 목록](../examples/shop/src/catalog.rs)처럼 `select::<ProductView>()` 뒤에도 이름 붙인 조건과 정렬을 이어 쓸 수 있다. 조건과 정렬은 결과 구조체에 없는 원본 열도 사용할 수 있다. 조회에 이어서 쓸 때는 선택 전후 모두 `filter_expr(Product::STOCK.gt(0))` 또는 `filter(|p| p.stock.gt(0))`을 사용한다. 모델에서 시작하는 클로저는 `Product::filter(|p| …)`로 쓴다. 기존 조회를 유지하면서 조건을 더할 때는 `refine(조건)`으로 분기한다. `clone()`은 데이터나 연결을 복사하지 않으며 결과 타입이 `Clone`일 필요도 없다.
 - 관계를 포함한 결과에서 `one()`은 부모를 최대 두 행 확인한다. 여러 부모가 일치하면 자식 목록을 가져오기 전에 `MultipleObjects`를 반환한다. 한 부모가 일치하면 별도 건수 조회 없이 해당 관계를 읽는다. `first()`와 `page(1, 1)`는 여러 건이 일치해도 첫 행의 관계를 읽는다. [같은 조회에서 SQL 횟수와 결과 비교](../crates/nuages/tests/storage/relations/named.rs)
 - 등록 리소스에서는 `view.objects().available()` 또는 `report.resource::<Product>("catalog.items")?.available()`처럼 기존 조회에 붙인다. 메서드는 호출한 조회의 권한, 부모, 조직, 필터를 유지한다. 예제의 `is_active`와 `stock`이 이 리소스에서 허용된 열이어야 한다. [Supply](../examples/supply/src/inventory.rs)는 이 방식으로 관리자 목록과 보고서에 같은 재고 조건을 적용한다.
 - `Product::available()`은 저장 모델에서 새 조회를 시작한다. 이름을 붙여도 직접 조회 권한이 생기지 않는다. [범위 검사](../crates/nuages/tests/storage/reports/resource.rs)는 같은 메서드를 조건이 다른 직접 조회, 화면, 트랜잭션, 제한된 공개 열에서 호출해 결과를 대조한다.
+
+### 이름 있는 결과와 실행 메서드
+
+한 블록에서 조건, 이름 있는 결과, 합계와 단건 실행을 함께 선언할 수 있다.
+
+```rust
+projection!(ProductCard for Product { id, name, price });
+
+#[queryset(Product)]
+impl ProductReports {
+    pub fn cards(self) -> Selected<Product, ProductCard> {
+        self.select::<ProductCard>()
+    }
+
+    #[aggregate]
+    pub async fn total_stock(self) -> Result<i64> {
+        Ok(self.aggregate(|p| p.stock.sum()).await?.unwrap_or(0))
+    }
+
+    pub async fn cheapest(self) -> Result<Option<Product>> {
+        self.order_by(|p| p.price.asc()).first().await
+    }
+}
+
+let cards = Product::available().cards().limit(20).await?;
+let total = Product::available().total_stock().await?;
+let first = Product::cheapest().await?;
+```
+
+- `Selected<Product, ProductCard>`는 호출자가 선택한 원본에 필드를 지정한다. [Shop 상품](../examples/shop/src/catalog.rs)은 관계가 포함된 결과를 사용한다. [Supply 재고](../examples/supply/src/inventory.rs)는 관리자의 권한을 유지하면서 공개된 열을 선택한다. 리소스에서 응답을 읽을 때는 기존 `select()`와 같은 필드 제한을 지킨다.
+- `#[aggregate]`를 붙인 실행 메서드는 모델 조회와 `ReadScope`에서 같은 집계식을 사용할 수 있다. 예를 들어 `view.objects().total_stock().await?`는 현재 사용자에게 보이는 행만 합산한다. 집계가 금지된 필드는 SQL을 실행하기 전에 거절한다.
+- 일반 `async fn`은 직접 모델 조회에서만 호출한다. 전체 모델을 반환할 수 있는 `cheapest()`를 이미 고른 결과나 보호된 리소스에 호출하면 컴파일되지 않는다. 각 실행은 받은 `self`에서 시작한다. 조회를 재사용하려면 호출 전에 분기한다.
 
 ### 조회 분기와 SQL 미리보기
 

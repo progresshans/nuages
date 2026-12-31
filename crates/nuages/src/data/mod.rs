@@ -90,6 +90,12 @@ pub use query::{QuerySet, ScalarSubquery, Subquery, load, paths};
 pub use rows::ProjectionWindow;
 pub use rows::{BoundedRows, ModelRows};
 pub(crate) use rows::{Bounds, ProjectionSpan, keyed_rows};
+// Keep consuming methods out of wildcard imports. They participate only
+// in macro expansions, where the named receiver is taken by value.
+#[doc(hidden)]
+pub mod named_read {
+    pub use super::scope::NamedRead;
+}
 pub use scope::QueryScope;
 pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
