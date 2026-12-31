@@ -1,7 +1,7 @@
 //! Per-application staff surfaces. The editor never installs a public API,
 //! selects the model's public policy, or registers a second storage model.
 mod references;
-use super::{Admin, Permission, Policy, Resource};
+use super::{Admin, Column, FieldOptions, Permission, Policy, Resource, Schema};
 use crate::{
     App, Error, Result,
     app::{Registration, Registry},
@@ -115,6 +115,7 @@ struct Options {
     base: Option<String>,
     label: Option<&'static str>,
     group: Option<&'static str>,
+    refinements: Vec<(&'static Field, FieldOptions)>,
     columns: Fields,
     list_edit: Fields,
     search: Fields,
@@ -208,6 +209,13 @@ impl<M> AdminRegistration<'_, M> {
         self
     }
 
+    /// Refine a non-reference field using the same rules as [Schema::field].
+    /// Changes apply only to this editor, never to direct reads or writes.
+    pub fn field<T>(self, column: Column<M, T>, options: FieldOptions) -> Self {
+        self.options.refinements.push((column.field(), options));
+        self
+    }
+
     pub fn group(self, group: &'static str) -> Self {
         self.options.group = Some(group);
         self
@@ -281,16 +289,17 @@ where
                 M::NAME
             )));
         }
-        let fields = |input: Fields| -> Result<Fields> {
+        let editor_field = |f: &'static Field| {
+            if M::field(f.name)? != f {
+                return Err(Error::Invalid("admin column"));
+            }
+            StaffRow::<M>::field(f.name)
+        };
+        let fields = |input: Fields| {
             input
                 .into_iter()
-                .map(|f| {
-                    if M::field(f.name)? != f {
-                        return Err(Error::Invalid("admin column"));
-                    }
-                    StaffRow::<M>::field(f.name)
-                })
-                .collect()
+                .map(editor_field)
+                .collect::<Result<Fields>>()
         };
         let base = options.base.unwrap_or_else(|| {
             format!("/admin/{}/", M::NAME.replace('.', "/").to_ascii_lowercase())
@@ -319,6 +328,21 @@ where
             options.order
         };
         let mut resource = Resource::new().name(M::ADMIN_RESOURCE);
+        if !options.refinements.is_empty() {
+            let mut schema = Schema::new();
+            for (column, options) in options.refinements {
+                let field = editor_field(column)?;
+                if field.kind.is_ref() {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: staff field options require a non-reference column",
+                        M::NAME,
+                        field.name
+                    )));
+                }
+                schema = schema.refine(field, options);
+            }
+            resource = resource.with_schema(schema);
+        }
         for key in order {
             if M::field(key.field().name)? != key.field() {
                 return Err(Error::Invalid("admin order"));
