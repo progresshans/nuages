@@ -73,14 +73,14 @@ fn posts() -> Resource<Article> {
     let posts = posts
         .default_pages()
         .editorial(post_layout())
-        .admin(post_admin());
+        .admin(admin::posts());
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
     posts
 }
 ```
 
-[내 글 뷰](examples/board/src/views.rs)는 자동 목록과 같은 조회 권한을 적용한 뒤 내 글만 고른다. 관리자와 JSON API가 호출하는 게시 승인 명령은 글의 변경과 필수 감사 기록을 한 트랜잭션에 저장한다.
+[내 글 뷰](examples/board/src/views.rs)는 자동 목록과 같은 조회 권한을 적용한 뒤 내 글만 고른다. [관리자](examples/board/src/admin.rs)와 JSON API가 호출하는 게시 승인 명령은 글의 변경과 필수 감사 기록을 한 트랜잭션에 저장한다.
 
 ## Start with a model
 
