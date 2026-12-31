@@ -15,7 +15,7 @@ pub(in crate::data::query) trait Aliases: Sync {
 }
 
 #[derive(Default)]
-pub(in crate::data::query) struct JoinAliases(Vec<(usize, usize, TypeId, &'static Field)>);
+pub(in crate::data::query) struct JoinAliases(Vec<(usize, usize, TypeId, &'static Field, bool)>);
 
 impl JoinAliases {
     pub(in crate::data::query) fn add<T: Model>(
@@ -23,8 +23,10 @@ impl JoinAliases {
         parent: usize,
         level: usize,
         via: &'static Field,
+        forward: bool,
     ) {
-        self.0.push((parent, level, TypeId::of::<T>(), via));
+        self.0
+            .push((parent, level, TypeId::of::<T>(), via, forward));
     }
 
     pub(in crate::data::query) fn extend(&mut self, child: Self) {
@@ -34,9 +36,15 @@ impl JoinAliases {
 
 impl Aliases for JoinAliases {
     fn lookup(&self, parent: usize, edge: Edge) -> Option<usize> {
-        self.0.iter().find_map(|&(source, level, model, via)| {
-            (source == parent && model == edge.model && via == edge.via).then_some(level)
-        })
+        self.0
+            .iter()
+            .find_map(|&(source, level, model, via, forward)| {
+                (source == parent
+                    && model == edge.model
+                    && via == edge.via
+                    && forward == edge.forward)
+                    .then_some(level)
+            })
     }
 }
 
@@ -76,7 +84,7 @@ impl PathOrder {
         let mut edges = vec![];
         (self.edges)(&mut edges);
         for edge in &edges {
-            if !edge.forward {
+            if !edge.single {
                 return Err(Error::Invalid("ordering requires a to-one relationship"));
             }
             (edge.validate)(edge.via)?;
@@ -131,11 +139,8 @@ impl PathOrder {
             let source = root + index;
             edge.left_join(sql, dialect, organization, source, source + 1)?;
         }
-        sql.push(format!(
-            " WHERE q{root}.id = q{parent}.{}",
-            ident(first.via.column)
-        ));
-        first.restrict(sql, dialect, organization, root)?;
+        sql.push(" WHERE ");
+        first.link(sql, dialect, organization, parent, root)?;
         sql.push(")");
         Ok(())
     }

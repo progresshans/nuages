@@ -9,6 +9,7 @@ use syn::{
 
 pub(super) enum Source {
     Reverse(Path),
+    One(Path),
     Through(Path),
     Auto(super::links::Auto),
 }
@@ -30,11 +31,15 @@ impl Paths {
         }
         input.parse::<Token![=]>()?;
         let mut target = input.parse::<Path>()?;
-        let relation = if meta.path.is_ident("has_many") {
+        let relation = if meta.path.is_ident("has_many") || meta.path.is_ident("has_one") {
             if target.segments.len() < 2 {
                 return Err(Error::new_spanned(target, "expected Child::PARENT_COLUMN"));
             }
-            let expr = Source::Reverse(target.clone());
+            let expr = if meta.path.is_ident("has_one") {
+                Source::One(target.clone())
+            } else {
+                Source::Reverse(target.clone())
+            };
             target.segments.pop();
             target.segments.pop_punct();
             expr
@@ -110,6 +115,15 @@ impl Paths {
             };
             let source = match relation {
                 Source::Reverse(via) => quote! { let __link: #rt::Column<#target, _> = #via; },
+                Source::One(via) => {
+                    declarations.push(quote! {
+                        impl #rt::paths::Singular<#target, #index> for #model {}
+                    });
+                    quote! {
+                        const { assert!(#via.__one(), "has_one requires a OneToOne or unique reference"); }
+                        let __link: #rt::Column<#target, _> = #via;
+                    }
+                }
                 Source::Through(handle) => {
                     quote! { let __link: #rt::ManyToMany<Self, _, #target> = #handle; }
                 }
@@ -118,10 +132,15 @@ impl Paths {
                     quote! { let __link = Self::#handle; }
                 }
             };
-            let value = quote!(#name: #rt::paths::Collection::__new());
-            nested_fields.push(quote!(pub #name: #rt::paths::Collection<#path, #target, #index>));
+            let selector = if matches!(relation, Source::One(_)) {
+                quote!(#rt::paths::Inverse)
+            } else {
+                quote!(#rt::paths::Collection)
+            };
+            let value = quote!(#name: #selector::__new());
+            nested_fields.push(quote!(pub #name: #selector<#path, #target, #index>));
             nested_values.push(value.clone());
-            direct_fields.push(quote!(pub #name: #rt::paths::Collection<#root, #target, #index>));
+            direct_fields.push(quote!(pub #name: #selector<#root, #target, #index>));
             direct_values.push(value);
             declarations.push(quote! {
                 impl #rt::paths::Declared<#target, #index> for #model {

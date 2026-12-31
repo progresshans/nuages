@@ -10,14 +10,14 @@ use super::{
     Auto, Batch, ChildQuery, Expansion, Layout, LoadModel, Missing,
     plan::{Key as PathKey, child},
     prepare_target, record,
-    selection::{Filtered, Many, One, Original},
+    selection::{Filtered, Many, One, Original, Unique},
 };
 use crate::{
     Error, Result,
     data::{
-        Bounds, Column, JoinedQuery, Key, ManyToMany, Model, QuerySet, RecordKey, Ref, Relation,
-        Row, Store, Transaction, UuidKey, UuidRef,
-        paths::{CollectionLink, Declared, Reference, Slot as FieldSlot},
+        Bounds, Column, JoinedQuery, Key, ManyToMany, Model, OneToOne, QuerySet, RecordKey, Ref,
+        Relation, Row, Store, Transaction, UuidKey, UuidRef,
+        paths::{CollectionLink, Declared, Reference, Singular, Slot as FieldSlot},
     },
 };
 use std::{collections::HashMap, sync::Arc};
@@ -75,8 +75,8 @@ pub trait Presence: Reference + Copy {
     fn wrap<V: Send + Sync + 'static>(row: Option<V>) -> Result<Self::Output<V>>;
 }
 macro_rules! presence {
-    ($fk:ident, $id:ident) => {
-        impl<T: Model<Id = $id<T>>> Presence for $fk<T> {
+    ($fk:ident $(, $id:ident)?) => {
+        impl<T: Model$(<Id = $id<T>>)?> Presence for $fk<T> {
             type Output<V: Send + Sync + 'static> = V;
             fn id(self) -> Option<T::Id> {
                 Some(self.id())
@@ -85,7 +85,7 @@ macro_rules! presence {
                 row.ok_or(Error::NotFound)
             }
         }
-        impl<T: Model<Id = $id<T>>> Presence for Option<$fk<T>> {
+        impl<T: Model$(<Id = $id<T>>)?> Presence for Option<$fk<T>> {
             type Output<V: Send + Sync + 'static> = Option<V>;
             fn id(self) -> Option<T::Id> {
                 self.map($fk::id)
@@ -98,6 +98,7 @@ macro_rules! presence {
 }
 presence!(Ref, Key);
 presence!(UuidRef, UuidKey);
+presence!(OneToOne);
 
 pub trait Resolve<R: Presence>: 'static {
     type Loaded<V: Send + Sync + 'static>: Send + Sync + 'static;
@@ -163,6 +164,50 @@ where
 
     fn finish(draft: Self::Draft) -> Result<Self::Output> {
         Policy::resolve(draft.map(S::finish).transpose()?)
+    }
+}
+
+// The child owns the FK. A missing child therefore remains possible even
+// for a required reference. Preserve the parent with a reverse LEFT JOIN.
+impl<M: Singular<T, I>, T: LoadModel, S: Layout<T>, const I: usize> Slot<M, I>
+    for Unique<T, Auto, S>
+{
+    type Prepared = S::Prepared;
+    type Draft = Option<S::Draft>;
+    type Output = Option<S::Row>;
+    const BATCH: bool = S::BATCH;
+
+    fn prepare(source: &QuerySet<M>, tx: &mut Transaction) -> Result<Self::Prepared> {
+        M::unique_ref()?;
+        let target = child::<M, T>(source, PathKey::Collection(I))?;
+        prepare_target::<T, S>(&target.query, tx)
+    }
+
+    fn join<V: Send + 'static>(
+        plan: JoinedQuery<'_, M, V>,
+    ) -> Result<JoinedQuery<'_, M, (V, Self::Draft)>> {
+        let target = child::<M, T>(plan.source, PathKey::Collection(I))?;
+        let child = record::<T, S>(&target.query, plan.next_alias())?;
+        plan.join(child, JoinVia::Reverse(M::unique_ref()?), false, Ok)
+    }
+
+    fn expand<'a>(
+        tx: &'a mut Transaction,
+        source: &'a QuerySet<M>,
+        prepared: Self::Prepared,
+        rows: Vec<(&'a M, &'a mut Self::Draft)>,
+    ) -> Expansion<'a> {
+        Box::pin(async move {
+            let rows = rows
+                .into_iter()
+                .filter_map(|(_, slot)| slot.as_mut())
+                .collect();
+            let target = child::<M, T>(source, PathKey::Collection(I))?;
+            S::expand(tx, &target.query, prepared, rows).await
+        })
+    }
+    fn finish(draft: Self::Draft) -> Result<Self::Output> {
+        draft.map(S::finish).transpose()
     }
 }
 
@@ -397,42 +442,96 @@ impl<M: Declared<T, I>, T: LoadModel, S: Layout<T>, const I: usize> Slot<M, I> f
         prepared: Self::Prepared,
         rows: Vec<(&'a M, &'a mut Self::Draft)>,
     ) -> Expansion<'a> {
-        Box::pin(async move {
-            let keys: Vec<_> = rows.iter().map(|(model, _)| model.id()).collect();
-            let PreparedBatch {
-                target,
-                projection,
-                nested,
-            } = *prepared;
-            let child = projection.bind(&target.query);
-            let mut groups = M::source()
-                .fetch(tx, parents, &keys, child, ChildWindow(target.bounds))
-                .await?;
-            if S::BATCH {
-                let items = groups.values_mut().flatten().collect();
-                S::expand(tx, &target.query, nested, items).await?;
-            }
-            // Several joined parents can share one intermediate row. Attach
-            // its children everywhere without requiring Clone on the model.
-            let complete: HashMap<_, Arc<[S::Row]>> = groups
-                .into_iter()
-                .map(|(key, children)| {
-                    let values = children
-                        .into_iter()
-                        .map(S::finish)
-                        .collect::<Result<Vec<_>>>()?;
-                    Ok((key, Arc::from(values)))
-                })
-                .collect::<Result<_>>()?;
-            for (parent, slot) in rows {
-                if let Some(children) = complete.get(&parent.id()) {
-                    *slot = Some(children.clone());
-                }
-            }
-            Ok(())
+        expand_groups::<M, T, S, I, _>(tx, parents, prepared, rows, |values| {
+            Ok(Some(Arc::from(values)))
         })
     }
     fn finish(draft: Self::Draft) -> Result<Self::Output> {
         Ok(draft.unwrap_or_default())
     }
+}
+
+impl<M: Singular<T, I>, T: LoadModel, S: Layout<T>, const I: usize> Slot<M, I>
+    for Unique<T, Batch, S>
+{
+    type Prepared = Box<PreparedBatch<T, S>>;
+    type Draft = Option<Arc<S::Row>>;
+    type Output = Self::Draft;
+    const BATCH: bool = true;
+
+    fn prepare(source: &QuerySet<M>, tx: &mut Transaction) -> Result<Self::Prepared> {
+        M::unique_ref()?;
+        <Many<T, S> as Slot<M, I>>::prepare(source, tx)
+    }
+    fn join<V: Send + 'static>(
+        plan: JoinedQuery<'_, M, V>,
+    ) -> Result<JoinedQuery<'_, M, (V, Self::Draft)>> {
+        Ok(plan.__map(|row| (row, None)))
+    }
+    fn expand<'a>(
+        tx: &'a mut Transaction,
+        parents: &'a QuerySet<M>,
+        prepared: Self::Prepared,
+        rows: Vec<(&'a M, &'a mut Self::Draft)>,
+    ) -> Expansion<'a> {
+        expand_groups::<M, T, S, I, _>(tx, parents, prepared, rows, |mut values| {
+            if values.len() > 1 {
+                return Err(Error::MultipleObjects);
+            }
+            Ok(values.pop().map(Arc::new))
+        })
+    }
+    fn finish(draft: Self::Draft) -> Result<Self::Output> {
+        Ok(draft)
+    }
+}
+
+fn expand_groups<
+    'a,
+    M: Declared<T, I>,
+    T: LoadModel,
+    S: Layout<T>,
+    const I: usize,
+    V: Clone + Send + 'static,
+>(
+    tx: &'a mut Transaction,
+    parents: &'a QuerySet<M>,
+    prepared: Box<PreparedBatch<T, S>>,
+    rows: Vec<(&'a M, &'a mut Option<V>)>,
+    group: fn(Vec<S::Row>) -> Result<Option<V>>,
+) -> Expansion<'a> {
+    Box::pin(async move {
+        let keys: Vec<_> = rows.iter().map(|(model, _)| model.id()).collect();
+        let PreparedBatch {
+            target,
+            projection,
+            nested,
+        } = *prepared;
+        let child = projection.bind(&target.query);
+        let mut groups = M::source()
+            .fetch(tx, parents, &keys, child, ChildWindow(target.bounds))
+            .await?;
+        if S::BATCH {
+            let items = groups.values_mut().flatten().collect();
+            S::expand(tx, &target.query, nested, items).await?;
+        }
+        // Several joined parents can share one intermediate row. Attach
+        // its children everywhere without requiring Clone on the model.
+        let complete: HashMap<_, Option<V>> = groups
+            .into_iter()
+            .map(|(key, children)| {
+                let values = children
+                    .into_iter()
+                    .map(S::finish)
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((key, group(values)?))
+            })
+            .collect::<Result<_>>()?;
+        for (parent, slot) in rows {
+            if let Some(children) = complete.get(&parent.id()) {
+                *slot = children.clone();
+            }
+        }
+        Ok(())
+    })
 }

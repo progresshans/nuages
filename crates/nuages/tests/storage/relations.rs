@@ -5,6 +5,7 @@ mod eager;
 mod loaded;
 mod named;
 mod paths;
+mod unique;
 use nuages::prelude::*;
 use std::{
     path::Path,
@@ -84,7 +85,7 @@ struct Review {
 }
 
 pub(super) fn register(app: App) -> App {
-    eager::register(app.model::<Team>())
+    eager::register(unique::register(app.model::<Team>()))
         .model::<Show>()
         .model::<Speaker>()
         .model::<Ticket>()
@@ -367,6 +368,7 @@ async fn explicit_reads(
 }
 
 pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
+    Box::pin(unique::exercise(app)).await?;
     let shows = QuerySet::new(Show::OPEN.eq(true)).order_by_expr(Show::PRIORITY.asc());
     let speakers = QuerySet::new(Speaker::LISTED.eq(true)).order_by_expr(Speaker::NAME.asc());
     let lineup = QuerySet::new(Appearance::ACTIVE.eq(true));
