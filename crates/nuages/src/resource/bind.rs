@@ -31,7 +31,12 @@ pub(super) fn expected(input: &Fields, form: bool, name: Option<&str>) -> Result
 }
 
 fn blank_choice(field: &Field) -> bool {
-    field.kind == Kind::Text && field.nullable && field.readable
+    // A link cannot be an empty string. Clearing a nullable URL in an HTML
+    // form therefore has exactly one meaning, including on an edit.
+    field.kind == Kind::Text
+        && field.nullable
+        && field.readable
+        && field.text_format != Some(crate::data::TextFormat::Url)
 }
 
 // Browsers normalize textarea line endings during form submission. Compare
@@ -422,7 +427,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Kind::Date if options.plain_entry(model) => "date",
                     Kind::Document => "textarea",
                     Kind::Text if multiline => "textarea",
-                    _ => "text",
+                    _ => crate::forms::text_widget(f),
                 };
                 let mut field = json!({
                     "name":name, "widget":widget, "label":(f.label!=name).then_some(f.label),

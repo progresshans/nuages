@@ -326,6 +326,10 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
 }
 
 const SLUG_PATTERN: &str = "^[A-Za-z0-9_-]+$";
+// IRI permits internationalized domains and paths. The parser additionally
+// validates the host and port. Keep user information out of the authority.
+const WEB_URL_PATTERN: &str =
+    r"^[Hh][Tt][Tt][Pp][Ss]?://(?:[^\\\s@/?#:]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?(?:[/?#]|$)";
 
 pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
@@ -347,6 +351,10 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
         match field.text_format {
             Some(TextFormat::Email) => result["format"] = "email".into(),
             Some(TextFormat::Slug) => result["pattern"] = SLUG_PATTERN.into(),
+            Some(TextFormat::Url) => {
+                result["format"] = "iri".into();
+                result["pattern"] = WEB_URL_PATTERN.into();
+            }
             Some(TextFormat::Choices(choices)) if read => {
                 let mut values = choices
                     .iter()
