@@ -652,7 +652,12 @@ report.commit().await?;
 | `Product::annotate_as::<TaggedProduct>().get(&ids)` | [태그 수를 포함하는 결과](ANNOTATIONS.md#집계-조건으로-여러-키-찾기)를 입력 위치대로 돌려준다. `alias::<TaggedProduct>()`는 조건을 만족한 상품만 같은 위치에 담는다. |
 | `Product::with(\|p\| p.category).prefetch(\|p\| p.tags).get(&ids)` | 각 위치에서 미리 읽은 관계에 접근한다. 중복된 부모가 같은 자식 목록을 공유할 수 있다. |
 | `items.get(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |
-| `items.select::<Scan>().get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)처럼 결과 모양이 일정할 때 `Vec<Option<Scan>>`을 받는다. |
+| `items.select::<Card>().get(&ids)` | 고정된 열을 선택한 리소스에서 `Vec<Option<Card>>`를 받는다. |
+| `items.values(\|p\| (p.id, p.sku, p.on_hand)).get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)가 사용하는 세 열의 튜플을 각 위치에서 받는다. |
+
+필드 하나를 선택하면 `values(...).get(id)`는 그 필드의 타입을 반환한다. 여러 키를 넘기면 같은 조회와 필터를 사용해 각 키의 결과를 담는다. 예를 들어 `Product::values(|p| p.price).get(&ids).await?`는 가격이 `i64`일 때 `Vec<Option<i64>>`를 돌려준다. 저장 모델에서는 [계산식](../crates/nuages/tests/storage/reports/resource/values.rs)과 [단일 관계 경로](../crates/nuages/tests/storage/relations/paths.rs)도 선택할 수 있다. 리소스에서는 역할별로 허용된 로컬 열을 선택한다. 행마다 열이 달라지는 조회는 동적 결과를 사용한다.
+
+선택한 값 자체가 `Option<T>`이면 바깥쪽 `None`은 일치하는 행이 없음을, `Some(None)`은 행이 있지만 선택한 값이 NULL임을 뜻한다. 관계가 없어서 NULL이 된 경우도 같다. `distinct().get(&ids)`는 키별로 값을 찾으므로 서로 다른 상품의 가격이 같거나 한 상품을 여러 번 요청해도 각각의 자리를 보존한다. 여러 상품의 **서로 다른 가격 목록**을 원한다면 `Product::filter(|p| p.id.is_in(ids.iter().copied())).values(|p| p.price).distinct().all().await?`를 사용한다.
 
 조회한 행이 한 건이어야 하면 `one().await?`를 사용한다. 허용된 행이 없으면 `NotFound`, 두 건 이상이면 `MultipleObjects`다. 순서상 첫 결과만 필요하면 `first().await?`를 사용한다. 명시적인 키 조회, 고정 열을 선택한 결과와 권한이 적용된 동적 결과 모두 [기존 필터를 유지](../crates/nuages/tests/storage/resource_reads/first.rs)한다.
 
