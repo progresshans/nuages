@@ -1,6 +1,6 @@
 //! Release-candidate comparison on the same rows and policy fixtures used by
 //! query_flow. Only counts and durations leave the isolated process.
-use super::{ACTOR_FIELDS, CHECKS, Flags, Masks, Offer, cursor, register, seed};
+use super::{ACTOR_FIELDS, CHECKS, Flags, Offer, cursor, feedback, seed};
 use crate::isolated;
 use nuages::{
     Client, ResourceQuery,
@@ -89,20 +89,79 @@ where
     }
 
     fn report(self, engine: &str, policy: &str) {
-        for (mode, mut timing) in MODES.into_iter().zip(self.timings) {
-            let (stats, actor_fields, callbacks) = timing.counts.unwrap();
-            assert_eq!(timing.nanos.len(), SAMPLES);
-            timing.nanos.sort_unstable();
-            let record = json!({
-                "engine":engine, "mode":mode, "policy":policy, "page":200, "items":20,
-                "has_next":true, "n":SAMPLES, "statements":stats.statements,
-                "rows":stats.rows_returned, "actor_fields":actor_fields, "callbacks":callbacks,
-                "median_ns":timing.nanos[SAMPLES/2],
-                "p95_ns":timing.nanos[(95*SAMPLES).div_ceil(100)-1],
-            });
-            println!("NUAGES_LISTING {record}");
+        for (mode, timing) in MODES.into_iter().zip(self.timings) {
+            timing.report(engine, policy, mode);
         }
     }
+}
+
+impl Timing {
+    fn report(mut self, engine: &str, policy: &str, mode: &str) {
+        let (stats, actor_fields, callbacks) = self.counts.unwrap();
+        assert_eq!(self.nanos.len(), SAMPLES);
+        self.nanos.sort_unstable();
+        let record = json!({
+            "engine":engine, "mode":mode, "policy":policy, "page":200, "items":20,
+            "has_next":true, "n":SAMPLES, "statements":stats.statements,
+            "rows":stats.rows_returned, "actor_fields":actor_fields, "callbacks":callbacks,
+            "median_ns":self.nanos[SAMPLES/2],
+            "p95_ns":self.nanos[(95*SAMPLES).div_ceil(100)-1],
+        });
+        println!("NUAGES_LISTING {record}");
+    }
+}
+
+fn measured_offers<Site: 'static>() -> Resource<Offer, Site>
+where
+    Offer: Policy<Site>,
+{
+    let offers = feedback::<Site>();
+    #[cfg(feature = "html")]
+    let offers = offers.admin(
+        Admin::at("/admin/offers/")
+            .read_only()
+            .column(Offer::TITLE)
+            .column(Offer::MEMO),
+    );
+    offers
+}
+
+#[cfg(feature = "html")]
+async fn admin_client(app: &Application, username: &str) -> Result<Client> {
+    let user = app.test_user(username).await.expect("new staff fixture");
+    app.auth()?
+        .provision_staff(user.id(), username, "catalog.review")
+        .await
+        .expect("staff permission");
+    Ok(user.login().await.expect("staff login"))
+}
+
+#[cfg(feature = "html")]
+async fn sample_admin(client: &mut Client, timing: &mut Timing, expected: &Value) -> Result<()> {
+    ACTOR_FIELDS.store(0, Relaxed);
+    CHECKS.store(0, Relaxed);
+    let start = Instant::now();
+    let (response, stats) = measure_queries(client.get("/admin/offers/?q=review&page=200")).await;
+    let elapsed = start.elapsed().as_nanos();
+    let response = response?.expect_status(200);
+    let html = response.text()?;
+    let mut rest = html;
+    for row in expected.as_array().unwrap() {
+        let title = row["title"].as_str().unwrap();
+        rest = rest
+            .split_once(title)
+            .expect("expected staff page title in order")
+            .1;
+    }
+    assert_eq!(html.matches("prod-").count(), 20);
+    assert!(html.contains("rel=\"next\"") && html.contains("page=201"));
+    assert!(!html.contains("internal"));
+    let counts = (stats, ACTOR_FIELDS.load(Relaxed), CHECKS.load(Relaxed));
+    if let Some(before) = timing.counts.replace(counts) {
+        assert_eq!(before, counts);
+    }
+    timing.nanos.push(elapsed);
+    Ok(())
 }
 
 #[tokio::test]
@@ -111,27 +170,37 @@ async fn page_200() -> Result<()> {
     let url = isolated::database_url()?;
     let engine = std::env::var("NUAGES_TEST_ENGINE").unwrap();
     let root = tempfile::tempdir()?;
-    let project = |published, masks| {
+    let project = || {
         let app = App::new("Catalog")
-            .api_only()
-            .accounts(Accounts::username())
+            // This measures staff reads, including session resolution. With
+            // a sliding deadline crossing a second would add a renewal UPDATE
+            // to only some samples. Cap the idle time at the absolute limit.
+            .accounts(Accounts::username().session_lifetime(3600, 3600))
             .connections(2)
             .database_url(&url);
-        register(app, published, masks).project(root.path())
+        #[cfg(not(feature = "html"))]
+        let app = app.api_only();
+        app
     };
-    let initial = project(false, Masks::Columns)?;
+    let initial = project().model::<Offer>().project(root.path())?;
     initial.migrations().make()?;
     initial.migration_command("apply").await?;
     let app = initial.start().await?;
     seed(&app).await?;
     app.close().await;
 
-    let published = project(true, Masks::Columns)?;
+    let published = project()
+        .mount(measured_offers::<()>())
+        .project(root.path())?;
     if published.migrations().make()?.is_some() {
         published.migration_command("apply").await?;
     }
     let callbacks = published.start().await?;
-    let flags = project(true, Masks::Flags)?.start().await?;
+    let flags = project()
+        .mount(measured_offers::<Flags>())
+        .project(root.path())?
+        .start()
+        .await?;
     let key = CursorKey::generate()?;
     let mut left = callbacks.snapshot().await?;
     let mut right = flags.snapshot().await?;
@@ -167,6 +236,34 @@ async fn page_200() -> Result<()> {
     sql.report(&engine, "sql");
     left.commit().await?;
     right.commit().await?;
+    #[cfg(feature = "html")]
+    {
+        // Account provisioning and login are outside the timed requests.
+        // Include the actual session, role checks and HTML in each sample.
+        let mut dynamic = admin_client(&callbacks, "callbackstaff").await?;
+        let mut declared = admin_client(&flags, "flagstaff").await?;
+        // Exercise each complete route once before collecting samples.
+        sample_admin(&mut dynamic, &mut Timing::default(), &expected).await?;
+        sample_admin(&mut declared, &mut Timing::default(), &expected).await?;
+        let mut a = Timing::default();
+        let mut b = Timing::default();
+        for round in 0..SAMPLES {
+            if round % 2 == 0 {
+                sample_admin(&mut dynamic, &mut a, &expected).await?;
+                sample_admin(&mut declared, &mut b, &expected).await?;
+            } else {
+                sample_admin(&mut declared, &mut b, &expected).await?;
+                sample_admin(&mut dynamic, &mut a, &expected).await?;
+            }
+        }
+        let left = a.counts.as_ref().unwrap();
+        let right = b.counts.as_ref().unwrap();
+        assert_eq!(left.0.rows_returned - right.0.rows_returned, 4573 - 21);
+        assert_eq!(left.2, 4573);
+        assert_eq!(right.2, 0);
+        a.report(&engine, "callback", "admin");
+        b.report(&engine, "sql", "admin");
+    }
     callbacks.close().await;
     flags.close().await;
     Ok(())

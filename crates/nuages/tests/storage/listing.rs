@@ -23,6 +23,10 @@ struct Offer {
 }
 
 impl Policy for Offer {
+    fn can_admin(actor: &Actor) -> bool {
+        actor.can("catalog.review")
+    }
+
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Self::PUBLISHED.eq(true)
     }
@@ -46,6 +50,10 @@ pub(super) enum Masks {
 }
 struct Flags;
 impl Policy<Flags> for Offer {
+    fn can_admin(actor: &Actor) -> bool {
+        actor.can("catalog.review")
+    }
+
     fn scope(actor: Option<&Actor>) -> Filter<Self> {
         <Self as Policy>::scope(actor)
     }
@@ -95,6 +103,20 @@ pub(super) fn register(app: App, published: bool, masks: Masks) -> App {
     }
 }
 
+fn feedback<Site: 'static>() -> Resource<Offer, Site>
+where
+    Offer: Policy<Site>,
+{
+    Resource::<Offer, Site>::new()
+        .name("catalog.feedback")
+        .api("/offer-feedback/")
+        .read_only()
+        .narrow(|_| Offer::ARCHIVED.eq(false))
+        .page_size(20)
+        .search(Offer::TITLE)
+        .search(Offer::MEMO)
+}
+
 fn mount<Site: 'static>(app: App) -> App
 where
     Offer: Policy<Site>,
@@ -110,16 +132,7 @@ where
             .search(Offer::TITLE)
             .filter_by(Offer::ENABLED),
     )
-    .mount(
-        Resource::<Offer, Site>::new()
-            .name("catalog.feedback")
-            .api("/offer-feedback/")
-            .read_only()
-            .narrow(|_| Offer::ARCHIVED.eq(false))
-            .page_size(20)
-            .search(Offer::TITLE)
-            .search(Offer::MEMO),
-    )
+    .mount(feedback::<Site>())
     .mount(
         Resource::<Offer, Site>::new()
             .name("catalog.preview")
