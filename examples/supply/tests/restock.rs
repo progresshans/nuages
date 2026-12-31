@@ -125,7 +125,7 @@ async fn inventory(client: &mut Client) -> Result<()> {
     let scan = client.get(SCAN).await?.expect_status(200).json()?;
     let notebook = json!({"id":"2","sku":"N-10","on_hand":"4"});
     let pencil = json!({"id":"1","sku":"P-10","on_hand":"3"});
-    assert_eq!(scan["items"], json!([notebook, pencil, null, notebook]));
+    assert_eq!(scan, json!({"items": [notebook, pencil, null, notebook]}));
     client
         .get("/api/stock-check/?id=0")
         .await?
@@ -437,6 +437,48 @@ async fn paged_stock_desk(staff: &mut Client) -> Result<()> {
     Ok(())
 }
 
+// Check the same published contract as the staff requests below. A missed
+// scan or missing neighbor is a null value, never an omitted field.
+fn report_contracts(spec: &serde_json::Value) {
+    let response = |path: &str| {
+        &spec["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    };
+    let scan = response("/api/stock-check/");
+    assert_eq!(scan["additionalProperties"], false);
+    let item = &scan["properties"]["items"]["items"];
+    assert_eq!(item["type"], json!(["object", "null"]));
+    assert_eq!(item["additionalProperties"], false);
+    let fields = &item["properties"];
+    assert_eq!(fields.as_object().unwrap().len(), 3);
+    assert_eq!(fields["id"]["pattern"], "^[1-9][0-9]*$");
+    assert_eq!(fields["sku"]["type"], "string");
+    assert_eq!(fields["on_hand"]["pattern"], "^[0-9]+$");
+
+    let history = response("/api/inventory/{id}/movements/");
+    let page = &history["properties"];
+    assert_eq!(page["page"]["minimum"], 1);
+    assert_eq!(page["on_hand"]["pattern"], "^(0|[1-9][0-9]*)$");
+    let movement = &page["items"]["items"];
+    let line = &movement["properties"];
+    assert_eq!(line["recorded_at"]["format"], "date-time");
+    for signed in [
+        &line["delta"],
+        &line["running_delta"],
+        &line["average_delta"]["properties"]["sum"],
+    ] {
+        assert_eq!(signed["pattern"], "^(0|-?[1-9][0-9]*)$");
+    }
+    for key in ["previous_balance", "next_balance"] {
+        assert_eq!(line[key]["type"], json!(["string", "null"]));
+        assert!(
+            movement["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(key))
+        );
+    }
+}
+
 #[tokio::test]
 async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -445,6 +487,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     #[cfg(not(feature = "report-cache"))]
     let site = supply::app();
     let project = site.project(root.path())?;
+    report_contracts(&project.describe());
     #[cfg(feature = "french")]
     assert!(
         project.translation_report("fr")?.iter().any(|entry| {
