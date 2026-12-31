@@ -285,6 +285,22 @@ impl PgType {
         })
     }
 
+    // Native projections return JSON numbers for BIGINT. COALESCE and
+    // CASE literal branches bypass native storage, so bind those branches
+    // in the same representation. Keep the public decimal-string codec.
+    pub(crate) fn projected_literal(self, wire: &str) -> Result<String> {
+        Ok(match self {
+            Self::Int8Array => {
+                serde_json::to_string(&serde_json::from_str::<PgArray<i64>>(wire)?.0)?
+            }
+            Self::Int8Range => match serde_json::from_str::<PgRange<i64>>(wire)?.0 {
+                Some(pair) => serde_json::to_string(&pair)?,
+                None => "[]".into(),
+            },
+            _ => wire.to_owned(),
+        })
+    }
+
     pub(crate) fn wire_schema(self) -> Json {
         use serde_json::json;
         let element = match self {
@@ -469,6 +485,33 @@ mod tests {
         assert!(
             PgType::DateRange
                 .normalize(json!(["2023-02-29", null]), true)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn projected_bigint_literals_round_trip_without_changing_the_wire_codec() -> Result<()> {
+        let ids = PgArray::from([i64::MIN, 1, i64::MAX]);
+        for (kind, value) in [
+            (PgType::Int8Array, ids.json()),
+            (PgType::Int8Array, json!([])),
+            (PgType::Int8Range, PgRange::new(i64::MIN, i64::MAX)?.json()),
+            (
+                PgType::Int8Range,
+                PgRange::bounds(None, Some(i64::MAX))?.json(),
+            ),
+            (PgType::Int8Range, json!([null, null])),
+            (PgType::Int8Range, json!([])),
+            (PgType::TextArray, json!(["1", "2"])),
+        ] {
+            let bound = kind.projected_literal(&value.to_string())?;
+            assert_eq!(kind.normalize(serde_json::from_str(&bound)?, true)?, value);
+        }
+        assert!(PgType::Int8Array.projected_literal("[1]").is_err());
+        assert!(
+            PgType::Int8Range
+                .normalize(json!([null, "1"]), true)
                 .is_err()
         );
         Ok(())
