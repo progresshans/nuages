@@ -112,13 +112,13 @@ pub async fn acknowledge(
     let unchecked = Purchase::owned_by(member.user)
         .filter(|p| p.id.is_in(selection.order_ids))
         .unacknowledged();
-    let updated = cmd
-        .update_where(
-            &unchecked,
-            vec![Purchase::BUYER_ACKNOWLEDGED.set(Some(true))],
-        )
-        .await?;
-    let updated = dto::Count::new(updated)?;
-    cmd.commit().await?;
-    Ok(Acknowledgement { updated })
+    cmd.run(async move {
+        let changed = unchecked
+            .update_where(|p| p.buyer_acknowledged.set(Some(true)))
+            .await?;
+        Ok(Acknowledgement {
+            updated: dto::Count::new(changed)?,
+        })
+    })
+    .await
 }

@@ -25,7 +25,8 @@ pub trait Keys<M: Model>: sealed::Input + Send {
 }
 
 /// The key shape is known even in a generic function taking `M::Id`.
-pub type Rows<M, K, V> = <<K as Keys<M>>::Shape as Shape>::Rows<V>;
+pub type Rows<M, K, V> = <<K as Keys<M>>::Shape as Shape>::Output<V, Vec<Option<V>>>;
+pub type Locked<M, K> = <<K as Keys<M>>::Shape as Shape>::Output<M, Vec<M>>;
 
 pub struct Single;
 pub struct Batch;
@@ -71,32 +72,38 @@ impl<M: Model, const N: usize> Keys<M> for &[M::Id; N] {
 /// Choose the output type before awaiting a reader. Keeping both awaits
 /// on the concrete receiver avoids higher-ranked callback bounds on a
 /// request or an exclusive transaction borrow.
-pub enum Request<'a, K, T, R> {
+pub enum Request<'a, K, T, B, R> {
     One(K, fn(T) -> R),
-    Many(&'a [K], fn(Vec<Option<T>>) -> R),
+    Many(&'a [K], fn(B) -> R),
 }
 
 pub trait Shape {
     type Input<'a, M: Model>;
-    type Rows<T>;
+    type Output<T, B>;
 
-    fn request<M: Model, T>(keys: Self::Input<'_, M>) -> Request<'_, M::Id, T, Self::Rows<T>>;
+    fn request<M: Model, T, B>(
+        keys: Self::Input<'_, M>,
+    ) -> Request<'_, M::Id, T, B, Self::Output<T, B>>;
 }
 
 impl Shape for Single {
     type Input<'a, M: Model> = M::Id;
-    type Rows<T> = T;
+    type Output<T, B> = T;
 
-    fn request<M: Model, T>(id: Self::Input<'_, M>) -> Request<'_, M::Id, T, Self::Rows<T>> {
+    fn request<M: Model, T, B>(
+        id: Self::Input<'_, M>,
+    ) -> Request<'_, M::Id, T, B, Self::Output<T, B>> {
         Request::One(id, std::convert::identity)
     }
 }
 
 impl Shape for Batch {
     type Input<'a, M: Model> = &'a [M::Id];
-    type Rows<T> = Vec<Option<T>>;
+    type Output<T, B> = B;
 
-    fn request<M: Model, T>(ids: Self::Input<'_, M>) -> Request<'_, M::Id, T, Self::Rows<T>> {
+    fn request<M: Model, T, B>(
+        ids: Self::Input<'_, M>,
+    ) -> Request<'_, M::Id, T, B, Self::Output<T, B>> {
         Request::Many(ids, std::convert::identity)
     }
 }
@@ -104,7 +111,7 @@ impl Shape for Batch {
 macro_rules! read {
     ($source:ident, $keys:ident, $model:ty, $row:ty) => {{
         use $crate::data::lookup::{Request, Shape};
-        match K::Shape::request::<$model, $row>($keys.input()) {
+        match K::Shape::request::<$model, $row, Vec<Option<$row>>>($keys.input()) {
             Request::One(id, finish) => Ok(finish($source.get_one(id).await?)),
             Request::Many(ids, finish) => Ok(finish($source.get_many(ids).await?)),
         }
@@ -118,7 +125,7 @@ pub trait Project<M: Model, V: FromQuery<M>>: Shape {
     fn project(
         input: Self::Input<'_, M>,
         source: &Selected<M, V>,
-    ) -> impl Future<Output = Result<Self::Rows<V>>> + Send;
+    ) -> impl Future<Output = Result<Self::Output<V, Vec<Option<V>>>>> + Send;
 }
 
 impl<M: Model, V: FromQuery<M>> Project<M, V> for Single {

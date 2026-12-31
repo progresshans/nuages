@@ -58,6 +58,18 @@ pub(super) fn register(app: App) -> App {
 }
 
 pub(super) async fn exercise(app: &Application) -> Result<()> {
+    app.scope(atomic(async {
+        assert!(matches!(
+            Audited::for_update().get([]).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            Audited::query().update_where(|r| r.code.set(5)).await,
+            Err(Error::Forbidden)
+        ));
+        Ok(())
+    }))
+    .await?;
     let d = Depot::cols();
     let mut tx = app.transaction().await?;
     let code = || [d.code.set("A".into())];

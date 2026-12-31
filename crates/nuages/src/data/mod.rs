@@ -29,6 +29,8 @@ mod text_rule;
 mod transaction;
 mod types;
 mod values;
+mod writes;
+pub use writes::ForUpdate;
 
 mod selectors;
 mod sql;
@@ -631,6 +633,11 @@ pub trait Model: Entity + Sized {
     /// registration and applies the current organization at execution.
     fn query() -> QuerySet<Self> {
         QuerySet::new(Filter::all())
+    }
+
+    /// Lock matching keys inside the caller's explicit write transaction.
+    fn for_update() -> ForUpdate<Self> {
+        Self::query().for_update()
     }
 
     /// Read just one field through a to-one path. A plain model is a
