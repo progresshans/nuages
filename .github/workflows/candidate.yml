@@ -10,6 +10,7 @@ on:
         options:
           - full
           - servers
+          - paths
           - release
           - release-workspace
           - orchard
@@ -30,7 +31,7 @@ jobs:
   workspace:
     if: >-
       inputs.scope == 'full' || inputs.scope == 'release' || inputs.scope == 'release-workspace' ||
-      inputs.scope == 'servers' || inputs.scope == 'apps'
+      inputs.scope == 'servers' || inputs.scope == 'apps' || inputs.scope == 'paths'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -47,7 +48,7 @@ jobs:
         run: |
           case "$SCOPE" in
             full|release) version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])') ;;
-            servers|apps) version=stable ;;
+            servers|apps|paths) version=stable ;;
             *) exit 2 ;;
           esac
           rustup toolchain install "$version" --profile minimal --no-self-update
@@ -59,8 +60,11 @@ jobs:
           rustc -vV
           ./db up pg mysql
       - name: Run candidate checks in a single Cargo build
-        if: inputs.scope != 'apps'
+        if: inputs.scope != 'apps' && inputs.scope != 'paths'
         run: ./db candidate "$SCOPE"
+      - name: Compare deferred field access on three isolated databases
+        if: inputs.scope == 'paths'
+        run: python3 -B dev/deferred_paths.py
       - name: Initialize an API project using each server driver alone
         if: inputs.scope == 'release' || inputs.scope == 'release-workspace' || inputs.scope == 'apps'
         run: |
