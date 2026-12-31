@@ -26,6 +26,9 @@ pub struct AnnotationSource<M, A> {
 pub trait Layout<M: Model, A: Annotations<M>> {
     type Item: Send;
     const PROJECT: bool;
+    fn validate() -> Result<()> {
+        Ok(())
+    }
     fn decode(model: M, metrics: &A, row: &Row, aliases: &[String]) -> Result<Self::Item>;
 }
 
@@ -121,6 +124,11 @@ impl<M: Model, A: Annotations<M>, R: Layout<M, A>> Annotated<M, A, R> {
         self
     }
 
+    pub(super) fn add_filter<D>(mut self, term: MetricFilter<D>) -> Self {
+        self.source.controls.filter(term);
+        self
+    }
+
     /// Replace ordering with measures and optional parent tie-breakers.
     /// Reuse the same SQL alias across filtering, ordering and selection.
     #[must_use]
@@ -157,6 +165,7 @@ impl<M: Model, A: Annotations<M>, R: Layout<M, A>> Annotated<M, A, R> {
         source: &QuerySet<M>,
         purpose: Purpose,
     ) -> Result<AnnotationPlan> {
+        R::validate()?;
         AnnotationPlan::measured(
             tx,
             source,

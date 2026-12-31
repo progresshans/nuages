@@ -201,6 +201,31 @@ pub(super) async fn check(
     assert!(matches!(links, Err(Error::NotFound)));
     tx.rollback().await?;
 
+    let ranked = shop_app::catalog::tagged_products(
+        app.snapshot_for(fixture.buyer).await?,
+        fixture.org,
+        1,
+        1,
+    )
+    .await?;
+    assert_eq!(
+        ranked
+            .items
+            .iter()
+            .map(|row| (row.id, row.tag_count))
+            .collect::<Vec<_>>(),
+        [(fixture.notebook, 2), (fixture.pen, 1)]
+    );
+    let filtered = shop_app::catalog::tagged_products(
+        app.snapshot_for(fixture.buyer).await?,
+        fixture.org,
+        2,
+        1,
+    )
+    .await?;
+    assert_eq!(filtered.items.len(), 1);
+    assert_eq!(filtered.items[0].code, "NOTE-A5");
+
     let other_path = format!("/api/organizations/{foreign_org}/products/");
     buyer.get(&other_path).await?.expect_status(404);
     let other = peer.get(&other_path).await?.expect_status(200).json()?;

@@ -73,12 +73,13 @@ pub use named::{FromQuery, QueryView};
 #[doc(hidden)]
 pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
-pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
+pub use nuages_derive::{Annotations, FromQuery, Model, ModelField, projection, schema};
 #[doc(hidden)]
 pub use query::SqlFunction;
 pub use query::load::{Loaded, LoadedRow};
 pub use query::{
-    Annotated, BatchProjection, JsonLookup, Metric, MetricFilter, MetricOrder, PathMeasure,
+    Annotated, AnnotationRecord, BatchProjection, JsonLookup, Metric, MetricFilter, MetricOrder,
+    NamedAnnotation, PathMeasure, RecordMetrics,
 };
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, ComputedMeasure, Correlated, CursorKey,
@@ -799,6 +800,24 @@ pub trait Model: Entity + Sized {
 
     fn annotate_expr<A: Annotations<Self>>(annotations: A) -> Annotated<Self, A> {
         Self::query().annotate_expr(annotations)
+    }
+
+    /// Read a named result with typed relationship measures.
+    fn annotate_as<S: AnnotationRecord<Self>>()
+    -> Annotated<Self, impl RecordMetrics<Self, S>, NamedAnnotation<S, true>>
+    where
+        Self: HasColumns,
+    {
+        Self::query().annotate_as::<S>()
+    }
+
+    /// Use named calculations for filtering or ordering only.
+    fn alias<S: AnnotationRecord<Self>>()
+    -> Annotated<Self, impl RecordMetrics<Self, S>, NamedAnnotation<S, false>>
+    where
+        Self: HasColumns,
+    {
+        Self::query().alias::<S>()
     }
 
     /// Start a grouped report from one local column, expression or tuple.

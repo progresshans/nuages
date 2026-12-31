@@ -30,3 +30,40 @@ let parents = Show::query()
 ```
 
 `alias_expr`는 부모 모델만 반환한다. 사용하지 않은 집계와 순서도 권한과 별칭 검사를 통과해야 한다. `count()`와 `exists()`가 실제 DB에 보내는 SQL에는 필터에 필요한 계산만 남는다. 선택·필터·정렬에 같은 집계가 있으면 SQL에서 한 번 선언하고 이 값을 참조한다. DB가 내부 실행 계획에서 계산식을 몇 번 평가하는지는 엔진과 계획에 따라 달라진다. [실행 결과와 바인드 검사](../crates/nuages/tests/storage/relations/annotations.rs)
+
+## 이름 있는 결과로 정렬하기
+
+[Shop 상품 태그 보고서](../examples/shop/src/catalog.rs)는 구매자의 조직을 확인한 다음 상품마다 그 조직에서 읽을 수 있는 태그 수를 계산한다.
+
+```rust
+#[derive(Annotations)]
+pub struct TaggedProduct {
+    #[source]
+    pub product: Product,
+    #[count(tags)]
+    pub tag_count: i64,
+}
+
+let rows = Product::annotate_as::<TaggedProduct>()
+    .filter(|p| p.tag_count.gte(2))
+    .order_by(|p| (p.tag_count, p.code.asc()))
+    .limit(20)
+    .await?;
+
+for row in rows {
+    println!("{} {}", row.name, row.tag_count);
+}
+```
+
+`#[source]`에 지정한 모델의 필드는 `row.name` 또는 `row.product.name`으로 읽는다. 반환값은 실제로 선언한 구조체다. 같은 선언을 `Product::alias::<TaggedProduct>()`에 적용하면 같은 필터와 정렬로 `Product`만 돌려준다. 이미 조립한 `QuerySet`에서도 `annotate_as`와 `alias`를 사용할 수 있다.
+
+| 선언 | 반환 형식 |
+| --- | --- |
+| `#[count(tickets)]` | 일치한 티켓 개수 `i64` |
+| `#[sum(tickets.seat)]` | 합계 `Option<i64>` |
+| `#[avg(tickets.seat)]` | 정밀도를 보존하는 `Option<Average>` |
+| `#[measure(tickets.seat.sum().filter(\|t\| t.valid))]` | 유효한 표의 좌석 번호만 더한 `Option<i64>` |
+
+부모 필터와 계산 결과 필터는 각각의 `filter` 호출로 구분한다. 지표별 조건은 같은 호출 안에서 `&`, `|`, `!`로 조합할 수 있다. 집계 결과를 정렬할 때 부모의 로컬 열과 함께 지정할 수 있다. `Average`는 정확한 분자와 분모를 보존하며, 정렬 및 비교에는 순서가 정의된 열과 측정값만 사용할 수 있다.
+
+`#[source]`는 전체 부모를 제공하므로 모든 저장 열이 읽을 수 있어야 한다. 비공개 열이 있는 모델과 권한이 연결된 리소스는 필요한 열만 선택하고 해당 요청의 읽기 범위를 유지해야 한다. 집계용 별칭은 모델의 필드·열 이름을 가릴 수 없다. 모델의 저장 열이나 마이그레이션에는 새 선언이 추가되지 않는다.

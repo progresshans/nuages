@@ -5,7 +5,8 @@ mod cursor;
 pub use cursor::{CursorKey, CursorPage};
 mod correlate;
 pub use correlate::{
-    Annotated, Annotations, Correlated, Metric, MetricFilter, MetricOrder, PathMeasure,
+    Annotated, AnnotationRecord, Annotations, Correlated, Metric, MetricFilter, MetricOrder,
+    NamedAnnotation, PathMeasure, RecordMetrics,
 };
 pub mod paths;
 mod subqueries;

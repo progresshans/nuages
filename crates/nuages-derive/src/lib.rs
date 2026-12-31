@@ -1,4 +1,5 @@
 //! Derive the storage description, typed handles and selected inputs together.
+mod annotations;
 mod check;
 mod load;
 mod named;
@@ -37,6 +38,16 @@ pub fn derive_model(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(FromQuery, attributes(from_query))]
 pub fn derive_from_query(input: TokenStream) -> TokenStream {
     named::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Attach named, typed relationship measures to a single storage model.
+/// Place `#[source]` on the parent model field and `#[count(children)]`,
+/// `#[sum(children.amount)]` or `#[avg(children.amount)]` on each measure.
+#[proc_macro_derive(Annotations, attributes(source, count, sum, avg, measure))]
+pub fn derive_annotations(input: TokenStream) -> TokenStream {
+    annotations::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }

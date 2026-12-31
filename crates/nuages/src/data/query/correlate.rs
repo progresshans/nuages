@@ -14,9 +14,11 @@ use crate::{
 mod annotated;
 mod metrics;
 mod paths;
+mod records;
 pub use annotated::Annotated;
 pub use metrics::{Metric, MetricFilter, MetricOrder};
 pub use paths::PathMeasure;
+pub use records::{AnnotationRecord, NamedAnnotation, RecordMetrics};
 use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
 
 #[derive(Clone, Copy)]

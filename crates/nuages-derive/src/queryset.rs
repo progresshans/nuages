@@ -187,7 +187,7 @@ fn name_error(ident: &Ident) -> Option<Error> {
         | "referenced_by" | "related_count" | "related_first" | "related_measure" | "update"
         | "delete" => "QuerySet",
         "branch" | "get_many" | "load_page" | "prefetch" | "aggregate_for" => "ReadScope",
-        "alias_expr" | "filter_metric" | "order_by_metric" => "Annotated",
+        "alias" | "alias_expr" | "annotate_as" | "filter_metric" | "order_by_metric" => "Annotated",
         "narrow" | "for_parent" => "Objects",
         "in_organization" | "stream" => "ResourceQuery",
         "clone" => "Clone",
@@ -311,6 +311,8 @@ mod tests {
             "annotate",
             "annotate_expr",
             "alias_expr",
+            "alias",
+            "annotate_as",
             "filter_metric",
             "order_by_metric",
             "aggregate",
