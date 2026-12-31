@@ -16,6 +16,9 @@ mod identity;
 #[doc(hidden)]
 pub mod lookup;
 pub(crate) mod measurement;
+#[cfg(any(feature = "files", feature = "images"))]
+#[doc(hidden)]
+pub mod media_fields;
 mod migration;
 mod named;
 mod native;

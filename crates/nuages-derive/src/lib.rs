@@ -4,6 +4,7 @@ mod check;
 mod choices;
 mod links;
 mod load;
+mod media;
 mod named;
 mod ordering;
 mod paths;
@@ -30,7 +31,7 @@ pub fn derive_route_params(input: TokenStream) -> TokenStream {
         .into()
 }
 
-#[proc_macro_derive(Model, attributes(model, column, schema))]
+#[proc_macro_derive(Model, attributes(model, column, schema, file, image))]
 pub fn derive_model(input: TokenStream) -> TokenStream {
     expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
@@ -563,6 +564,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let Fields::Named(fields) = &data.fields else {
         return Err(Error::new_spanned(model, "Model requires named fields"));
     };
+    let (storage, media) = media::split(fields)?;
+    let fields = storage.as_ref();
     let (mut name, mut table, mut path, mut schema) = (None, None, None, None);
     let mut audit = false;
     let mut read_all = false;
@@ -735,6 +738,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             syn::visit_mut::visit_path_mut(self, path)
         }
     }
+    let mut owner = Tokens::new();
     let mut id_type = None;
     for (index, field) in fields.named.iter().enumerate() {
         let ident = field.ident.as_ref().expect("named field");
@@ -954,15 +958,27 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         handle_values.push(quote!(#ident: #model::#handle));
         // Keep the decoder's local binding in the same hygiene context as
         // its declaration, even when an outer macro supplied the field type.
-        read.push(quote! {
-            #ident: #store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?
-        });
+        let decoded = quote!(#store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?);
+        if is_id && media.present() {
+            owner = quote!(let __nuages_owner = #decoded;);
+            read.push(quote!(#ident: __nuages_owner));
+        } else {
+            read.push(quote!(#ident: #decoded));
+        }
         readers.push(quote!(#rt::read_column::<#ty>));
         text_rules.push(quote!(#key => #store::TEXT_RULE));
         values.push(quote!(#key => #store::json(&self.#ident)));
         revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
     }
 
+    let mut media_bindings = Vec::new();
+    let model_media = media.expand(
+        &rt,
+        model,
+        &mut constants,
+        &mut handles,
+        &mut media_bindings,
+    )?;
     let id_type = id_type
         .ok_or_else(|| Error::new_spanned(model, "missing id: Key<Self> or UuidKey<Self>"))?;
     if let Some(remaining) = schema {
@@ -991,7 +1007,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
     let handle_set = format_ident!("__Nuages{}Columns", model);
-    let load_layout = load::expand(&rt, model, vis, &paths);
+    let load_layout = load::expand(&rt, model, vis, &paths, &media_bindings);
     let (path_sets, path_columns) = paths.expand(&rt, model, vis, &handle_set);
     let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
     let editor_fields = (!editor_fields.is_empty())
@@ -1002,6 +1018,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     });
     Ok(quote! {
         #link_models
+        #model_media
         #(#checks)*
         impl #rt::Entity for #model {
             const KEY_KIND:#rt::Kind= <#id_type as #rt::Store>::KIND;
@@ -1035,7 +1052,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 match field.name { #(#values,)* _ => #rt::Json::Null }
             }
             fn decode(row: &#rt::Row) -> #rt::Result<Self> {
-                Ok(Self { #(#read),* })
+                #owner
+                Ok(Self { #(#read,)* #(#media_bindings),* })
             }
         }
         impl #model { #(#handles)* }
