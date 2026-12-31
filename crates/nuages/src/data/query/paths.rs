@@ -7,7 +7,10 @@ use super::{
     Relation, Restriction, Scalar, Scope, Store, UuidKey, UuidRef, change, relations, restriction,
     subqueries::Link,
 };
-use crate::{Result, data::HasColumns};
+use crate::{
+    Result,
+    data::{HasColumns, OneTarget, OneToOne},
+};
 use std::{any::TypeId, marker::PhantomData, ops::Deref, sync::Arc};
 
 mod editor;
@@ -34,6 +37,7 @@ pub struct Edge {
     pub(crate) table: &'static str,
     pub(crate) via: &'static Field,
     pub(crate) forward: bool,
+    single: bool,
     // Two different collections may start at the same through-table FK.
     declaration: usize,
     pub(crate) validate: fn(&'static Field) -> Result<()>,
@@ -66,6 +70,7 @@ impl Edge {
             table: M::TABLE,
             via,
             forward,
+            single: forward || relations::unique_reference::<M>(via),
             declaration: 0,
             validate,
             read: change::readable::<M>,
@@ -143,6 +148,8 @@ reference!(Ref<M>);
 reference!(UuidRef<M>);
 reference!(Option<Ref<M>>);
 reference!(Option<UuidRef<M>>);
+reference!(OneToOne<M>);
+reference!(Option<OneToOne<M>>);
 
 /// A local reference or a field reached through one or more relationships.
 pub struct FieldPath<P: Path, T, const I: usize>(Column<P::Target, T>, Marker<P>);
@@ -209,6 +216,7 @@ impl<P: Path, T: Store, const I: usize> FieldPath<P, T, I> {
 pub trait Nullable<T>: Path {}
 impl<M: Model, T> Nullable<Option<T>> for Root<M> {}
 impl<P: Path, M: Model, T, const I: usize> Nullable<T> for Collection<P, M, I> where Self: Path {}
+impl<P: Path, M: Model, T, const I: usize> Nullable<T> for Inverse<P, M, I> where Self: Path {}
 macro_rules! nullable_path {
     ($reference:ident) => {
         impl<P: Nullable<T>, M: Model, T, const I: usize> Nullable<T>
@@ -227,6 +235,7 @@ macro_rules! nullable_path {
 }
 nullable_path!(Ref);
 nullable_path!(UuidRef);
+nullable_path!(OneToOne);
 
 impl<P: Nullable<T>, T, const I: usize> FieldPath<P, T, I> {
     /// Match either an absent relationship or a NULL terminal field.
@@ -254,6 +263,17 @@ macro_rules! belongs_to {
 }
 belongs_to!(Ref, Key);
 belongs_to!(UuidRef, UuidKey);
+
+impl<P: Path, M: OneTarget, const I: usize> FieldPath<P, OneToOne<M>, I> {
+    pub fn belongs_to(self, key: M::Primary) -> Filter<P::Root> {
+        wrap::<P>(self.0.belongs_to(key))
+    }
+}
+impl<P: Path, M: OneTarget, const I: usize> FieldPath<P, Option<OneToOne<M>>, I> {
+    pub fn belongs_to(self, key: M::Primary) -> Filter<P::Root> {
+        wrap::<P>(self.0.eq(OneToOne::new(key)))
+    }
+}
 
 macro_rules! ordered {
     ($($name:ident),+) => {
@@ -327,6 +347,20 @@ pub trait Declared<T: Model, const I: usize>: Model {
     }
 }
 
+/// A reverse path declared with `has_one` must never multiply its parent.
+#[doc(hidden)]
+pub trait Singular<T: Model, const I: usize>: Declared<T, I> {
+    fn unique_ref() -> Result<&'static Field> {
+        let link = Self::relation();
+        let edge = link.reverse;
+        (edge.validate)(edge.via)?;
+        if link.through.is_some() || !edge.single {
+            return Err(crate::Error::Invalid("has_one requires a unique reference"));
+        }
+        Ok(edge.via)
+    }
+}
+
 #[doc(hidden)]
 pub struct CollectionLink<M: Model, T: Model> {
     reverse: Edge,
@@ -366,21 +400,22 @@ impl<M: Model, T: Model> CollectionLink<M, T> {
 /// One reverse or many-to-many declaration. Within one filter, comparisons
 /// on the same path bind one child. Separate filters or explicit `any` calls
 /// can match different children.
-pub struct Collection<P, T, const I: usize>(Marker<(P, T)>);
-impl<P, T, const I: usize> Copy for Collection<P, T, I> {}
-impl<P, T, const I: usize> Clone for Collection<P, T, I> {
+pub struct Collection<P, T, const I: usize, const ONE: bool = false>(Marker<(P, T)>);
+pub type Inverse<P, T, const I: usize> = Collection<P, T, I, true>;
+impl<P, T, const I: usize, const ONE: bool> Copy for Collection<P, T, I, ONE> {}
+impl<P, T, const I: usize, const ONE: bool> Clone for Collection<P, T, I, ONE> {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<P, T, const I: usize> Collection<P, T, I> {
+impl<P, T, const I: usize, const ONE: bool> Collection<P, T, I, ONE> {
     #[doc(hidden)]
     pub const fn __new() -> Self {
         Self(PhantomData)
     }
 }
-impl<P, T, const I: usize> sealed::Path for Collection<P, T, I> {}
-impl<P: Path, T: Model, const I: usize> Path for Collection<P, T, I>
+impl<P, T, const I: usize, const ONE: bool> sealed::Path for Collection<P, T, I, ONE> {}
+impl<P: Path, T: Model, const I: usize, const ONE: bool> Path for Collection<P, T, I, ONE>
 where
     P::Target: Declared<T, I>,
 {
@@ -396,13 +431,26 @@ where
         out.extend(link.through);
     }
 }
-impl<P: Path, T: HasColumns, const I: usize> Deref for Collection<P, T, I>
+impl<P: Path, T: HasColumns, const I: usize, const ONE: bool> Deref for Collection<P, T, I, ONE>
 where
     P::Target: Declared<T, I>,
 {
     type Target = T::PathColumns<Self>;
     fn deref(&self) -> &Self::Target {
         T::path_columns::<Self>()
+    }
+}
+
+impl<P: Path, T: Model, const I: usize> Inverse<P, T, I>
+where
+    P::Target: Singular<T, I>,
+{
+    pub fn is_not_null(self) -> Filter<P::Root> {
+        wrap::<P>(P::Target::relation().filter(Filter::all(), None))
+    }
+
+    pub fn is_null(self) -> Filter<P::Root> {
+        !self.is_not_null()
     }
 }
 impl<P: Path, T: HasColumns, const I: usize> Collection<P, T, I>

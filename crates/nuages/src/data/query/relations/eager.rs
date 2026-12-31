@@ -212,12 +212,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         targets: Projection<'_, T, U>,
     ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
         let field = reference::<T, M>(via)?;
-        if !field.unique
-            && !T::UNIQUE.iter().any(|key| {
-                key.contains(&field.name)
-                    && key.iter().all(|c| *c == field.name || Some(*c) == T::SCOPE)
-            })
-        {
+        if !super::unique_reference::<T>(field) {
             return Err(Error::Invalid("reverse join requires a unique reference"));
         }
         let plan = JoinedQuery::at(targets, self.next_alias())?;
@@ -236,20 +231,23 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         if targets.columns[0].level != level {
             return Err(Error::Invalid("relation projection alias"));
         }
-        let on = match via {
-            JoinVia::Forward(field) => {
-                // A filtered join may intentionally hide a target from
-                // this view. It cannot supply the direct path's order key.
-                let source = &targets.source.source;
-                if source.filters.is_empty()
-                    && matches!(&*source.scope.0, Expr::Constant(true))
-                    && source.organization.is_none()
-                {
-                    self.aliases.add::<T>(parent, level, field);
-                }
-                format!("q{level}.id = q{parent}.{}", ident(field.column))
-            }
-            JoinVia::Reverse(field) => format!("q{level}.{} = q{parent}.id", ident(field.column)),
+        let (field, forward) = match via {
+            JoinVia::Forward(field) => (field, true),
+            JoinVia::Reverse(field) => (field, false),
+        };
+        // A filtered join may intentionally hide a target from this view.
+        // Keep direction as well as column identity for self references.
+        let source = &targets.source.source;
+        if source.filters.is_empty()
+            && matches!(&*source.scope.0, Expr::Constant(true))
+            && source.organization.is_none()
+        {
+            self.aliases.add::<T>(parent, level, field, forward);
+        }
+        let on = if forward {
+            format!("q{level}.id = q{parent}.{}", ident(field.column))
+        } else {
+            format!("q{level}.{} = q{parent}.id", ident(field.column))
         };
         let query = QuerySet::clone(targets.source);
         if ordered {

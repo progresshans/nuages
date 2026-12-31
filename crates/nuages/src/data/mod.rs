@@ -57,6 +57,7 @@ pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 mod links;
+mod one;
 #[doc(hidden)]
 pub use links::{LinkModel, native_id};
 pub use measurement::{QueryStats, assert_queries, measure_queries};
@@ -84,6 +85,9 @@ pub use named::{FromQuery, QueryView};
 pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
 pub use nuages_derive::{Annotations, FromQuery, Model, ModelField, projection, schema};
+pub use one::OneToOne;
+#[doc(hidden)]
+pub use one::{AccountColumn, OneTarget};
 #[doc(hidden)]
 pub use query::SqlFunction;
 pub use query::load::{Loaded, LoadedRow};

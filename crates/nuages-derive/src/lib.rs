@@ -588,7 +588,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     for attr in &input.attrs {
         if attr.path().is_ident("model") {
             attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("has_many") || meta.path.is_ident("many_to_many") {
+                if meta.path.is_ident("has_many") || meta.path.is_ident("has_one") || meta.path.is_ident("many_to_many") {
                     return paths.parse(meta);
                 }
                 if meta.path.is_ident("check") {
@@ -674,7 +674,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                         audit = true;
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `ordering`, `index(...)`, `unique(...)`, `unique_if(...)`, `check(...)`, `has_many(...)` and `many_to_many(...)`"
+                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `ordering`, `index(...)`, `unique(...)`, `unique_if(...)`, `check(...)`, `has_one(...)`, `has_many(...)` and `many_to_many(...)`"
                     ))),
                 }
                 Ok(())
@@ -763,6 +763,14 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         if !constants.insert(handle.to_string()) {
             return Err(Error::new_spanned(ident, "duplicate column handle"));
         }
+        // An existing complete unique key (optionally scoped) already
+        // enforces the inverse cardinality. Preserve its storage identity.
+        let keyed = unique.iter().any(|group| {
+            group.contains(&key)
+                && group
+                    .iter()
+                    .all(|member| member == &key || scope.as_ref().is_some_and(|s| s == member))
+        });
         let Column {
             label,
             max_len,
@@ -805,7 +813,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         let account_ref = from_actor || !related.is_empty();
         if account_ref {
             // Let Rust resolve aliases, including an optional Ref<T>.
-            account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<#ty>())));
+            account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<<#ty as #rt::AccountColumn>::Canonical>())));
         }
         let server = is_id || is_revision || is_scope || account_ref;
         if (server || timestamp.is_some()) && (write_only || create_only || update_only) {
@@ -930,7 +938,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 let mut __nuages_field = #rt::Field::new(#key, #column, #store::KIND);
                 __nuages_field.native = #native;
                 __nuages_field.nullable = #store::NULLABLE;
-                __nuages_field.unique = #unique;
+                __nuages_field.unique = #unique || (#store::ONE_TO_ONE && !#keyed);
                 __nuages_field.default = #boolean;
                 __nuages_field.literal_default = #literal;
                 if let Some(rule) = #store::TEXT_RULE {
