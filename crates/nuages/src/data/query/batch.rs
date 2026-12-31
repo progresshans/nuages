@@ -89,27 +89,6 @@ impl<M: Model> QuerySet<M> {
     }
 }
 
-impl<M: Model, S: Selection<M>> Projection<'_, M, S> {
-    pub(crate) async fn get_many_on<V: Send>(
-        self,
-        conn: &mut Conn,
-        ids: &[M::Id],
-        build: fn(S::Output) -> V,
-    ) -> Result<Vec<Option<V>>> {
-        let mut columns = Vec::new();
-        self.selection.fields(&mut columns)?;
-        let names = columns
-            .iter()
-            .map(|f| f.column.to_owned())
-            .collect::<Vec<_>>();
-        self.query
-            .get_many_on(conn, ids, columns.iter().copied(), |row| {
-                Ok(build(S::decode(row, &mut names.iter())?))
-            })
-            .await
-    }
-}
-
 pub(in crate::data) async fn insert_many<M: Model>(
     conn: &mut Conn,
     rows: Vec<Vec<Assignment<M>>>,

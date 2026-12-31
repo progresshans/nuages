@@ -186,6 +186,9 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
             measure_queries(tags.branch().values(|tag| tag.label).get(Key::new(1)?)).await;
         assert!(matches!(blocked, Err(Error::Forbidden)));
         assert_eq!(stats.statements, 0);
+        let (blocked, stats) = measure_queries(tags.branch().values(|tag| tag.label).get([])).await;
+        assert!(matches!(blocked, Err(Error::Forbidden)));
+        assert_eq!(stats.statements, 0);
         let mut no_keys = tags.select::<TagLabel>();
         let (blocked, stats) = measure_queries(no_keys.get([])).await;
         assert!(matches!(blocked, Err(Error::Forbidden)));

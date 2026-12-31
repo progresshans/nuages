@@ -887,12 +887,14 @@ async fn schedule(mut rows: impl ReadScope<Event>, page: u32) -> Result<Page<Pro
 ```rust
 let active = Product::filter(|p| p.is_active);
 let price = active.clone().values(|p| p.price).get(id).await?;
+let per_item = active.clone().values(|p| p.price).get(&ids).await?;
 let prices = active.order_by(|p| (p.price, p.id.asc()))
     .values(|p| (p.id, p.price)).limit(20).await?;
 ```
 
 - `get(id)`는 앞선 조건 안에서 찾는다. `first()`의 바깥 Option은 행의 유무다. 선택한 값이 NULL이면 `Some(None)`이고 행을 찾지 못하면 `None`이다. `one()`은 결과 없음과 복수를 별도로 보고한다.
-- `distinct()`를 사용하면 실제로 선택한 값의 조합을 기준으로 개수를 센다. 숨은 키로 중복을 나누지 않는다. 이 형태에는 번호 페이지를 쓴다.
+- [`get(&ids)`](MODELS.md#여러-키를-한-번에-조회하기)는 조건과 일치하는 값을 입력 순서대로 반환한다. 같은 키의 중복과 누락된 위치를 보존한다. `distinct()`도 키마다 적용한다.
+- 목록에서는 `distinct()`로 실제로 선택한 값의 조합을 기준으로 개수를 센다. 숨은 키로 중복을 나누지 않는다. 이 형태에는 번호 페이지를 쓴다.
 - 리소스에서 시작하면 `view.objects().values(|p| (p.id, p.title))`처럼 공개한 로컬 열을 선택한다. 키가 숨겨진 조회에서 `get`을 통해 해당 키를 검사할 수 없다. 행에 따라 필드가 생략되는 화면은 원래 동적 결과의 `page`를 유지한다.
 - 직접 저장 조회에서는 `values(|p| p.category.name)`처럼 단일 관계를 따라갈 수 있다. 선택 관계 또는 선택 열을 하나라도 통과하면 결과는 한 겹의 Option이다. 부모 관계의 누락과 대상 열의 NULL을 구분하려면 대상 자체를 [중첩 결과](RELATION_PATHS.md)로 선언한다.
 

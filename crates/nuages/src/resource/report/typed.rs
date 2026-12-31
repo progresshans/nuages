@@ -6,8 +6,8 @@ use crate::resource::scope::ValueWindow;
 use crate::{
     Error, Result,
     data::{
-        BoundMeasures, CursorKey, CursorPage, FlatProjection, FromQuery, Groups, Measures, Model,
-        Page, Projection, Selection as Columns,
+        BoundMeasures, CursorKey, CursorPage, Groups, Measures, Model, Page, Projection,
+        Selection as Columns,
     },
     db::Conn,
 };
@@ -109,10 +109,13 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         Ok(bound)
     }
 
-    pub(in crate::resource) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
+    pub(in crate::resource) async fn project_many<S: Columns<M>, V: Send>(
         mut self,
         db: &mut Conn,
+        columns: S,
+        distinct: bool,
         ids: &[M::Id],
+        build: fn(S::Output) -> V,
     ) -> Result<Vec<Option<V>>> {
         // Even an omitted key is an input. Apply its visibility guards as
         // for a filtered get before checking the fixed projection's fields.
@@ -120,9 +123,9 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
             .require_lookup_key(self.actor, self.columns.as_deref())?;
         self.inputs
             .require::<M, Site>(&mut self.query, vec![M::field("id")?]);
-        let fields = V::__fields();
-        self.project(fields.columns)?
-            .get_many_on(db, ids, fields.build)
+        self.value_source(distinct)
+            .checked_projection(columns, distinct)?
+            .get_many_on(db, ids, distinct, build)
             .await
     }
 
@@ -204,12 +207,17 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
             .await
     }
 
-    pub(in crate::resource) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
+    pub(in crate::resource) async fn project_many<S: Columns<M>, V: Send>(
         &mut self,
+        columns: S,
+        distinct: bool,
         ids: &[M::Id],
+        build: fn(S::Output) -> V,
     ) -> Result<Vec<Option<V>>> {
         let (db, selected) = self.prepare_for(super::ReadMode::Keys).await?;
-        selected.project_many(db, ids).await
+        selected
+            .project_many(db, columns, distinct, ids, build)
+            .await
     }
 
     pub(in crate::resource) async fn project_cursor<S: Columns<M>>(
