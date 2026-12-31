@@ -3,7 +3,7 @@
 //! query here would lose the parent's restrictions or the resource projection.
 
 use super::{
-    Column, MeasureOrder, Order, ProjectionOrder,
+    Column, MeasureOrder, Metric, MetricOrder, Order, Ordered, ProjectionOrder,
     paths::{FieldPath, Path},
 };
 
@@ -44,6 +44,24 @@ macro_rules! term {
 term!(Order => Order, ProjectionOrder, MeasureOrder);
 term!(ProjectionOrder => ProjectionOrder, MeasureOrder);
 term!(MeasureOrder => MeasureOrder);
+
+impl<M, D> sealed::Terms for MetricOrder<M, D> {}
+impl<M, D> OrderTerms<MetricOrder<M, D>> for MetricOrder<M, D> {
+    fn append_to(self, order: &mut Vec<Self>) {
+        order.push(self);
+    }
+}
+impl<M, D> OrderTerms<MetricOrder<M, D>> for Order<M> {
+    fn append_to(self, order: &mut Vec<MetricOrder<M, D>>) {
+        order.push(self.into());
+    }
+}
+impl<M, D, T: Ordered> sealed::Terms for Metric<M, D, T> {}
+impl<M, D, T: Ordered> OrderTerms<MetricOrder<M, D>> for Metric<M, D, T> {
+    fn append_to(self, order: &mut Vec<MetricOrder<M, D>>) {
+        order.push(self.desc());
+    }
+}
 
 // Directionless keys follow the same convention on typed and expression paths.
 impl<M, T> sealed::Terms for Column<M, T> {}
