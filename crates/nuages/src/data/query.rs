@@ -212,6 +212,11 @@ impl<M: Model> Assignment<M> {
         let value = match (field.kind, self.1.literal()?) {
             (_, Scalar::Null) if field.nullable => Json::Null,
             (Kind::Text | Kind::UuidRef, Scalar::Text(v)) => Json::String(v.clone()),
+            (Kind::Integer, Scalar::Integer(v)) if field.numeric_integer => Json::from(*v),
+            (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => {
+                Json::from(f64::from_bits(*bits))
+            }
+            (Kind::Binary, Scalar::Binary(bytes)) => Json::String(hex::encode(bytes)),
             (Kind::Integer | Kind::Ref, Scalar::Integer(v)) => v.json(),
             (Kind::Bool, Scalar::Bool(v)) => v.json(),
             (Kind::Date, Scalar::Integer(v)) => super::Date::from_raw(*v)?.json(),

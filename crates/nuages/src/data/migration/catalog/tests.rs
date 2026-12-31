@@ -101,10 +101,10 @@ pub(in crate::data::migration) async fn exercise(
     );
     assert!(draft.warnings.iter().any(|w| w.contains("index")));
     let selected = project
-        .inspect_db(&["legacy_publisher", "legacy_book"])
+        .inspect_db(&["binary_measure", "legacy_publisher", "legacy_book"])
         .await?;
     let reversed = project
-        .inspect_db(&["legacy_book", "legacy_publisher"])
+        .inspect_db(&["legacy_book", "legacy_publisher", "binary_measure"])
         .await?;
     assert_eq!(selected.source, draft.source);
     assert_eq!(reversed.source, selected.source);

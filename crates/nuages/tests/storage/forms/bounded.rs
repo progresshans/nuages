@@ -108,10 +108,15 @@ async fn numeric_choices_round_trip_when_editing_an_unrelated_field() -> Result<
     let app = App::new("Sales")
         .accounts(Accounts::username())
         .admin(|admin| {
-            admin.register::<Lot>().field(
-                Lot::DELTA,
-                FieldOptions::new().choices(&[("1", "Plus"), ("0", "Same"), ("-1", "Minus")]),
-            );
+            admin
+                .register::<Lot>()
+                .field(
+                    Lot::DELTA,
+                    FieldOptions::new().choices(&[("1", "Plus"), ("0", "Same"), ("-1", "Minus")]),
+                )
+                .action("reset", |items: AdminSelection<Lot>| async move {
+                    items.update(|l| l.delta.set(0))
+                });
         })
         .test()
         .await?;
@@ -148,6 +153,12 @@ async fn numeric_choices_round_trip_when_editing_an_unrelated_field() -> Result<
         let saved = app.scope(Lot::get(lot.id)).await?;
         assert_eq!(saved.delta, delta);
         assert_eq!(saved.code, "Y");
+        let key = format!("{}:", lot.id);
+        client
+            .post_form("/admin/sales/lot/actions/reset/", &[("selected", &key)])
+            .await?
+            .expect_status(303);
+        assert_eq!(app.scope(Lot::get(lot.id)).await?.delta, 0);
     }
     app.close().await?;
     Ok(())
