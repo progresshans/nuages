@@ -76,7 +76,9 @@ pub use resource::{
     Permission, Policy, ReadRange, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess,
     Saved, Schema, WriteView,
 };
-pub use resource::{AdminFields, ChildWrites, DisplayInputs, RelationView};
+pub use resource::{
+    AdminFields, AdminRegistration, AdminSite, ChildWrites, DisplayInputs, RelationView,
+};
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
@@ -103,7 +105,7 @@ pub mod prelude {
         RequestInfo, Resource, ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route,
         RowAccess, User, UtcDateTime,
     };
-    pub use crate::{AppModule, Check, HeaderParam, NamedRoute, RouteParams};
+    pub use crate::{AdminSite, AppModule, Check, HeaderParam, NamedRoute, RouteParams};
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, AttachmentStream, FileStorage};
     #[cfg(feature = "cache")]

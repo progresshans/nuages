@@ -51,7 +51,7 @@ pub(crate) struct Registration {
 
 impl Registration {
     #[track_caller]
-    fn caller() -> Self {
+    pub(crate) fn caller() -> Self {
         let location = std::panic::Location::caller();
         Self {
             file: location
@@ -87,6 +87,7 @@ struct ModelPlan {
     rust_name: &'static str,
     projectable: &'static [&'static str],
     policy_site: Option<(TypeId, Registration)>,
+    standalone_admin: Option<Registration>,
     protected: bool,
     staff_permissions: bool,
     explicit_model: Option<Registration>,
@@ -114,6 +115,7 @@ pub(crate) struct ModelAccess {
     pub cache: crate::cache::Dependencies,
     pub session_keys: BTreeMap<&'static str, TypeId>,
     pub direct: HashSet<TypeId>,
+    pub staff_grants: HashSet<(TypeId, TypeId)>,
     pub resources: BTreeMap<&'static str, Arc<dyn std::any::Any + Send + Sync>>,
 }
 

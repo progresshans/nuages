@@ -534,7 +534,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
         };
         #[cfg(feature = "cache")]
-        tx.cache_changed::<M>();
+        if let Some(owner) = &self.standalone {
+            (owner.invalidate)(&mut tx);
+        } else {
+            tx.cache_changed::<M>();
+        }
         let audit_scope = ctx.state.audit_scope(tx.organization());
         Event {
             request_id: &ctx.id,
