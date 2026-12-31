@@ -209,6 +209,8 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 
 [배송 예제](src/delivery.rs)는 한 조직의 모의 배송사 `demo-carrier`를 연결한다. `GET /api/organizations/{org}/orders/{id}/deliveries/`에서 구매자 본인이 알림을 읽는다. 표시는 작업자가 게시한 최신 순이다. 늦게 도착한 알림도 그대로 남으므로 현재 배송 상태를 계산하는 기능으로 사용하지 않는다.
 
+이벤트 하나당 구매자 알림은 최대 한 건이다. `DeliveryNotice.event`의 `OneToOne<DeliveryEvent>`가 기존 조직·이벤트 고유 제약을 사용한다. [처리 전후 검사](tests/commerce/delivery.rs)에서 `DeliveryEvent::with(|e| e.notice)`로 이벤트를 읽으면 작업 대기 중에는 `None`, 게시 후에는 해당 알림 한 건을 받는다. 재전송해도 알림과 감사 기록이 늘지 않는다.
+
 1. 기존 앱이면 서버와 작업자 모두 같은 소스로 `migrations make`, `migrations plan`, `migrations apply`를 진행한다. 배송 이벤트·구매자 알림 테이블과 DB 작업 큐를 추가한다. 수신을 끈 프로세스도 같은 모델·작업을 사용한다.
 2. 개발용 `demo` 조직에 구매·승인 역할이 없는 전용 운영 계정을 준비한다. 이 계정에는 직원 자격과 `shop.delivery` 권한이 필요하다. 다른 업무와 공유하지 않는 시험 DB에서만 `manage staff carrier --group carriers --grant shop.delivery`를 사용할 수 있다. 이 명령은 `carriers` 그룹 전체에 권한을 준다. 실제 앱은 필요한 사용자만 속한 별도 그룹을 지정한다. `seed-carrier carrier`로 기존 조직에 가입시키고 출력한 조직과 운영자 ID를 확인한다. 기존 역할을 부여하거나 되살리지 않는다.
 3. 수신 서버에만 `SHOP_CARRIER_ORG`, `SHOP_CARRIER_USER`와 개발용 32바이트 키의 64자리 16진 문자열 `SHOP_CARRIER_KEY`를 설정한다. 세 값이 모두 없으면 수신 경로를 등록하지 않으며 일부만 설정하면 시작이 실패한다. 이 값은 브라우저·저장소·터미널 출력에 남기지 않는다.
