@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block title %}{{ 'Pending purchases by product' if en else '상품별 대기 발주 건수' }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <h1>{{ 'Pending purchases by product' if en else '상품별 대기 발주 건수' }}</h1>
+  <a class="button secondary" href="{{ page.inventory|local_url }}">{{ 'Inventory' if en else '재고 관리' }}</a>
+</header>
+<table>
+  <thead><tr>
+    <th scope="col">{{ 'Product' if en else '상품' }}</th>
+    <th scope="col" aria-sort="descending">{{ 'Pending purchases' if en else '승인 대기 건수' }}</th>
+  </tr></thead>
+  <tbody>
+  {% for row in page.items %}
+    <tr data-product="{{ row.id }}" data-count="{{ row.pending }}">
+      <th scope="row"><a dir="auto" href="{{ row.detail|local_url }}">{{ row.name }}</a></th>
+      <td>{{ row.pending }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="2">{{ 'No products on this page.' if en else '이 페이지에 상품이 없습니다.' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<nav class="pager" aria-label="{{ t('page') }}">
+  {% if page.links.prev %}<a href="{{ page.links.prev|local_url }}">{{ t("prev") }}</a>{% endif %}
+  <span aria-current="page">{{ page.number }}</span>
+  {% if page.links.next %}<a href="{{ page.links.next|local_url }}">{{ t("next") }}</a>{% endif %}
+</nav>
+{% endblock %}

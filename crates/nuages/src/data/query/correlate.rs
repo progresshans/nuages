@@ -188,12 +188,7 @@ impl<P: Model, C: Model, T: Send, I: Clone + Into<AggregateInput<C>> + Send + Sy
                     sql.push(field.expression(dialect, 1));
                 }
             };
-            sql.push(format!(
-                " FROM {} AS q1 WHERE q1.{} = q0.id AND ",
-                ident(C::TABLE),
-                ident(self.via.column)
-            ));
-            child.conditions(sql, dialect, 1)?;
+            related_rows(sql, dialect, child.as_ref(), self.via)?;
             if matches!(self.output, Output::First(..)) {
                 sql.push(" ORDER BY ");
                 child.order_terms(sql, dialect, 1)?;
@@ -207,6 +202,58 @@ impl<P: Model, C: Model, T: Send, I: Clone + Into<AggregateInput<C>> + Send + Sy
         (self.read)(row, aliases.next().ok_or(Error::Internal)?)
     }
 }
+
+fn related_rows<C: Model>(
+    sql: &mut Sql,
+    dialect: Dialect,
+    child: &QuerySet<C>,
+    via: &Field,
+) -> Result<()> {
+    sql.push(format!(
+        " FROM {} AS q1 WHERE q1.{} = q0.id AND ",
+        ident(C::TABLE),
+        ident(via.column)
+    ));
+    child.conditions(sql, dialect, 1)
+}
+
+impl<P: Model, S: Selection<P>> Projection<'_, P, S> {
+    /// The staff report adapter supplies two policy-scoped queries and
+    /// verified columns on its own snapshot. Only the FK is counted; the
+    /// relation check guarantees it is non-null for matching rows.
+    pub(crate) async fn counted_page<C: Model>(
+        self,
+        conn: &mut crate::db::Conn,
+        child: &QuerySet<C>,
+        via: Column<C, impl Relation<P> + Store + 'static>,
+        descending: bool,
+        window: super::ListWindow,
+    ) -> Result<Page<(S::Output, i64)>> {
+        let dialect = conn.dialect();
+        let fields = relations::select(self.selection, 0, "parent")?;
+        let field = relations::reference::<C, P>(via)?;
+        let count = via.count();
+        let mut sql = db::query(format!("SELECT {}, (SELECT ", fields.sql(dialect)));
+        count.term().project(&mut sql, 1, dialect)?;
+        related_rows(&mut sql, dialect, child, field)?;
+        sql.push(r#") AS "$children""#);
+        self.query.row_source(&mut sql, dialect, &[], None)?;
+        sql.push(r#" ORDER BY "$children" "#)
+            .push(if descending { "DESC" } else { "ASC" })
+            .push(", q0.id ASC LIMIT ")
+            .push_bind(window.fetch.0)
+            .push(" OFFSET ")
+            .push_bind(window.fetch.1);
+        check_binds(&sql, dialect)?;
+        decode_page(
+            sql.fetch_all(conn).await?,
+            window.number,
+            window.size,
+            |row| Ok((fields.read(row)?, (count.read)(row, "$children")?)),
+        )
+    }
+}
+
 macro_rules! annotations{
     ($($t:ident:$index:tt),+) => {
         impl<$($t:sealed::Sealed),+> sealed::Sealed for ($($t,)+) {}

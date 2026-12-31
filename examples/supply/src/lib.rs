@@ -1,4 +1,5 @@
 //! A public catalog and a staff desk for a single shop.
+mod demand;
 mod inventory;
 mod purchasing;
 mod restock;
@@ -64,6 +65,7 @@ fn build(share_report: bool) -> App {
         .route(stock_check::route())
         .template("admin.html", include_str!("admin.html"))
         .template("restock.html", include_str!("restock.html"))
+        .template("demand.html", include_str!("demand.html"))
         .route(
             Route::page("supply.restock", "/staff/", move |ctx| {
                 restock::desk(ctx, share_report)

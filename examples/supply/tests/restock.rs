@@ -23,6 +23,7 @@ const CSV: &str = "/admin/inventory/pages/low-csv/?page=1";
 const SCAN: &str = "/api/stock-check/?id=2&id=1&id=999&id=2";
 const QUEUE: &str = "/admin/purchases/?status=pending";
 const SUPPLIERS: &str = "/admin/purchases/pages/suppliers/";
+const DEMAND: &str = "/admin/inventory/pages/demand/";
 
 async fn login(app: &Application, user: &str, password: &str) -> Result<Client> {
     let mut client = app.client();
@@ -434,6 +435,28 @@ async fn paged_stock_desk(staff: &mut Client) -> Result<()> {
     // A shared report still builds the links for this request.
     let again = staff.get("/staff/?page=2").await?.expect_status(200);
     assert!(again.text()?.replace("&#x2f;", "/").contains(csv));
+    // The newest product is on the second inventory page. Its pending
+    // order must move it to the first position before slicing the ranking.
+    let last = &data["items"][0]["id"];
+    staff
+        .post_json(
+            "/api/purchases/",
+            json!({
+                "product_id":last, "supplier":"Warehouse", "quantity":"5"
+            }),
+        )
+        .await?
+        .expect_status(201);
+    let ranked = staff.get(DEMAND).await?.expect_status(200);
+    let html = ranked.text()?.replace("&#x2f;", "/");
+    assert!(html.find("Refill 20").unwrap() < html.find("Pencil").unwrap());
+    assert!(html.contains("data-count=\"0\""));
+    assert!(html.contains(&format!(r#"href="{DEMAND}?page=2""#)));
+    let tail = staff
+        .get(&format!("{DEMAND}?page=2"))
+        .await?
+        .expect_status(200);
+    assert!(tail.text()?.contains("Refill 19") && !tail.text()?.contains("Refill 20"));
     Ok(())
 }
 
@@ -569,6 +592,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
         "/admin/inventory/",
         QUEUE,
         SUPPLIERS,
+        DEMAND,
         EXPORT,
         CSV,
         THRESHOLDS,
