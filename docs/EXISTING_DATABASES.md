@@ -206,6 +206,7 @@ let page = catalog.page(&titles, 1, 20).await?;
 | `UtcDateTime`과 `column` | `timestamptz` | `TIMESTAMP` | UTC 시점으로 읽는다. 원래 입력한 지역명이나 오프셋을 복원하지 않는다. |
 | `UtcDateTime`과 `assume_utc` | 시간대 없는 `timestamp` | `DATETIME` | 저장값이 이미 UTC임을 관리자가 확인했을 때만 선택한다. 현지 시각이라면 먼저 원래 지역과 일광 절약 시간의 모호성을 검토한다. |
 | `Decimal<P, S>` | `numeric(P,S)` | 부호 있는 `DECIMAL(P,S)` | 정밀도와 소수 자릿수가 정확히 같고 `1 ≤ P ≤ 18`, `0 ≤ S ≤ P`여야 한다. 정수 배율을 사용하며 자릿수를 줄이거나 부동소수점으로 변환하지 않는다. |
+| `WideDecimal<P, S>` | `numeric(P,S)` | 부호 있는 `DECIMAL(P,S)` | `1 ≤ P ≤ 38`이고 열과 P, S가 같아야 한다. MySQL은 `S ≤ 30`이다. 응답에 고정소수점 문자열을 유지한다. |
 | `JsonDocument` | `json`, `jsonb` | `JSON` | UTF-8로 읽어 [문서 검증](../crates/nuages/src/data/document.rs)을 적용한다. `Option<JsonDocument>`의 SQL NULL은 `None`, JSON null은 `Some`인 문서다. |
 
 소수 정밀도가 없는 `numeric`, `BIGINT UNSIGNED`의 전체 값 범위, 시간대가 붙은 시각 단독 값, SQLite 네이티브 변환은 지원하지 않는다. [일반 모델 읽기](#기존-테이블을-읽기-전용으로-연결하기)에서는 SQLite의 명시적인 불리언 선언을 계속 읽을 수 있다. 지원하지 않는 물리 타입이나 정밀도는 `compare().differences`에서 해당 열과 함께 확인한다.

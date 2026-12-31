@@ -61,10 +61,10 @@ fn posts() -> Resource<Article> {
         .name("board.articles")
         .operation_prefix("articles")
         .default_api()
-        .view(Route::list("mine", "/api/mine/", views::mine))
+        .view(Route::list("mine", "/api/mine/", views::mine).query(QueryParam::integer("size")))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
-        .order_by(|a| a.id)
+        .order_by(|row| row.id)
         .page_size(10)
         .action(PUBLISH, "publish", publish)
         .notify(PUBLISH);
@@ -75,7 +75,7 @@ fn posts() -> Resource<Article> {
         .editorial(post_layout())
         .admin(admin::posts());
     #[cfg(feature = "images")]
-    let posts = posts.cover(ImageOptions::default());
+    let posts = posts.model_media();
     posts
 }
 ```
@@ -88,21 +88,23 @@ Use a query directly in an application command or an authorized storage service.
 
 ```rust
 let product = Product::get(id).await?;
+let prices = Product::values(|p| p.price).get(&ids).await?;
 let offers = Product::filter(|p| p.is_active & p.stock.gt(0))
     .order_by(|p| p.price)
     .limit(20)
     .await?;
 ```
 
-위 코드는 활성 여부·재고·가격을 가진 일반 상품 모델을 가정한다. 조직별 [Shop](examples/shop/src/catalog.rs)은 먼저 회원 자격을 확인한다. [기본 실행과 트랜잭션](docs/MODELS.md#모델에서-조회하고-실행하기) · [사용자 정의 조회](docs/MODELS.md#자주-쓰는-조회에-이름-붙이기) · [앱별 변경 의존성](docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)
+위 코드는 활성 여부·재고·가격을 가진 일반 상품 모델과 상품 키 목록 `ids`를 가정한다. `prices`는 요청한 순서와 중복을 보존하고 없는 상품 자리에 `None`을 둔다. 조직별 [Shop](examples/shop/src/catalog.rs)은 먼저 회원 자격을 확인한다. [기본 실행과 트랜잭션](docs/MODELS.md#모델에서-조회하고-실행하기) · [사용자 정의 조회](docs/MODELS.md#자주-쓰는-조회에-이름-붙이기) · [앱별 변경 의존성](docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)
 
 ## Build more. Repeat less.
 
 | 개발자가 정할 것 | Nuages가 연결할 것 |
 | --- | --- |
-| Rust 모델의 타입, 키, 관계와 제약 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. 같은 이력을 SQLite·PostgreSQL·MySQL에 적용한다. |
+| Rust 모델의 [타입과 제약](docs/MODEL_FIELDS.md), 키와 관계 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. 이식 가능한 필드는 세 DB에서 같은 이력을 쓰고 PostgreSQL 배열·구간은 별도로 선택한다. |
 | 공개할 필드와 생성·수정 시의 예외 | HTML 폼, JSON 입력·출력과 OpenAPI. 고정 목록은 새 DB 열을 자동 공개하지 않는다. 동적 읽기는 [명시적으로 선택](docs/MODELS.md#선택을-생략할-때)한다. |
 | 계정, 접근 정책과 업무 명령 | 기본 화면, 직접 만든 뷰, 관리자와 관리 명령이 공유하는 권한 검사와 저장 절차 |
+| 직원에게 맡길 모델과 작업 | [Books](examples/books/src/admin.rs)처럼 `admin.register::<Author>()`로 편집기를 열거나 `admin.resource(BOOKS)`로 기존 정책을 사용한다. [직원 전용 함수](docs/ADMIN.md#선택한-행에-일반-함수-실행하기)로 선택한 행에 작업을 실행한다. |
 | 필요한 사용자 경험 | 서버에서 렌더링하는 HTML과 기본 관리자, JSON 전용 앱 또는 두 방식의 조합. React는 선택 사항이다. |
 
 기본 HTML 앱과 관리자는 Rust 서버에서 렌더링한다. 별도 프런트엔드가 있다면 같은 Nuages 앱에서 JSON API만 열 수 있다. ORM과 마이그레이션은 앱의 설정과 등록 정보를 공유하며 독립 ORM 배포는 지원 범위에서 제외한다. [지원 범위와 이유](docs/DECISIONS.md#어디까지-지원할까)

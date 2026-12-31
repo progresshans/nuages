@@ -99,6 +99,8 @@ let stories = Resource::<Story>::new()
 
 ```rust
 //! A user application. All framework imports come from the public facade.
+#[cfg(feature = "html")]
+mod admin;
 mod articles;
 mod views;
 
@@ -107,6 +109,7 @@ use articles::{PUBLISH, publish};
 use nuages::prelude::*;
 
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
+pub const CARDS: ResourceHandle<Article> = ResourceHandle::new("board.cards");
 
 pub fn app() -> App {
     let app = App::new("Board");
@@ -128,10 +131,10 @@ fn posts() -> Resource<Article> {
         .name("board.articles")
         .operation_prefix("articles")
         .default_api()
-        .view(Route::list("mine", "/api/mine/", views::mine))
+        .view(Route::list("mine", "/api/mine/", views::mine).query(QueryParam::integer("size")))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
-        .order_by(|a| a.id)
+        .order_by(|row| row.id)
         .page_size(10)
         .action(PUBLISH, "publish", publish)
         .notify(PUBLISH);
@@ -140,15 +143,15 @@ fn posts() -> Resource<Article> {
     let posts = posts
         .default_pages()
         .editorial(post_layout())
-        .admin(post_admin());
+        .admin(admin::posts());
     #[cfg(feature = "images")]
-    let posts = posts.cover(ImageOptions::default());
+    let posts = posts.model_media();
     posts
 }
 
 fn cards() -> Resource<Article> {
-    Resource::new()
-        .name("board.cards")
+    CARDS
+        .builder()
         .operation_prefix("cards")
         .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
@@ -162,18 +165,6 @@ fn post_layout() -> nuages::Editorial<Article> {
         .aside(Article::REVIEW_NOTE)
         .publication(Article::PUBLISHED, PUBLISH)
 }
-
-#[cfg(feature = "html")]
-fn post_admin() -> Admin<Article> {
-    Admin::default()
-        .group("Board")
-        .history_with_names()
-        .column(Article::TITLE)
-        .column(Article::AUTHOR)
-        .column(Article::PUBLISHED)
-        .action(PUBLISH)
-        .bulk_action(PUBLISH)
-}
 ```
 
 [등록 코드](../examples/board/src/lib.rs)의 `app()`에서 계정과 두 리소스를 연결한다. `posts()`는 글 작성과 게시 승인을 처리하고 `cards()`는 게시된 글의 일부 필드만 보여 준다. 두 리소스 모두 [Article의 권한 규칙](../examples/board/src/articles.rs)을 적용한다.
@@ -185,7 +176,7 @@ fn post_admin() -> Admin<Article> {
 
 `default_api()`, `default_pages()`, `Admin::default()`는 각각 등록한 이름의 마지막 부분으로 경로를 만든다. 직접 작성한 [내 글](../examples/board/src/views.rs)은 `/api/mine/`을 그대로 쓴다. `operation_prefix`는 경로와 별개로 기존 클라이언트의 [작업 ID](#공개-작업-id)를 유지한다.
 
-실제 Board는 [관리자 설정](../examples/board/src/admin.rs)을 별도 모듈에 두고 `admin::posts()`로 호출한다. 위의 단일 파일 예제에서는 `post_layout()`에서 [게시물의 표시 역할](WEB.md#게시물의-표시-역할-선택하기)을 정하고 `post_admin()`에서 관리자 열, 이력, 개별 작업과 일괄 작업을 선택한다. 같은 앱의 다른 모델은 각자의 기본 HTML이나 별도 화면을 쓸 수 있다.
+[관리자 설정](../examples/board/src/admin.rs)은 별도 모듈의 `admin::posts()`로 등록한다. `post_layout()`에서 [게시물의 표시 역할](WEB.md#게시물의-표시-역할-선택하기)을 정한다. 게시 승인은 API와 같은 전환을 쓰고 제목 내려받기는 [직원 전용 함수](ADMIN.md#선택한-행에-일반-함수-실행하기)로 등록한다. `model_media()`는 [모델에 선언한 표지](../examples/board/src/articles.rs)를 사용한다. 같은 앱의 다른 모델은 각자의 기본 HTML이나 별도 화면을 쓸 수 있다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 
