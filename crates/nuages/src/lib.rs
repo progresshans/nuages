@@ -9,6 +9,7 @@ extern crate self as nuages;
 mod db;
 mod deadline;
 pub use data::{Deferred, FetchMode, QuerySet, atomic};
+pub use data::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
@@ -113,6 +114,7 @@ pub mod prelude {
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{ChildWrites, RelationView, TaskRetry, TransactionRetry};
+    pub use crate::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
         Schema, Values, WriteView,

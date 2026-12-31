@@ -171,6 +171,9 @@ impl<M> UuidKey<M> {
     pub(crate) fn typed<T>(self) -> UuidKey<T> {
         UuidKey(self.0, PhantomData)
     }
+    pub(super) fn uuid(&self) -> Uuid {
+        self.0
+    }
     pub fn new_v4() -> Result<Self> {
         let mut bytes = [0_u8; 16];
         OsRng

@@ -236,8 +236,9 @@ pub async fn seed_approver(app: &Application, username: &str) -> Result<Key<Orga
         .key_for::<User>()
         .ok_or(Error::Forbidden)?;
     let mut cmd = app.command(user).await?;
+    let demo = "demo".parse::<Slug>()?;
     let org = cmd
-        .lock_one(&Organization::filter(|org| org.slug.eq("demo")))
+        .lock_one(&Organization::filter(|org| org.slug.eq(demo)))
         .await?;
     cmd.scope(org.id)?;
     cmd.insert::<Membership>(vec![
