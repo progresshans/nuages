@@ -282,7 +282,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     // Pickers and nested projections must resolve a key in the same
     // scope. The caller checks the projected id and fields for this row.
     pub(super) fn target_query(&self, actor: Option<&Actor>) -> Result<QuerySet<M>> {
+        // An embedded reference can expose fewer columns than the target's
+        // default listing. It is a key lookup, never a model-ordered list.
         QuerySet::new(self.visibility(actor)?)
+            .order_by_expr(crate::data::Order::<M>::new(M::field("id")?, false)?)
             .for_organization(actor.and_then(Actor::selected_organization))
     }
 

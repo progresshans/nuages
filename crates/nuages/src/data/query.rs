@@ -67,10 +67,10 @@ impl<M, T> Column<M, T> {
     pub const fn field(self) -> &'static Field {
         self.0
     }
-    pub fn asc(self) -> Order<M> {
+    pub const fn asc(self) -> Order<M> {
         Order(self.0, SortDirection::ASC, PhantomData, None)
     }
-    pub fn desc(self) -> Order<M> {
+    pub const fn desc(self) -> Order<M> {
         Order(self.0, SortDirection::DESC, PhantomData, None)
     }
 }
@@ -285,6 +285,17 @@ impl<M> Order<M> {
         self.3.is_some()
     }
 
+    // Standalone registrations keep sort keys with other type-erased
+    // options. Restore the editor's own field descriptor before validation.
+    pub(crate) fn erased(self) -> Order<()> {
+        Order(self.0, self.1, PhantomData, self.3)
+    }
+
+    pub(crate) fn for_editor<N: Model>(self) -> Result<Order<N>> {
+        let field = self.local_field()?;
+        Ok(Order(N::field(field.name)?, self.1, PhantomData, None))
+    }
+
     fn path_id(self) -> Option<TypeId> {
         self.3.map(|path| path.id)
     }
@@ -302,7 +313,7 @@ impl<M> Order<M> {
     }
     /// Place NULL before non-NULL values, including missing joined rows.
     #[must_use]
-    pub fn nulls_first(mut self) -> Self {
+    pub const fn nulls_first(mut self) -> Self {
         self.1.nulls_first = true;
         self
     }
@@ -747,13 +758,22 @@ impl<M: Entity> QuerySet<M> {
     crate::data::column_selectors!(M);
 
     // Even an EXISTS nested under OR or NOT can reveal protected rows.
-    pub(super) fn check_dependencies(&self, storage: &HashSet<TypeId>) -> Result<()> {
+    pub(super) fn check_dependencies(&self, storage: &HashSet<TypeId>) -> Result<()>
+    where
+        M: Model,
+    {
         if !self.all_relations(|model, _| storage.contains(&model)) {
             return Err(Error::Forbidden);
         }
         // A count, existence probe or exact key lookup can skip ORDER BY.
         // Check all caller terms even after a primary-key tie breaker.
-        for &term in &self.source.order {
+        for &term in self.row_order() {
+            if self.source.order.is_empty() {
+                let field = registered::<M>(term.local_field()?)?;
+                if !M::COLUMNS.contains(&field.column) {
+                    return Err(Error::Forbidden);
+                }
+            }
             if let Some(path) = term.3
                 && !path.allowed(term.field(), storage)
             {
@@ -795,6 +815,16 @@ impl<M: Entity> QuerySet<M> {
 }
 
 impl<M: Model> QuerySet<M> {
+    // Resolve only at the row boundary. A projection, aggregate or ranking
+    // that has its own output grain must only see the caller's explicit keys.
+    fn row_order(&self) -> &[Order<M>] {
+        if self.source.order.is_empty() {
+            M::DEFAULT_ORDER
+        } else {
+            &self.source.order
+        }
+    }
+
     fn predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" WHERE ");
         self.conditions(sql, dialect, 0)
@@ -852,7 +882,7 @@ impl<M: Model> QuerySet<M> {
         level: usize,
         aliases: Option<&dyn paths::Aliases>,
     ) -> Result<()> {
-        if !self.write_order_with(sql, dialect, level, true, aliases)? {
+        if !self.write_order_with(sql, dialect, level, true, aliases, self.row_order())? {
             Self::implicit_order(sql, level);
         }
         Ok(())
@@ -876,7 +906,7 @@ impl<M: Model> QuerySet<M> {
         level: usize,
         more: bool,
     ) -> Result<bool> {
-        self.write_order_with(sql, dialect, level, more, None)
+        self.write_order_with(sql, dialect, level, more, None, &self.source.order)
     }
 
     fn write_order_with(
@@ -886,8 +916,9 @@ impl<M: Model> QuerySet<M> {
         level: usize,
         more: bool,
         aliases: Option<&dyn paths::Aliases>,
+        order: &[Order<M>],
     ) -> Result<bool> {
-        for (i, &Order(field, direction, _, path)) in self.source.order.iter().enumerate() {
+        for (i, &Order(field, direction, _, path)) in order.iter().enumerate() {
             if i > 0 {
                 sql.push(", ");
             }
@@ -910,7 +941,7 @@ impl<M: Model> QuerySet<M> {
                 return Ok(true);
             }
         }
-        if more && !self.source.order.is_empty() {
+        if more && !order.is_empty() {
             sql.push(", ");
         }
         Ok(false)
@@ -1412,7 +1443,7 @@ impl<M: Model> QuerySet<M> {
                 .0
                 .visit_local(&mut |field| registered::<M>(field).map(drop))?;
         }
-        for order in &self.source.order {
+        for order in self.row_order() {
             registered::<M>(order.local_field()?)?;
         }
         let mut sql = db::query("SELECT q0.* FROM (SELECT ");

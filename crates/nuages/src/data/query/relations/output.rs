@@ -215,13 +215,34 @@ impl Outputs {
             if let Some(source) = inherited {
                 return source.order_with(&mut self.sql, self.dialect, 0, aliases);
             }
+            // clear_ordering() discards the borrowed query's explicit order,
+            // returning to the model order without adding keys to DISTINCT.
+            if let Some(source) = query
+                && source.write_order_with(
+                    &mut self.sql,
+                    self.dialect,
+                    0,
+                    true,
+                    aliases,
+                    M::DEFAULT_ORDER,
+                )?
+            {
+                return Ok(());
+            }
             QuerySet::<M>::implicit_order(&mut self.sql, 0);
             return Ok(());
         }
         let terms = self.selected_order(inherited, options)?;
         if !options.distinct
             && let Some(source) = inherited
-            && source.write_order_with(&mut self.sql, self.dialect, 0, true, aliases)?
+            && source.write_order_with(
+                &mut self.sql,
+                self.dialect,
+                0,
+                true,
+                aliases,
+                &source.source.order,
+            )?
         {
             // A source key already resolved all ties. Otherwise the new
             // terms go between the source order and its implicit key.

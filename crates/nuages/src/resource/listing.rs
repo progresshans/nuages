@@ -397,6 +397,29 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         None
     }
 
+    /// Apply an inherited order once at installation, before the same
+    /// validation as an explicit resource order. Never let an unseen model
+    /// sort key affect a narrower admin list or a row-masked response.
+    pub(super) fn inherit_order(&mut self) -> Result<()> {
+        if self.order.is_empty() {
+            for &term in M::DEFAULT_ORDER {
+                let field = term.field();
+                if super::mask::affects::<M, Site>(field)
+                    || self.admin.as_ref().is_some_and(|admin| {
+                        !admin.columns.is_empty() && !admin.columns.contains(&field)
+                    })
+                {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: model ordering needs a visible list column. Set an explicit resource order",
+                        self.name, field.name
+                    )));
+                }
+            }
+            self.order.extend_from_slice(M::DEFAULT_ORDER);
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_order(&self) -> Result<()> {
         if let Some(field) = Self::ineffective_order(&self.order) {
             return Err(Error::Schema(format!(

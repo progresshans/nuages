@@ -563,6 +563,9 @@ pub trait Model: Entity + Sized {
     const ADMIN_FIELDS: &'static [Field] = Self::FIELDS;
     #[doc(hidden)]
     const ADMIN_RESOURCE: &'static str = Self::NAME;
+    /// Default display order. Overrides on a query or resource replace all
+    /// these keys. This is query metadata and is never part of a migration.
+    const DEFAULT_ORDER: &'static [Order<Self>] = &[];
     /// One decoder per field in declaration order. Hand-written models
     /// without these codecs keep their complete-row decoding path.
     #[doc(hidden)]
