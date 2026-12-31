@@ -329,6 +329,7 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 
 - PostgreSQL은 [열 설명](https://www.postgresql.org/docs/17/sql-comment.html)과 [인덱스 위치](https://www.postgresql.org/docs/17/sql-createindex.html)를 DDL 트랜잭션 안에 적용한다. 설치된 이력에 지정된 값만 카탈로그와 대조한다. 인덱스 위치 이동 전에 대상 테이블스페이스 사용 권한과 운영 중 잠금 비용을 확인한다.
 - MySQL의 [열 설명](https://dev.mysql.com/doc/refman/8.4/en/create-table.html)은 1,024자 이하다. `nuages:`로 시작하는 표식과 [SQL 모드에 따라 해석이 달라지는 역슬래시](https://dev.mysql.com/doc/refman/8.4/en/string-literals.html)는 거절한다. 테이블의 복구 표식은 열 주석과 별도로 유지된다. 기존 열 설명 변경·삭제나 복구 표식이 필요한 열의 ADD·MODIFY에는 해당 선언을 쓸 수 없다. 기존 데이터의 이력이 이미 있는 경우에는 설명을 `help`나 모델 문서에 둘 수도 있다. 설치된 복구 표식을 수동으로 지우지 않는다.
+- MySQL에서 테이블 생성이나 열 추가가 커밋되고 이력을 쓰기 전에 연결이 끊겨도, 복구 시 해당 단계가 선언한 열 설명과 저장 계산식을 [DB의 실제 열 정의](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html)와 대조한다. 설명이나 계산식, 저장 방식이 다르면 진행을 멈춘다. 기록된 정의를 복원하고 같은 이력으로 다시 적용한다. [중단 후 변경 감지와 기존 행 보존 검사](../crates/nuages/src/data/migration/server/tests/created.rs)
 - SQLite에서 해당 속성만 바뀌면 데이터와 기존 테이블을 그대로 두고 변경 이력만 기록한다. `nuages check`의 `nuages.model.storage_metadata`에서 현재 엔진이 적용하지 않는 설정을 확인한다.
 
 [이력과 기존 행 확인](../crates/nuages/src/data/migration/metadata.rs) · [서버 DB에서 실제 열 읽기](../crates/nuages/tests/storage/query_flow/automatic.rs)

@@ -53,6 +53,8 @@ pub(super) struct Batch {
     pub app: Option<super::super::graph::Event>,
     #[cfg(feature = "postgres")]
     pub annotations: Vec<metadata::Annotation>,
+    #[cfg(feature = "mysql")]
+    pub created: super::mysql::Created,
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
     pub owners: Vec<super::super::identity::OwnerMove>,
@@ -187,6 +189,8 @@ impl Plan {
             let restoring_names = moves_names && undo_of.is_none();
             let schema = &entry.after;
             let mut steps = Vec::new();
+            #[cfg(feature = "mysql")]
+            let mut created = super::mysql::Created::default();
             let mut foreign_keys = Vec::new();
             let mut inverse = Vec::new();
             let mut undo_keys = Vec::new();
@@ -400,6 +404,10 @@ impl Plan {
                         let t = &schema.models[model];
                         if dialect == Dialect::MySql {
                             validate_mysql_keys(t)?;
+                            #[cfg(feature = "mysql")]
+                            for column in &t.columns {
+                                created.record(&t.name, column);
+                            }
                         }
                         let mut fields = Vec::new();
                         let mut checks = Vec::new();
@@ -454,6 +462,8 @@ impl Plan {
                         let c = t.column(column)?;
                         if dialect == Dialect::MySql {
                             metadata::preserve_marker(t, c)?;
+                            #[cfg(feature = "mysql")]
+                            created.record(&t.name, c);
                         }
                         let (definition, check) = definition(dialect, t, c)?;
                         let head =
@@ -588,6 +598,8 @@ impl Plan {
                 app,
                 #[cfg(feature = "postgres")]
                 annotations: metadata::annotations(schema, dialect),
+                #[cfg(feature = "mysql")]
+                created,
                 minimum_checks,
                 steps,
                 inverse,
