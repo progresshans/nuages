@@ -3,6 +3,21 @@
 use super::{Date, Decimal, Field, FieldError, Json, LocalTime, Scalar, Store, UtcDateTime};
 
 impl Field {
+    pub(crate) fn implicit_null(&self) -> bool {
+        self.nullable && self.default.is_none() && self.literal_default.is_none()
+    }
+    pub(crate) fn check_null(
+        &self,
+        name: &str,
+        validator: Option<FieldValidator>,
+    ) -> Option<FieldError> {
+        if !self.implicit_null() {
+            return None;
+        }
+        validator?(&Scalar::Null)
+            .err()
+            .map(|code| self.input_error(FieldError::new(name, code)))
+    }
     pub(crate) fn check_input(
         &self,
         value: &Json,
