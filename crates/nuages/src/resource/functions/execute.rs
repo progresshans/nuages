@@ -312,6 +312,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     || target.kind.is_key()
                     || target.kind == crate::data::Kind::Revision
                     || target.timestamp.is_some()
+                    || target.generated.is_some()
                     || target.from_actor
                     || values
                         .insert(self.input_name(target).to_string(), value)

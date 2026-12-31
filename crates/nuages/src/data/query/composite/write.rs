@@ -24,7 +24,10 @@ fn mutation<M: CompositeModel>(
     let mut literals = Vec::with_capacity(values.len());
     for Assignment(field, node, _) in values {
         registered::<M>(field)?;
-        if !seen.insert(field.name) || key.is_some() && M::PRIMARY.contains(&field.name) {
+        if field.generated.is_some()
+            || !seen.insert(field.name)
+            || key.is_some() && M::PRIMARY.contains(&field.name)
+        {
             return Err(Error::Invalid(field.name));
         }
         let Node::Literal(value) = node else {

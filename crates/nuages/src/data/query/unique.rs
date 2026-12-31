@@ -24,6 +24,7 @@ impl<M: Model> Unique<M> {
             if field.kind.is_key()
                 || field.kind == Kind::Revision
                 || field.timestamp.is_some()
+                || field.generated.is_some()
                 || !names.insert(field.name)
             {
                 return Err(Error::Invalid(field.name));

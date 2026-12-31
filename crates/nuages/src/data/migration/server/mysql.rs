@@ -373,6 +373,7 @@ fn legacy_counter_proof_and_uuid_proof_cannot_be_interchanged() -> Result<()> {
                 unique: false,
                 default: None,
                 literal_default: None,
+                generated: None,
                 max_len: None,
                 min: None,
                 target: None,

@@ -200,7 +200,11 @@ impl<M: Model> Assignment<M> {
     // Bound resources have already checked the raw input *before* trimming.
     // Never apply raw length rules to a potentially expanded result.
     pub(crate) fn from_decoded(field: &'static Field, value: Json) -> Result<Self> {
-        if field.kind.is_key() || field.kind == Kind::Revision || field.timestamp.is_some() {
+        if field.kind.is_key()
+            || field.kind == Kind::Revision
+            || field.timestamp.is_some()
+            || field.generated.is_some()
+        {
             return Err(Error::Invalid(field.name));
         }
         Ok(Self(
@@ -1292,6 +1296,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             || field.kind.is_key()
             || field.kind == Kind::Revision
             || field.timestamp.is_some()
+            || field.generated.is_some()
         {
             return Err(Error::Invalid(field.name));
         }
