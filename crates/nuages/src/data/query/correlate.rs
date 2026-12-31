@@ -12,8 +12,10 @@ use crate::{
     db::Dialect,
 };
 mod annotated;
+mod metrics;
 mod paths;
 pub use annotated::Annotated;
+pub use metrics::{Metric, MetricFilter, MetricOrder};
 pub use paths::PathMeasure;
 use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
 
@@ -101,6 +103,11 @@ pub struct AnnotationList<'a> {
     transaction: &'a mut Transaction,
     dialect: Dialect,
     aliases: Vec<String>,
+    // Alias-only and cardinality reads validate every expression but
+    // execute just the subset used in a filter or the final order.
+    required: Option<&'a BTreeSet<usize>>,
+    derived: bool,
+    cast_sum: Vec<bool>,
     names: BTreeSet<String>,
     sql: &'a mut Sql,
 }
@@ -111,6 +118,10 @@ mod sealed {
 pub trait Annotations<P>: sealed::Sealed + Send + Sync {
     type Output: Send;
     #[doc(hidden)]
+    type Keys<D>;
+    #[doc(hidden)]
+    fn keys<D>(slots: &mut MetricSlots) -> Self::Keys<D>;
+    #[doc(hidden)]
     fn append(&self, list: &mut AnnotationList<'_>) -> Result<()>;
     #[doc(hidden)]
     fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
@@ -119,11 +130,16 @@ pub trait Annotations<P>: sealed::Sealed + Send + Sync {
 impl<P, C, T> sealed::Sealed for ScalarSubquery<'_, P, C, T> {}
 impl<P: Model, C: Model, T: Store + Send> Annotations<P> for ScalarSubquery<'_, P, C, T> {
     type Output = Option<T>;
+    type Keys<D> = Metric<P, D, Option<T>>;
+    fn keys<D>(slots: &mut MetricSlots) -> Self::Keys<D> {
+        slots.next()
+    }
 
     fn append(&self, list: &mut AnnotationList<'_>) -> Result<()> {
         let alias = format!("$first{}", list.aliases.len());
-        self.select(list.transaction, list.sql, list.dialect)?;
-        list.finish(alias)
+        list.expression(alias, false, |tx, sql, dialect, _| {
+            self.select(tx, sql, dialect)
+        })
     }
 
     fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output> {
@@ -136,6 +152,10 @@ impl<P: Model, C: Model, T: Send, I: Clone + Into<AggregateInput<C>> + Send + Sy
     for Correlated<'_, P, C, T, I>
 {
     type Output = T;
+    type Keys<D> = Metric<P, D, T>;
+    fn keys<D>(slots: &mut MetricSlots) -> Self::Keys<D> {
+        slots.next()
+    }
     fn append(&self, list: &mut AnnotationList<'_>) -> Result<()> {
         let child = list.transaction.prepare(self.query)?;
         // Check the caller's filters and order on the original source.
@@ -143,36 +163,43 @@ impl<P: Model, C: Model, T: Send, I: Clone + Into<AggregateInput<C>> + Send + Sy
         self.query.validate_child()?;
         (self.validate)(self.via)?;
         let i = list.aliases.len();
-        let sql = &mut *list.sql;
-        sql.push(", (SELECT ");
-        let alias = match &self.output {
-            Output::Aggregate(spec, input) => {
-                let term = Term::<C> {
-                    spec: *spec,
-                    input: input.clone().into(),
-                };
-                term.project(sql, 1, list.dialect)?;
-                spec.name(i)?
-            }
-            Output::First(field, check) => {
-                check(field)?;
-                sql.push(field.expression(list.dialect, 1));
-                format!("$first{i}")
-            }
+        let (alias, sum) = match &self.output {
+            Output::Aggregate(spec, _) => (spec.name(i)?, spec.wide_sum()),
+            Output::First(..) => (format!("$first{i}"), false),
         };
-        sql.push(format!(
-            " FROM {} AS q1 WHERE q1.{} = q0.id AND ",
-            ident(C::TABLE),
-            ident(self.via.column)
-        ));
-        child.conditions(sql, list.dialect, 1)?;
-        if matches!(self.output, Output::First(..)) {
-            sql.push(" ORDER BY ");
-            child.order_terms(sql, list.dialect, 1)?;
-            sql.push(" LIMIT 1");
-        }
-        sql.push(")");
-        list.finish(alias)
+        list.expression(alias, sum, |_, sql, dialect, native| {
+            sql.push(", (SELECT ");
+            match &self.output {
+                Output::Aggregate(spec, input) => {
+                    let term = Term::<C> {
+                        spec: *spec,
+                        input: input.clone().into(),
+                    };
+                    if native {
+                        term.value(sql, 1, dialect)?;
+                    } else {
+                        term.project(sql, 1, dialect)?;
+                    }
+                }
+                Output::First(field, check) => {
+                    check(field)?;
+                    sql.push(field.expression(dialect, 1));
+                }
+            };
+            sql.push(format!(
+                " FROM {} AS q1 WHERE q1.{} = q0.id AND ",
+                ident(C::TABLE),
+                ident(self.via.column)
+            ));
+            child.conditions(sql, dialect, 1)?;
+            if matches!(self.output, Output::First(..)) {
+                sql.push(" ORDER BY ");
+                child.order_terms(sql, dialect, 1)?;
+                sql.push(" LIMIT 1");
+            }
+            sql.push(")");
+            Ok(())
+        })
     }
     fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
         (self.read)(row, aliases.next().ok_or(Error::Internal)?)
@@ -183,6 +210,10 @@ macro_rules! annotations{
         impl<$($t:sealed::Sealed),+> sealed::Sealed for ($($t,)+) {}
         impl<M,$($t:Annotations<M>),+> Annotations<M> for ($($t,)+) {
             type Output=($($t::Output,)+);
+            type Keys<Owner>=($($t::Keys<Owner>,)+);
+            fn keys<Owner>(slots:&mut MetricSlots)->Self::Keys<Owner>{
+                ($($t::keys(slots),)+)
+            }
             fn append(&self,list:&mut AnnotationList<'_>)->Result<()>{
                 $(self.$index.append(list)?;)+ Ok(())
             }
@@ -199,12 +230,43 @@ annotations!(A:0,B:1,C:2,D:3);
 annotations!(A:0,B:1,C:2,D:3,E:4);
 annotations!(A:0,B:1,C:2,D:3,E:4,F:5);
 
+/// Sequential positions allocated by the framework in annotation order.
+#[doc(hidden)]
+pub struct MetricSlots(usize);
+
+impl MetricSlots {
+    fn next<M, D, T>(&mut self) -> Metric<M, D, T> {
+        let index = self.0;
+        self.0 += 1;
+        Metric::new(index)
+    }
+}
+
 impl AnnotationList<'_> {
-    fn finish(&mut self, alias: String) -> Result<()> {
+    fn expression(
+        &mut self,
+        alias: String,
+        sum: bool,
+        write: impl FnOnce(&mut Transaction, &mut Sql, Dialect, bool) -> Result<()>,
+    ) -> Result<()> {
         if !self.names.insert(alias.to_ascii_lowercase()) {
             return Err(Error::Invalid("duplicate annotation alias"));
         }
-        self.sql.push(" AS ").push(ident(&alias));
+        let selected = self
+            .required
+            .is_none_or(|keys| keys.contains(&self.aliases.len()));
+        let native = sum && self.derived;
+        let mut omitted = db::query("");
+        let sql = if selected {
+            &mut *self.sql
+        } else {
+            &mut omitted
+        };
+        write(self.transaction, sql, self.dialect, native)?;
+        if selected {
+            sql.push(" AS ").push(ident(&alias));
+        }
+        self.cast_sum.push(native);
         self.aliases.push(alias);
         Ok(())
     }
@@ -244,6 +306,9 @@ impl AnnotationPlan {
                 sql: &mut sql,
                 dialect,
                 aliases: vec![],
+                required: None,
+                derived: false,
+                cast_sum: vec![],
                 names,
             };
             annotations.append(&mut list)?;
@@ -251,8 +316,14 @@ impl AnnotationPlan {
         };
         parent.row_source(&mut sql, dialect, &[], None)?;
         parent.order(&mut sql, dialect)?;
+        Self::span(&mut sql, dialect, window)?;
+        check_binds(&sql, dialect)?;
+        Ok(Self { sql, aliases })
+    }
+
+    fn span(sql: &mut Sql, dialect: Dialect, window: ProjectionSpan) -> Result<()> {
         match window {
-            ProjectionSpan::Rows(bounds) => bounds.apply(&mut sql, dialect),
+            ProjectionSpan::Rows(bounds) => bounds.apply(sql, dialect),
             ProjectionSpan::Page(number, size) => {
                 let (limit, offset) = paging(number, size)?;
                 sql.push(" LIMIT ")
@@ -261,8 +332,7 @@ impl AnnotationPlan {
                     .push_bind(offset);
             }
         }
-        check_binds(&sql, dialect)?;
-        Ok(Self { sql, aliases })
+        Ok(())
     }
 }
 
