@@ -3,7 +3,9 @@
 mod binary;
 pub use binary::Binary;
 mod builtin;
-pub use builtin::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+mod file_path;
+pub use builtin::{Email, FilePath, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+pub use file_path::FileChoices;
 mod calendar;
 pub(crate) mod current;
 pub use current::atomic;

@@ -368,6 +368,7 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
                 result["x-canonical-ip"] = true.into();
             }
             Some(TextFormat::UnicodeSlug) => result["x-unicode-slug"] = true.into(),
+            Some(TextFormat::FilePath) => result["x-relative-file-path"] = true.into(),
             Some(TextFormat::Email) => result["format"] = "email".into(),
             Some(TextFormat::Slug) => result["pattern"] = SLUG_PATTERN.into(),
             Some(TextFormat::Url) => {

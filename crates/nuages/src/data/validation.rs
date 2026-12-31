@@ -96,6 +96,7 @@ macro_rules! parsed {
     )+}
 }
 parsed!(
+    super::FilePath,
     super::Uuid,
     super::IpAddr,
     super::Slug,

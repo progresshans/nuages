@@ -10,6 +10,7 @@ mod db;
 mod deadline;
 pub use data::{Binary, Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
 pub use data::{Deferred, FetchMode, QuerySet, atomic};
+pub use data::{FileChoices, FilePath};
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
@@ -133,6 +134,7 @@ pub mod prelude {
         Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
         Schema, Values, WriteView,
     };
+    pub use crate::{FileChoices, FilePath};
     #[cfg(feature = "images")]
     pub use crate::{Image, ImageField, ImageOptions, StagedImage};
     #[cfg(feature = "i18n")]
