@@ -104,6 +104,7 @@ impl<'conn> Historical<'conn> {
         let table = self.model(label)?;
         let c = table.column(column)?;
         let default = match &c.literal_default {
+            Some(LiteralDefault::Now) => None,
             Some(LiteralDefault::Integer(n)) => Some(HistoricalValue::Integer(*n)),
             Some(LiteralDefault::Text(s)) => Some(HistoricalValue::Text(s.clone())),
             None if c.kind == Kind::Revision => Some(HistoricalValue::Revision(Revision::INITIAL)),

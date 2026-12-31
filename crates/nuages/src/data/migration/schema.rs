@@ -350,6 +350,7 @@ impl Table {
                 unique: field.unique,
                 default: field.default,
                 literal_default: field.literal_default.map(|v| match v {
+                    LiteralDefault::Now => LiteralDefault::Now,
                     LiteralDefault::Integer(n) => LiteralDefault::Integer(n),
                     LiteralDefault::Text(s) => LiteralDefault::Text(s.to_owned()),
                 }),

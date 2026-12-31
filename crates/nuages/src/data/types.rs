@@ -237,6 +237,26 @@ pub trait Store: Sized {
     }
 }
 
+/// An insertion factory can return either the field itself or a fallible value.
+#[doc(hidden)]
+pub trait InsertValue<T> {
+    fn into_value(self) -> Result<T>;
+}
+impl<T: Store> InsertValue<T> for T {
+    fn into_value(self) -> Result<T> {
+        Ok(self)
+    }
+}
+impl<T: Store> InsertValue<T> for Result<T> {
+    fn into_value(self) -> Result<T> {
+        self
+    }
+}
+#[doc(hidden)]
+pub fn __insert_value<T: Store, V: InsertValue<T>>(value: V) -> Result<Scalar> {
+    Ok(value.into_value()?.scalar())
+}
+
 impl Store for String {
     const KIND: Kind = Kind::Text;
     fn read(row: &Row, column: &str) -> Result<Self> {

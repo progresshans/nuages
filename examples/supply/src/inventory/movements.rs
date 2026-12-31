@@ -20,6 +20,7 @@ struct Movement {
     id: Key<Self>,
     #[column(on_delete = Restrict)]
     product: Ref<Product>,
+    #[column(default_fn = UtcDateTime::now)]
     recorded_at: UtcDateTime,
     delta: i64,
     #[column(min = 0)]
@@ -104,7 +105,6 @@ pub(super) async fn record(mut view: WriteView<Product>) -> Result<Saved<Product
             // Product stock is non-negative, so this difference fits i64.
             view.insert(vec![
                 m.product.set(Ref::new(product)),
-                m.recorded_at.set(UtcDateTime::now()?),
                 m.delta.set(balance - before),
                 m.balance.set(balance),
             ])

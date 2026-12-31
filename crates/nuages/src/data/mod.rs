@@ -132,6 +132,8 @@ pub use text_rule::TextFormat;
 #[doc(hidden)]
 pub use text_rule::TextRule;
 #[doc(hidden)]
+pub use types::{__insert_value, InsertValue};
+#[doc(hidden)]
 pub use types::{Row, Scalar, Store};
 
 /// Transparent application scalar. Use `#[derive(ModelField)]` on a
@@ -257,6 +259,8 @@ pub enum OnDelete {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiteralDefault<T = &'static str> {
+    /// The database's statement time on INSERT, never a migration-time literal.
+    Now,
     Integer(i64),
     Text(T),
 }
@@ -276,6 +280,8 @@ pub struct Field {
     pub unique: bool,
     pub default: Option<bool>,
     pub literal_default: Option<LiteralDefault>,
+    /// Filled on omission at the last insert boundary, without changing DDL.
+    pub factory: bool,
     pub text_format: Option<TextFormat>,
     pub max_len: Option<usize>,
     pub min: Option<i64>,
@@ -389,6 +395,7 @@ impl Field {
             unique: false,
             default: None,
             literal_default: None,
+            factory: false,
             text_format: None,
             max_len: None,
             min: None,
@@ -463,11 +470,16 @@ impl Field {
         error
     }
 
+    pub(crate) fn generated_on_omission(&self) -> bool {
+        self.factory || matches!(self.literal_default, Some(LiteralDefault::Now))
+    }
+
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
         !self.nullable
             && self.default.is_none()
             && self.literal_default.is_none()
+            && !self.factory
             && self.timestamp.is_none()
     }
 
@@ -475,6 +487,7 @@ impl Field {
     /// access before exposing this metadata to an application user.
     pub fn default_value(&self) -> Option<Json> {
         match self.literal_default {
+            Some(LiteralDefault::Now) => None,
             Some(LiteralDefault::Integer(n)) if self.numeric_integer => Some(n.into()),
             Some(LiteralDefault::Integer(n)) => Some(Json::String(n.to_string())),
             Some(LiteralDefault::Text(s)) => Some(Json::String(s.into())),
@@ -681,6 +694,10 @@ pub trait Model: Entity + Sized {
     const COLUMN_READERS: &'static [ColumnReader] = &[];
     /// Runtime-only rules. Stored schemas describe physical values and
     /// never serialize a callback or a Rust type name.
+    #[doc(hidden)]
+    fn insert_default(_name: &str) -> Option<Result<Scalar>> {
+        None
+    }
     #[doc(hidden)]
     fn validator(_name: &str) -> Option<FieldValidator> {
         None
