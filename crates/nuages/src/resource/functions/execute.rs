@@ -276,7 +276,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         };
         // The selection holds the one active transaction. A handler must
         // not implicitly lease and commit a second connection on this task.
-        let outcome = borrowed((cb.handler)(work)).await?;
+        let outcome = borrowed(async { (cb.handler)(work).await }).await?;
         if !Arc::ptr_eq(&token, &outcome.work.token) {
             return Err(Error::Forbidden);
         }

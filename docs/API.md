@@ -1039,10 +1039,10 @@ let registrations = Resource::<Registration>::new()
 
 1. [공통 명령](../crates/nuages/src/resource/command.rs)이 한 연결에서 로그인 세션, 최신 사용자, 관리자 권한과 행 범위, 기대 버전, 입력 허용 범위를 확인한다. 생성·수정 핸들러의 중복 선언과 읽기 전용 리소스의 변경 핸들러는 등록 단계에서 거부한다.
 2. `view.input()`은 변환한 외부 이름 기준 입력이다. 자동 작성자·버전·비교가 끝난 확인값은 포함하지 않는다. `view.id()`와 `view.expected()`로 수정 대상과 버전을 조회할 수 있다. `view.actor()`가 확인된 주체다.
-3. `one`, `lock_one`, `insert`, `update_where`는 등록한 저장 전용 모델에만 쓸 수 있다. 뷰에 SQL 연결이나 중간 커밋 권한을 주지 않는다. `save().await`가 최초에 허용된 변경을 한 번 실행한다. 원래 요청에서 받은 `Saved`를 반환해야 같은 명령이 계속된다. 그 뒤 오류를 반환해도 저장과 부수 변경을 함께 취소한다.
+3. `view.one`, `view.lock_one`, `view.insert`, `view.get_or_create`, `view.update_where`는 등록한 저장 전용 모델의 작업을 같은 트랜잭션에서 처리한다. `App::commands()`를 켜도 이 처리기 안에서는 모델 메서드로 별도 조회·변경을 실행하거나 새 연결을 열 수 없다. 뷰에 SQL 연결이나 중간 커밋 권한을 주지 않는다. `save().await`가 최초에 허용된 변경을 한 번 실행한다. 원래 요청에서 받은 `Saved`를 반환해야 같은 명령이 계속된다. 그 뒤 오류를 반환해도 저장과 부수 변경을 함께 취소한다.
 4. 필수 감사와 선택한 알림을 기록하고 정책을 다시 적용해 응답을 만든다. 변경 뒤 읽을 수 없는 행은 JSON 본문에 포함하지 않는다. `notify_on_create`와 `notify_on_update`는 버전이 있는 모델에만 사용한다. `after_commit`은 커밋 이후의 프로세스 내 작업으로만 쓴다.
 
-설정은 등록한 리소스 단위다. 한 모델을 서로 다른 경로에서 변경하도록 각각 등록하면 앱은 각 리소스에 필요한 핸들러를 지정해야 한다. 같은 동작을 공유할 HTML·JSON·관리자는 한 리소스에 등록한다. 명명한 전환과 파일·삭제 명령은 생성·수정 핸들러를 호출하지 않는다. [JSON 생성과 관리자 수정, 저장 후 롤백 비교](../crates/nuages/tests/storage/contracts.rs)
+설정은 등록한 리소스 단위다. 한 모델을 서로 다른 경로에서 변경하도록 각각 등록하면 앱은 각 리소스에 필요한 핸들러를 지정해야 한다. 같은 동작을 공유할 HTML·JSON·관리자는 한 리소스에 등록한다. 관리자 함수가 `selection.update(...)`를 반환하면 각 행의 수정 핸들러도 같은 트랜잭션에 참여한다. [선택한 행의 수정 실패](../crates/nuages/tests/storage/admin/functions.rs)는 앞선 행의 부수 변경도 취소한다. 명명한 전환과 파일·삭제 명령은 생성·수정 핸들러를 호출하지 않는다. [JSON 생성과 관리자 수정, 저장 후 롤백 비교](../crates/nuages/tests/storage/contracts.rs)
 
 ## 6. 게시 승인
 

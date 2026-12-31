@@ -236,7 +236,20 @@ async fn protected_callbacks_recheck_scope_field_access_and_queue_the_committed_
     let app = start(
         root.path(),
         App::new("Clinic")
-            .mount(INBOX.builder().default_api())
+            .commands()
+            .model::<Log>()
+            .mount(
+                INBOX
+                    .builder()
+                    .default_api()
+                    .on_update(|mut view| async move {
+                        // The action callback has already returned. Its writer still
+                        // owns the same transaction until the last record succeeds.
+                        assert!(matches!(Log::count().await, Err(Error::Schema(_))));
+                        view.insert(vec![Log::TITLE.set("writer".into())]).await?;
+                        view.save().await
+                    }),
+            )
             .task(Task::idempotent(
                 JOB,
                 TaskRetry::max_attempts(1, Duration::from_secs(1), Duration::from_secs(5)),
@@ -259,6 +272,7 @@ async fn protected_callbacks_recheck_scope_field_access_and_queue_the_committed_
                     .list(|r| (r.title, r.note))
                     .action_with(
                         AdminAction::new("mark", |items: AdminSelection<Request>| async move {
+                            assert!(matches!(Log::count().await, Err(Error::Schema(_))));
                             items.update(|r| r.title.set("Edited".to_owned()))
                         })
                         .enqueue(JOB)
@@ -310,7 +324,9 @@ async fn protected_callbacks_recheck_scope_field_access_and_queue_the_committed_
     assert_eq!(original["version"], 1);
     assert_eq!(original["note"], "private");
     assert!(app.tasks().list().await?.is_empty());
+    assert_eq!(app.scope(Log::count()).await?, 0);
     writer.post_form(mark, selected).await?.expect_status(303);
+    assert_eq!(app.scope(Log::count()).await?, 1);
     let tasks = app.tasks().list().await?;
     assert_eq!(tasks.len(), 1);
     let log = app
