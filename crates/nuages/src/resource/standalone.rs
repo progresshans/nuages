@@ -1,11 +1,10 @@
 //! Per-application staff surfaces. The editor never installs a public API,
 //! selects the model's public policy, or registers a second storage model.
 mod references;
-use super::{Admin, Column, FieldOptions, Permission, Policy, Resource, Schema};
+use super::{Admin, Column, FieldOptions, Policy, Resource, Schema};
 use crate::{
     App, Error, Result,
     app::{Registration, Registry},
-    auth::Actor,
     data::{
         ColumnReader, Entity, Field, HasColumns, Json, Key, Kind, Model, Order, OrderTerms,
         RecordKey, Revision, Row, Selection, TextRule, UuidKey,
@@ -19,6 +18,7 @@ type TaskRow = Box<dyn std::any::Any + Send>;
 pub(super) struct Owner {
     pub task_row: fn(TaskRow) -> Result<TaskRow>,
     pub model: std::any::TypeId,
+    pub inline_only: bool,
     pub references: Vec<Reference>,
     pub register: fn(&mut Registry) -> Result<()>,
     #[cfg(feature = "cache")]
@@ -98,21 +98,9 @@ where
     M::Id: EditorKey<M>,
 {
     const STAFF_PERMISSIONS: bool = true;
-
-    fn can_create(actor: &Actor) -> bool {
-        // An omitted required secret or relationship cannot be fabricated by
-        // the form. Existing rows can still be edited within the schema.
-        actor.can_model::<M>(Permission::Add)
-            && Self::FIELDS.iter().all(|f| {
-                f.create
-                    || f.kind.is_key()
-                    || f.kind == Kind::Revision
-                    || f.from_actor
-                    || !f.required_on_create()
-            })
-    }
 }
 
+mod children;
 mod screens;
 
 type Fields = Vec<&'static Field>;
@@ -122,6 +110,7 @@ struct Options {
     base: Option<String>,
     label: Option<&'static str>,
     group: Option<&'static str>,
+    inlines: Vec<Result<super::inline::Plan>>,
     refinements: Vec<(&'static Field, FieldOptions)>,
     columns: Fields,
     list_edit: Fields,
@@ -393,6 +382,7 @@ impl Options {
         let mut admin = self.base.as_deref().map_or_else(Admin::default, Admin::at);
         admin.label = self.label;
         admin.group = self.group;
+        admin.inline_plans = self.inlines.drain(..).collect::<Result<_>>()?;
         admin.history_names = self.history_names;
         admin.history = self.history_names;
         admin.read_only = self.read_only;
@@ -445,69 +435,116 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 }
 
-fn install<M: Model>(app: App, origin: Registration, mut options: Options) -> App
+fn install<M: Model>(app: App, origin: Registration, options: Options) -> App
 where
     M::Id: EditorKey<M>,
 {
     app.defer_mount(origin, "admin", M::NAME, move |registry| {
-        if M::SCOPE.is_some() {
-            return Err(Error::Schema(format!(
-                "{} needs an organization membership. Register a scoped Resource with Admin",
-                M::NAME
-            )));
-        }
-        let mut admin = options.editor::<M, StaffRow<M>>()?;
-        admin.group = admin
-            .group
-            .or_else(|| M::NAME.rsplit_once('.').map(|(group, _)| group));
-        let mut resource = Resource::new().name(M::ADMIN_RESOURCE);
-        if !options.refinements.is_empty() {
-            let mut schema = Schema::new();
-            for (column, options) in options.refinements {
-                let field = field_for::<M, StaffRow<M>>(column)?;
-                if field.kind.is_ref() {
-                    return Err(Error::Schema(format!(
-                        "{}.{}: staff field options require a non-reference column",
-                        M::NAME,
-                        field.name
-                    )));
-                }
-                schema = schema.refine(field, options);
-            }
-            resource = resource.with_schema(schema);
-        }
-        if admin.order.is_empty() {
-            for &term in M::DEFAULT_ORDER {
-                let term = term.for_editor::<StaffRow<M>>()?;
-                if !admin.columns.is_empty() && !admin.columns.contains(&term.field()) {
-                    return Err(Error::Schema(format!(
-                        "{}.{}: admin ordering requires a selected column",
-                        M::NAME,
-                        term.field().name
-                    )));
-                }
-                resource.order.push(term);
-            }
-        } else {
-            resource.order = std::mem::take(&mut admin.order);
-        }
-        let mut resource = resource.admin(admin);
-        resource.standalone = Some(Owner {
-            task_row: |row| {
-                let row = row
-                    .downcast::<StaffRow<M>>()
-                    .map_err(|_| Error::Forbidden)?;
-                Ok(Box::new(row.0))
-            },
-            model: TypeId::of::<M>(),
-            references: options.references.into_iter().collect::<Result<_>>()?,
-            register: Registry::standalone_admin::<M>,
-            #[cfg(feature = "cache")]
-            invalidate: crate::data::Transaction::cache_changed::<M>,
-        });
-        for page in options.pages {
-            resource = page.attach(resource);
-        }
-        resource.install(registry)
+        editor::<M>(options, None)?.install(registry)
     })
+}
+
+// Only the schema-free editor may infer an extra input. A declared schema
+// always decides what is readable, create-only, immutable or private.
+fn link_option<M: Model>(field: &'static Field) -> Result<FieldOptions> {
+    if !M::COLUMNS.contains(&field.column)
+        || field.from_actor
+        || !field.kind.is_ref()
+        || !field.related.is_empty()
+        || !field.readable && M::field("id")?.readable
+    {
+        return Err(Error::Schema(format!(
+            "{}.{} cannot be selected by a staff editor",
+            M::NAME,
+            field.name
+        )));
+    }
+    Ok(if field.readable {
+        FieldOptions::new()
+    } else {
+        FieldOptions::editor_reference()
+    })
+}
+
+fn editor<M: Model>(
+    mut options: Options,
+    parent: Option<&'static Field>,
+) -> Result<Resource<StaffRow<M>>>
+where
+    M::Id: EditorKey<M>,
+{
+    if M::SCOPE.is_some() {
+        return Err(Error::Schema(format!(
+            "{} needs an organization membership. Register a scoped Resource with Admin",
+            M::NAME
+        )));
+    }
+    let mut admin = options.editor::<M, StaffRow<M>>()?;
+    admin.group = admin
+        .group
+        .or_else(|| M::NAME.rsplit_once('.').map(|(group, _)| group));
+    let mut resource = Resource::new().name(M::ADMIN_RESOURCE);
+    let mut references = options.references.into_iter().collect::<Result<Vec<_>>>()?;
+    if !options.refinements.is_empty()
+        || parent.is_some()
+        || references.iter().any(|r| r.picker.is_some())
+    {
+        let mut schema = Schema::new();
+        if let Some(via) = parent {
+            schema = schema.refine(via, link_option::<M>(via)?.create_only());
+        }
+        for reference in &mut references {
+            if let Some(picker) = reference.picker.take() {
+                let field = StaffRow::<M>::field(reference.path.via.name)?;
+                schema = schema.refine(field, link_option::<M>(field)?);
+                admin.pickers.push(picker);
+            }
+        }
+        for (column, options) in options.refinements {
+            let field = field_for::<M, StaffRow<M>>(column)?;
+            if field.kind.is_ref() {
+                return Err(Error::Schema(format!(
+                    "{}.{}: staff field options require a non-reference column",
+                    M::NAME,
+                    field.name
+                )));
+            }
+            schema = schema.refine(field, options);
+        }
+        resource = resource.with_schema(schema);
+    }
+    if admin.order.is_empty() {
+        for &term in M::DEFAULT_ORDER {
+            let term = term.for_editor::<StaffRow<M>>()?;
+            if !admin.columns.is_empty() && !admin.columns.contains(&term.field()) {
+                return Err(Error::Schema(format!(
+                    "{}.{}: admin ordering requires a selected column",
+                    M::NAME,
+                    term.field().name
+                )));
+            }
+            resource.order.push(term);
+        }
+    } else {
+        resource.order = std::mem::take(&mut admin.order);
+    }
+    let mut resource = resource.admin(admin);
+    resource.standalone = Some(Owner {
+        task_row: |row| {
+            let row = row
+                .downcast::<StaffRow<M>>()
+                .map_err(|_| Error::Forbidden)?;
+            Ok(Box::new(row.0))
+        },
+        model: TypeId::of::<M>(),
+        references,
+        inline_only: parent.is_some(),
+        register: Registry::standalone_admin::<M>,
+        #[cfg(feature = "cache")]
+        invalidate: crate::data::Transaction::cache_changed::<M>,
+    });
+    for page in options.pages {
+        resource = page.attach(resource);
+    }
+    Ok(resource)
 }

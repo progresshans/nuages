@@ -19,6 +19,11 @@
     <dd dir="auto">{{ ui.field_value(field) }}</dd>
     {% endfor %}
   </dl>
+  {% if media.cover and media.cover.thumbnail_url %}
+  <img class="thumb" src="{{ media.cover.thumbnail_url|local_url }}" alt="{{ media.cover.alt or t('cover') }}">
+  {% endif %}
+  {% include "cover.html" %}
+  {% if attachments %}{% include "attachments.html" %}{% endif %}
   {% if links.delete %}
   <details class="danger-zone">
     <summary>{{ t("delete") }}</summary>

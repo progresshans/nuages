@@ -44,6 +44,7 @@ enum Recipient<'a> {
 #[derive(Clone, Copy)]
 struct Selection<'a> {
     recipient: Recipient<'a>,
+    admin: bool,
     org: Option<&'a str>,
     slot: Option<&'a str>,
     version: Option<i64>,
@@ -54,6 +55,7 @@ impl<'a> Selection<'a> {
     fn job(account: i64, reference: AttachmentRef<'a>, file: Option<&'a str>) -> Self {
         Self {
             recipient: Recipient::Job(account),
+            admin: false,
             org: reference.organization,
             slot: Some(reference.slot),
             version: Some(reference.version),
@@ -103,8 +105,8 @@ impl<M: Policy<Site>, Site: 'static> Reader for Resource<M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
-    /// Register a named document slot on a versioned API resource.
-    /// With pages enabled the owner detail page also gets upload controls.
+    /// Register a named document slot on a versioned resource. Public
+    /// pages and staff editors get their own upload and download controls.
     pub fn attachment(mut self, slot: Attachment<M>) -> Self {
         self.attachments.push(slot);
         self
@@ -118,102 +120,94 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.attachments.is_empty() {
             return Ok(());
         }
-        let Some(api) = self
-            .api
-            .as_ref()
-            .filter(|_| !self.read_only && Self::revision().is_some())
-        else {
+        if self.read_only
+            || Self::revision().is_none()
+            || (self.api.is_none() && self.pages.is_none() && self.admin.is_none())
+        {
             return Err(Error::Schema(format!(
-                "{} attachments require a writable API with a revision",
+                "{} attachments require a writable resource with a revision",
                 self.name
             )));
-        };
+        }
         registry
             .files
             .register(M::TABLE, self.name, &self.attachments, self.clone())?;
-        let mut add = |base: &str, format, name: &str, path: &str, method, body, spec, route| {
-            let resource = self.clone();
-            registry.endpoints.push(
-                Endpoint::new(
-                    format!(
-                        "{}{}_{name}",
-                        if format == Format::Html { "page_" } else { "" },
-                        self.prefix()
-                    ),
-                    method,
-                    format!("{base}{{id}}/files/{path}"),
-                    format,
-                    body,
-                    spec,
-                    move |ctx| {
-                        let resource = resource.clone();
-                        async move { resource.file_request(ctx, route).await }
-                    },
-                )
-                .for_resource(key, self.organization_kind()),
-            );
-        };
-        let upload = BodyKind::Files(self.name);
-        let fields = self.attachments.iter().map(|s| s.limits).collect();
-        add(
-            api,
-            Format::Api,
-            "files",
-            "",
-            Method::GET,
-            BodyKind::Empty,
-            Some(Operation::Files),
-            Route::List,
-        );
-        add(
-            api,
-            Format::Api,
-            "files_replace",
-            "",
-            Method::POST,
-            upload,
-            Some(Operation::FilesReplace(fields)),
-            Route::Replace,
-        );
-        add(
-            api,
-            Format::Api,
-            "file",
-            "{file_id}/",
-            Method::GET,
-            BodyKind::Empty,
-            Some(Operation::Download),
-            Route::Download,
-        );
-        add(
-            api,
-            Format::Api,
-            "file_delete",
-            "{file_id}/",
-            Method::DELETE,
-            BodyKind::Empty,
-            Some(Operation::FileDelete),
-            Route::Remove,
-        );
-        if let Some(base) = &self.pages {
-            add(
-                base,
+        // Staff links always target their own surface. A staff-only editor
+        // must not depend on an API or publish a public download route.
+        for (base, group, format, admin) in [
+            (self.api.as_deref(), "", Format::Api, false),
+            (self.pages.as_deref(), "page_", Format::Html, false),
+            (
+                self.admin.as_ref().map(|a| a.base.as_str()),
+                "admin_",
                 Format::Html,
+                true,
+            ),
+        ] {
+            let Some(base) = base else { continue };
+            let api = format == Format::Api;
+            let mut add = |name: &str, path: &str, method, body, spec, route| {
+                let resource = self.clone();
+                registry.endpoints.push(
+                    Endpoint::new(
+                        format!("{group}{}_{name}", self.prefix()),
+                        method,
+                        format!("{base}{{id}}/files/{path}"),
+                        format,
+                        body,
+                        spec,
+                        move |ctx| {
+                            let resource = resource.clone();
+                            async move { resource.file_request(ctx, route, admin).await }
+                        },
+                    )
+                    .for_resource(key, self.organization_kind()),
+                );
+            };
+            if api {
+                add(
+                    "files",
+                    "",
+                    Method::GET,
+                    BodyKind::Empty,
+                    Some(Operation::Files),
+                    Route::List,
+                );
+            }
+            // Existing browser pages keep using the API's download URL.
+            if api || admin || self.api.is_none() {
+                add(
+                    "file",
+                    "{file_id}/",
+                    Method::GET,
+                    BodyKind::Empty,
+                    api.then_some(Operation::Download),
+                    Route::Download,
+                );
+            }
+            if admin && !self.admin_writable() {
+                continue;
+            }
+            add(
                 "files_replace",
                 "",
                 Method::POST,
-                upload,
-                None,
+                BodyKind::Files(self.name),
+                api.then(|| {
+                    Operation::FilesReplace(self.attachments.iter().map(|s| s.limits).collect())
+                }),
                 Route::Replace,
             );
             add(
-                base,
-                Format::Html,
                 "file_delete",
-                "{file_id}/delete/",
-                Method::POST,
-                BodyKind::Form,
-                None,
+                if api {
+                    "{file_id}/"
+                } else {
+                    "{file_id}/delete/"
+                },
+                if api { Method::DELETE } else { Method::POST },
+                if api { BodyKind::Empty } else { BodyKind::Form },
+                api.then_some(Operation::FileDelete),
                 Route::Remove,
             );
         }
@@ -261,6 +255,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             _ => return Err(Error::NotFound),
         }
         let actor = actor.as_ref();
+        if request.admin && !self.admin_allows(actor) {
+            return Err(Error::Forbidden);
+        }
         let row = self
             .key_query(actor)?
             .get_on(tx.connection_mut(), id)
@@ -309,10 +306,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         bytes
     }
 
-    fn file_metadata(&self, ctx: &Context, id: M::Id, file: &Record) -> Result<Value> {
+    fn file_metadata(&self, ctx: &Context, id: M::Id, file: &Record, admin: bool) -> Result<Value> {
+        let group = if admin {
+            "admin_"
+        } else if self.api.is_some() {
+            ""
+        } else {
+            "page_"
+        };
         let url = self.resource_url(
             ctx,
-            &format!("{}_file", self.prefix()),
+            &format!("{group}{}_file", self.prefix()),
             &[("id", &id.to_string()), ("file_id", &file.id)],
         )?;
         Ok(json!({"id":file.id, "slot":file.slot, "name":file.name, "size":file.size, "url":url}))
@@ -327,12 +331,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Result<Response> {
         let files = files
             .iter()
-            .map(|f| self.file_metadata(ctx, id, f))
+            .map(|f| self.file_metadata(ctx, id, f, false))
             .collect::<Result<Vec<_>>>()?;
         ctx.json(json!({"version":version,"files":files}))
     }
 
-    async fn file_request(&self, mut ctx: Context, route: Route) -> Result<Response> {
+    async fn file_request(&self, mut ctx: Context, route: Route, admin: bool) -> Result<Response> {
+        if admin {
+            ctx.require_user()?;
+        }
         let id = ctx.key::<M>()?;
         let owner = id.to_string();
         let deleting = matches!(route, Route::Remove) && !ctx.form;
@@ -340,6 +347,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         match route {
             Route::List | Route::Download => {
                 let selection = Selection {
+                    admin,
                     recipient: if ctx.actor().is_some() {
                         Recipient::Session(ctx.session()?)
                     } else {
@@ -378,7 +386,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             Route::Remove => {
                 let change = Change::Remove(ctx.param("file_id")?);
-                self.change(&ctx, Some(id), Mutation::Files(change), false)
+                self.change(&ctx, Some(id), Mutation::Files(change), admin)
                     .await?;
                 if !ctx.form {
                     return Ok(Response::empty());
@@ -386,14 +394,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             Route::Replace => {
                 let uploads = ctx.files.take().ok_or(Error::Invalid("files"))?;
-                let mut tx = self.actor_snapshot(&mut ctx, false).await?;
+                let mut tx = self.actor_snapshot(&mut ctx, admin).await?;
                 let actor = ctx.require_user()?;
                 let row = self
                     .key_query(Some(actor))?
                     .get_on(tx.connection_mut(), id)
                     .await?;
                 let revision = self.file_version(&row, Some(actor))?;
-                if !row.allows(actor, Action::Edit) {
+                if (admin && !self.manages(Some(actor))) || !row.allows(actor, Action::Edit) {
                     return Err(Error::Forbidden);
                 }
                 let mut checks = Vec::new();
@@ -412,7 +420,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let files = ctx.state.files()?;
                 let batch = files.stage(M::TABLE, &owner, uploads).await?;
                 let changed = match self
-                    .change(&ctx, Some(id), Mutation::Files(Change::Set(&batch)), false)
+                    .change(&ctx, Some(id), Mutation::Files(Change::Set(&batch)), admin)
                     .await
                 {
                     Ok(changed) => changed,
@@ -433,7 +441,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
         }
-        Response::redirect(&self.link(&ctx, "page", "detail", Some(id.object_id()))?)
+        let area = if admin { "admin" } else { "page" };
+        Response::redirect(&self.link(&ctx, area, "detail", Some(id.object_id()))?)
     }
 
     /// Called only after the normal edit policy and expected owner version
@@ -480,13 +489,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx: &Context,
         conn: &mut Conn,
         row: &M,
+        admin: bool,
     ) -> Result<Value> {
+        let area = if admin { "admin" } else { "page" };
         let actor = ctx.actor();
         if self.file_version(row, actor).is_err() {
             return Ok(Value::Null);
         }
         let id = row.id();
-        let editable = actor.filter(|a| row.allows(a, Action::Edit));
+        let editable =
+            actor.filter(|a| (!admin || self.manages(actor)) && row.allows(a, Action::Edit));
         let mut inputs = Vec::new();
         for slot in &self.attachments {
             if editable.is_some_and(|a| slot.writable(row, a)) {
@@ -507,13 +519,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !(slot.read)(row, actor) {
                 continue;
             }
-            let mut item = self.file_metadata(ctx, id, &file)?;
+            let mut item = self.file_metadata(ctx, id, &file, admin)?;
             item["label"] = slot.label.into();
             if editable.is_some_and(|a| slot.writable(row, a)) {
                 item["remove"] = self
                     .resource_url(
                         ctx,
-                        &format!("page_{}_file_delete", self.prefix()),
+                        &format!("{area}_{}_file_delete", self.prefix()),
                         &[("id", &id.to_string()), ("file_id", &file.id)],
                     )?
                     .into();
@@ -523,7 +535,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut controls = json!({"items":items,"inputs":inputs});
         if !inputs.is_empty() {
             controls["upload"] = self
-                .link(ctx, "page", "files_replace", Some(id.object_id()))?
+                .link(ctx, area, "files_replace", Some(id.object_id()))?
                 .into();
         }
         Ok(controls)

@@ -19,6 +19,8 @@ pub struct FieldOptions {
     pub(super) trim: bool,
     multiline: bool,
     no_read: bool,
+    // Only set for a checked, non-private standalone relation edge.
+    editor_reference: bool,
     omit_response: bool,
     redisplay_input: bool,
     no_create: bool,
@@ -30,6 +32,13 @@ impl FieldOptions {
     pub fn new() -> Self {
         Self::default()
     }
+    pub(super) fn editor_reference() -> Self {
+        Self {
+            editor_reference: true,
+            ..Self::default()
+        }
+    }
+
     pub fn alias(mut self, name: &'static str) -> Self {
         self.alias = Some(name);
         self
@@ -164,13 +173,13 @@ impl FieldOptions {
         self.trim
     }
     pub(crate) fn readable(self, f: &Field) -> bool {
-        f.readable && !self.no_read && !self.omit_response
+        (f.readable || self.editor_reference) && !self.no_read && !self.omit_response
     }
     pub(crate) fn writable(self, f: &Field, create: bool) -> bool {
         if create {
-            f.create && !self.no_create
+            (f.create || self.editor_reference) && !self.no_create
         } else {
-            f.update && !self.no_update
+            (f.update || self.editor_reference) && !self.no_update
         }
     }
     pub(crate) fn required(self, create: bool) -> bool {
@@ -365,7 +374,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         for &(field, options) in rules.columns.values() {
             let f = M::field(field.name)?;
             let bad = |why: &str| invalid(f.name, why);
-            if field != f || (!f.readable && !f.create && !f.update) || !self.includes(f) {
+            if options.editor_reference
+                && (self.standalone.is_none()
+                    || !f.kind.is_ref()
+                    || f.from_actor
+                    || !f.related.is_empty()
+                    || !M::COLUMNS.contains(&f.column)
+                    || f.readable
+                    || f.create
+                    || f.update)
+            {
+                return Err(bad("needs an inferred staff reference"));
+            }
+            if field != f
+                || (!options.editor_reference && !f.readable && !f.create && !f.update)
+                || !self.includes(f)
+            {
                 return Err(bad("must be selected on this model"));
             }
             let readable = options.readable(f);
