@@ -34,8 +34,8 @@ enum KeyDirection {
     Revert(usize),
 }
 
-// Match the spelling MySQL 8.4 prints in CHECK_CLAUSE so a renamed
-// column can be certified after an implicit commit. VARCHAR(p+1) bounds
+// Keep a single definition for DDL and journal validation. MySQL may
+// escape its delimiters in CHECK_CLAUSE. VARCHAR(p+1) bounds
 // the width. A biased ordinal has exactly p+1 digits, starts with 0 or
 // 1 and excludes zero, i.e. 0 < ordinal < 2 * 10^p.
 pub(super) fn mysql_wide_check(name: &str, precision: u8) -> String {

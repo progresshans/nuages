@@ -988,6 +988,8 @@ async fn interrupt_transform(
             if matches!(stage, Stage::Rename)
                 && let super::Target::Transform { column, .. } = &batch.steps[0].target
                 && matches!(column.kind, crate::data::Kind::WideDecimal { .. })
+                && !column.native
+                && batch.steps[0].table == "literal_quote"
             {
                 let table = &migrations.ready()?.latest.models["literal.Quote"];
                 let name = super::plan::constraint(&table.name, &column.name);

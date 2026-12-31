@@ -3,7 +3,9 @@
 //! name changes onto the verified predecessor and bind that complete result
 //! to the same DDL comment as the rename.
 use super::super::digest;
-use super::{Catalog, Edit, Error, Kind, Result, Step, Target, check_matches, constraint};
+use super::{
+    Catalog, Edit, Error, Result, Step, Target, check_matches, constraint, needs_column_check,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -99,11 +101,7 @@ pub(super) fn marker(
             return Err(invalid());
         }
     }
-    let has_check = match column.kind {
-        Kind::Ref | Kind::UuidRef | Kind::Document | Kind::Binary | Kind::Float => false,
-        Kind::Integer => column.min.is_some(),
-        _ => true,
-    };
+    let has_check = needs_column_check(column);
     if !found || checked != has_check || seen.len() != renamed_indexes.len() {
         return Err(invalid());
     }
