@@ -23,6 +23,9 @@ use crate::error::{Error, Result};
 pub struct Key<M>(i64, PhantomData<fn() -> M>);
 
 impl<M> Key<M> {
+    pub(crate) const fn typed<T>(self) -> Key<T> {
+        Key(self.0, PhantomData)
+    }
     pub fn new(value: i64) -> Result<Self> {
         if value > 0 {
             Ok(Self(value, PhantomData))

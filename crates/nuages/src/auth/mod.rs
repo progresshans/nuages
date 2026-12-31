@@ -480,9 +480,8 @@ pub struct Auth {
     users: UserTable,
     pool: Pool,
     config: Arc<Accounts>,
-    // Mounted resource types include the owning policy marker. Keep only
-    // type IDs here, not another reference to the whole application.
-    resources: Arc<[TypeId]>,
+    // Model identity and policy marker must both match a staff registration.
+    staff_grants: Arc<[(TypeId, TypeId)]>,
     passwords: Passwords,
     mailbox: Option<Mailbox>,
 }
@@ -502,24 +501,19 @@ impl Auth {
                 .map(|m| Mailbox::open(m, config.mail_capacity))
                 .transpose()?,
             config: Arc::new(config),
-            resources: Arc::default(),
+            staff_grants: Arc::default(),
         })
     }
 
     pub(crate) fn with_resources(mut self, access: &crate::app::ModelAccess) -> Self {
-        self.resources = access
-            .resources
-            .values()
-            .map(|r| r.as_ref().type_id())
-            .collect();
+        self.staff_grants = access.staff_grants.iter().copied().collect();
         self
     }
 
-    pub(crate) fn check_staff_policy<M: crate::Policy<Site>, Site: 'static>(&self) -> Result<()> {
-        if !M::STAFF_PERMISSIONS
-            || !self
-                .resources
-                .contains(&TypeId::of::<crate::Resource<M, Site>>())
+    pub(crate) fn check_staff_policy<M: crate::data::Model, Site: 'static>(&self) -> Result<()> {
+        if !self
+            .staff_grants
+            .contains(&(TypeId::of::<M>(), TypeId::of::<Site>()))
         {
             return Err(Error::Invalid(
                 "expected a mounted resource with this staff policy",

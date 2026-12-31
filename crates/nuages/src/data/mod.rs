@@ -299,6 +299,16 @@ impl Kind {
 }
 
 impl Field {
+    /// Keep inferred editor controls separate from the fixed API contract.
+    #[doc(hidden)]
+    pub const fn __admin_field(&self, readable: bool, editable: bool) -> Self {
+        Self {
+            readable,
+            create: editable,
+            update: editable,
+            ..*self
+        }
+    }
     /// Create storage-only metadata, for a hand-written model. Prefer
     /// `#[derive(Model)]` and [Column::field] for ordinary application code.
     /// Opt into any required public capabilities explicitly.
@@ -512,6 +522,12 @@ pub trait Model: Entity + Sized {
     /// Rust identifier for generated declarations, independent of the storage label.
     const RUST_NAME: &'static str = Self::NAME;
     const FIELDS: &'static [Field];
+    /// A derived editor can select ordinary fields without opening any HTTP
+    /// schema. Hand-written models use only the fields explicitly declared.
+    #[doc(hidden)]
+    const ADMIN_FIELDS: &'static [Field] = Self::FIELDS;
+    #[doc(hidden)]
+    const ADMIN_RESOURCE: &'static str = Self::NAME;
     /// One decoder per field in declaration order. Hand-written models
     /// without these codecs keep their complete-row decoding path.
     #[doc(hidden)]

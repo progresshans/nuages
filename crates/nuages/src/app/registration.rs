@@ -28,6 +28,9 @@ impl Registry {
     pub(crate) fn mount<M: Policy<Site>, Site: 'static>(&mut self) -> Result<()> {
         self.model::<M>()?;
         let model = self.models.get_mut(M::NAME).ok_or(Error::Internal)?;
+        if !self.independent && model.standalone_admin.is_some() {
+            return Err(Self::conflicting_admin(M::NAME));
+        }
         let site = TypeId::of::<Site>();
         if model.policy_site.is_some_and(|(active, _)| active != site) {
             return Err(Error::Schema(format!(
@@ -45,6 +48,32 @@ impl Registry {
         model.audit |= !self.independent && M::STAFF_PERMISSIONS;
         Ok(())
     }
+    fn conflicting_admin(name: &str) -> Error {
+        Error::Schema(format!(
+            "{name} is protected by App::mount. Configure Admin on that resource to retain its policy"
+        ))
+    }
+
+    pub(crate) fn standalone_admin<M: Model>(&mut self) -> Result<()> {
+        self.model::<M>()?;
+        let model = self.models.get_mut(M::NAME).ok_or(Error::Internal)?;
+        if model.protected {
+            return Err(Self::conflicting_admin(M::NAME));
+        }
+        if let Some(origin) = model.standalone_admin {
+            return Err(Error::Schema(format!(
+                "duplicate admin for {} first registered at {origin}",
+                M::NAME
+            )));
+        }
+        model.standalone_admin = Some(self.origin);
+        model.staff_permissions = true;
+        self.access
+            .staff_grants
+            .insert((TypeId::of::<M>(), TypeId::of::<()>()));
+        Ok(())
+    }
+
     pub(crate) fn model<M: Model>(&mut self) -> Result<()> {
         if let Some(old) = self.models.get(M::NAME) {
             if old.rust_type != TypeId::of::<M>() {
@@ -64,6 +93,7 @@ impl Registry {
                 rust_name: M::RUST_NAME,
                 projectable: M::COLUMNS,
                 policy_site: None,
+                standalone_admin: None,
                 protected: false,
                 staff_permissions: false,
                 explicit_model: None,
@@ -81,12 +111,21 @@ impl Registry {
 impl App {
     #[track_caller]
     pub(super) fn register(
-        mut self,
+        self,
         kind: &str,
         name: &str,
         bind: impl FnOnce(&mut Registry) -> Result<()>,
     ) -> Self {
-        let origin = Registration::caller();
+        self.register_at(Registration::caller(), kind, name, bind)
+    }
+
+    pub(crate) fn register_at(
+        mut self,
+        origin: Registration,
+        kind: &str,
+        name: &str,
+        bind: impl FnOnce(&mut Registry) -> Result<()>,
+    ) -> Self {
         let start = self.registry.endpoints.len();
         self.registry.origin = origin;
         let result = bind(&mut self.registry);

@@ -96,7 +96,7 @@ impl Project {
                     name,
                     AccessPlan {
                         direct: self.definition.storage.direct.contains(&m.rust_type),
-                        mounted: m.policy_site.is_some(),
+                        mounted: m.policy_site.is_some() || m.standalone_admin.is_some(),
                         audit_required: m.audit,
                         staff_permissions: m.staff_permissions,
                         reports: m.reports.iter().copied().collect(),

@@ -39,8 +39,10 @@ mod write_view;
 pub use write_view::{Saved, WriteView};
 mod schema;
 pub(crate) mod site;
+mod standalone;
 pub(crate) use schema::Rules;
 pub use schema::{FieldOptions, Schema};
+pub use standalone::{AdminRegistration, AdminSite};
 
 use std::{collections::BTreeSet, marker::PhantomData, sync::Arc};
 
@@ -367,6 +369,7 @@ pub struct Resource<M, Site = ()> {
     api: Option<String>,
     api_from_name: bool,
     audit: bool,
+    standalone: Option<standalone::Owner>,
     admin: Option<Admin<M>>,
     pickers: Vec<picker::Picker>,
     child_plans: Vec<inline::Plan>,
@@ -412,6 +415,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             api: None,
             api_from_name: false,
             audit: false,
+            standalone: None,
             admin: None,
             pickers: vec![],
             child_plans: vec![],
@@ -750,7 +754,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 "cover owners require App::mount for transactional cleanup".into(),
             ));
         }
-        registry.mount::<M, Site>()?;
+        if let Some(owner) = &self.standalone {
+            (owner.register)(registry)?;
+        } else {
+            registry.mount::<M, Site>()?;
+        }
         registry.resource_audit |= self.audited();
         let root = self.register_organization(registry, embedded, parent)?;
         if M::FIELDS
@@ -830,8 +838,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )));
         }
         registry.resource_origins.insert(self.name, registry.origin);
-        if self.has_collection() {
+        if self.standalone.is_none() && self.has_collection() {
             registry.report_for::<M>(self.name)?;
+        }
+        if self.standalone.is_none() && M::STAFF_PERMISSIONS {
+            registry
+                .access
+                .staff_grants
+                .insert((std::any::TypeId::of::<M>(), std::any::TypeId::of::<Site>()));
         }
         #[cfg(feature = "i18n")]
         let translated = registry.endpoints.len();

@@ -46,12 +46,14 @@ impl crate::Application {
     /// [crate::Permission::View]. No shared group or existing user is changed.
     /// Account creation, promotion, grants and their audit entries commit
     /// together. Login and organization membership remain explicit.
-    pub async fn test_staff<M: crate::Policy>(
+    pub async fn test_staff<M: crate::data::Model>(
         &self,
         username: &str,
         grants: &[crate::Permission],
     ) -> Result<TestUser<'_>> {
-        self.test_staff_for::<M, ()>(username, grants).await
+        self.auth()?.check_staff_policy::<M, ()>()?;
+        self.fixture_user(username, Setup::Staff(M::NAME, grants))
+            .await
     }
 
     /// Create a test staff account using the host's mounted policy for a

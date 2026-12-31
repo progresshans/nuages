@@ -650,6 +650,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     }
     let rt = runtime(path)?;
     let mut descriptors = Vec::new();
+    let mut editor_fields = Vec::new();
     let mut account_refs = Vec::new();
     let mut handles = Vec::new();
     let mut handle_fields = Vec::new();
@@ -841,6 +842,18 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 __nuages_field
             }
         });
+        if schema.is_none() {
+            // Neither an implicit editor nor a later HTTP mount changes the
+            // model's wire schema. References require deliberate exposure.
+            let visible = !private && (!server || is_id || is_revision);
+            editor_fields.push(quote! {
+                {
+                    let f = &<Self as #rt::Model>::FIELDS[#index];
+                    let show = #visible && !f.kind.is_ref() && !matches!(f.kind, #rt::Kind::Document);
+                    f.__admin_field(show, show && #writable && !matches!(f.kind, #rt::Kind::Revision))
+                }
+            });
+        }
         if !private && !write_only && (schema.is_none() || exposed) {
             columns.push(column);
             readable_types.push((ident, ty.clone(), index));
@@ -898,6 +911,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let load_layout = load::expand(&rt, model, vis, &paths);
     let (path_sets, path_columns) = paths.expand(&rt, model, vis, &handle_set);
     let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
+    let editor_fields = (!editor_fields.is_empty())
+        .then(|| quote!(const ADMIN_FIELDS: &'static [#rt::Field] = &[#(#editor_fields),*];));
     let cells = readable_types.iter().map(|(ident, ty, _)| {
         quote!(stringify!(#ident) => Some((::core::any::TypeId::of::<#ty>(), |row| &row.#ident)))
     });
@@ -913,6 +928,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const NAME: &'static str = #name;
             const RUST_NAME: &'static str = stringify!(#model);
             const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
+            const ADMIN_RESOURCE: &'static str = concat!("admin.", #name);
+            #editor_fields
             const COLUMN_READERS: &'static [#rt::ColumnReader] = &[#(#readers),*];
             fn text_rule(field: &str) -> Option<#rt::TextRule> {
                 match field { #(#text_rules,)* _ => None }
