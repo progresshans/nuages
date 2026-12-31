@@ -40,7 +40,12 @@ struct Slot {
     zone: String,
     #[column(min = 0)]
     units: i32,
+    #[column(validate = note_for_new_slot)]
     note: Option<String>,
+}
+
+fn note_for_new_slot(note: &Option<String>) -> std::result::Result<(), &'static str> {
+    note.as_ref().map(|_| ()).ok_or("missing_note")
 }
 
 #[allow(dead_code)] // Only the proposed schema is inspected.
@@ -120,11 +125,21 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         ));
         let prior = Slot::get(a.clone()).await?;
         assert_eq!((prior.units, prior.note), (4, None));
+        let no_note = Slot::create([
+            Slot::ZONE.set("B".into()),
+            Slot::NUMBER.set(1),
+            Slot::UNITS.set(7),
+        ])
+        .await;
+        assert!(
+            matches!(no_note, Err(Error::Validation(errors)) if errors[0].code == "missing_note")
+        );
         let add = || {
             Slot::create([
                 Slot::ZONE.set("B".into()),
                 Slot::NUMBER.set(1),
                 Slot::UNITS.set(7),
+                Slot::NOTE.set(Some("New stock".into())),
             ])
         };
         assert_eq!(add().await?.pk(), b);

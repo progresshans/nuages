@@ -1,6 +1,66 @@
 use nuages::prelude::*;
 use serde_json::{Value, json};
 
+fn need_value(value: &Option<i64>) -> std::result::Result<(), &'static str> {
+    value.map(|_| ()).ok_or("missing_score")
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn omitted_nulls_use_the_create_validator_and_conversion_preserves_messages() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "desk.Score", table = "form_score")]
+    #[schema(fields(id, score, scored))]
+    struct Score {
+        id: Key<Self>,
+        #[column(validate=need_value)]
+        score: Option<i64>,
+        #[column(error_messages(invalid_value = "Use YYYY-MM-DD"))]
+        scored: Option<Date>,
+    }
+    impl Policy for Score {
+        const STAFF_PERMISSIONS: bool = true;
+    }
+    let f = Form::for_model::<Score>().fields(|s| s.score);
+    assert!(f.json(b"{}").is_err());
+    assert!(f.json(br#"{"score":null}"#).is_err());
+    let patch = Form::for_model::<Score>().update().fields(|s| s.score);
+    assert!(patch.json(b"{}")?.get("score").is_none());
+    let app = App::new("Desk")
+        .accounts(Accounts::username())
+        .model::<Score>()
+        .resource(Resource::<Score>::new().name("desk.scores").api("/scores/"))
+        .test()
+        .await?;
+    assert!(matches!(
+        app.scope(Score::create([])).await,
+        Err(Error::Validation(_))
+    ));
+    let mut client = app.staff::<Score>("scorekeeper", &Permission::ALL).await?;
+    client
+        .post_json("/scores/", json!({}))
+        .await?
+        .expect_status(422);
+    let bad = client
+        .post_json("/scores/", json!({"score":"5","scored":"no date"}))
+        .await?
+        .expect_status(422);
+    assert!(bad.text()?.contains("Use YYYY-MM-DD"));
+    let saved = app
+        .scope(Score::create([Score::SCORE.set(Some(9))]))
+        .await?;
+    let updated = app
+        .scope(Score::update(
+            saved.id,
+            None,
+            [Score::SCORED.set(Some("2027-01-01".parse()?))],
+        ))
+        .await?;
+    assert_eq!(updated.score, Some(9));
+    app.close().await?;
+    Ok(())
+}
+
 fn consent(value: &bool) -> std::result::Result<(), &'static str> {
     if *value { Ok(()) } else { Err("must_agree") }
 }

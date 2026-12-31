@@ -1302,17 +1302,30 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         }
     }
     if insert {
-        for f in M::FIELDS {
-            if !seen.contains(f.name)
-                && f.required_on_create()
-                && !f.kind.is_key()
-                && f.kind != Kind::Revision
-            {
-                return Err(Error::Invalid(f.name));
-            }
-        }
+        validate_omissions(M::FIELDS, &seen, M::validator)?;
     } else if values.is_empty() && !M::FIELDS.iter().any(|f| f.kind == Kind::Revision) {
         return Err(Error::Invalid("empty update"));
+    }
+    Ok(())
+}
+
+// Scalar and tuple identities share omission semantics. A missing nullable
+// value is validated as NULL only when no default supplies a value.
+fn validate_omissions(
+    fields: &[Field],
+    seen: &BTreeSet<&str>,
+    validator: fn(&str) -> Option<super::FieldValidator>,
+) -> Result<()> {
+    for field in fields {
+        if seen.contains(field.name) {
+            continue;
+        }
+        if let Some(error) = field.check_null(field.name, validator(field.name)) {
+            return Err(Error::Validation(vec![error]));
+        }
+        if field.required_on_create() && !field.kind.is_key() && field.kind != Kind::Revision {
+            return Err(Error::Invalid(field.name));
+        }
     }
     Ok(())
 }

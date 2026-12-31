@@ -58,11 +58,7 @@ fn mutation<M: CompositeModel>(
         match_key::<M>(&mut sql, dialect, &primary, &key)?;
         return Ok((sql, key));
     }
-    for field in M::FIELDS {
-        if field.required_on_create() && !seen.contains(field.name) {
-            return Err(Error::Invalid(field.name));
-        }
-    }
+    super::super::validate_omissions(M::FIELDS, &seen, M::validator)?;
     let key = primary
         .iter()
         .map(|field| {
