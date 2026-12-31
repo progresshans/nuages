@@ -20,6 +20,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+pub(crate) fn text_widget(field: &Field) -> &'static str {
+    match field.text_format {
+        Some(crate::data::TextFormat::Url) => "url",
+        _ => "text",
+    }
+}
+
 /// Decode arrays only for explicitly declared fields. Keep standalone row
 /// names distinct from model-backed inline controls.
 #[derive(Clone, Default)]
@@ -208,6 +215,11 @@ impl Input {
     /// One ASCII route slug with letters, digits, hyphens or underscores.
     pub fn slug(name: &'static str) -> Self {
         Self::formatted_text(name, crate::data::TextFormat::Slug)
+    }
+    /// An absolute HTTP(S) link with a host and no user information.
+    /// Checks syntax only. Applications decide whether to fetch a target.
+    pub fn url(name: &'static str) -> Self {
+        Self::formatted_text(name, crate::data::TextFormat::Url)
     }
     fn formatted_text(name: &'static str, format: crate::data::TextFormat) -> Self {
         let mut value = Self::text(name);
@@ -851,7 +863,7 @@ impl Form {
                 Kind::Bool => "checkbox",
                 _ if !field.readable => "password",
                 _ if field.multiline => "textarea",
-                _ => "text",
+                _ => text_widget(field),
             };
             let mut descriptor = json!({
                 "name":field.name, "label":field.label,

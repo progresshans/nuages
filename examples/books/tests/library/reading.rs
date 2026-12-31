@@ -120,10 +120,14 @@ async fn correct_byline(
     credit: &Value,
 ) -> Result<()> {
     let base = "/admin/library/author/";
+    let export = "/admin/library/author/pages/bylines/";
+    let export_link = format!(r#"href="{export}""#);
+    let offers_export = |html: &str| html.replace("&#x2f;", "/").contains(&export_link);
     let author: i64 = credit["author_id"].as_str().unwrap().parse().unwrap();
     let change = format!("{base}{author}/change/");
     // The library operation and the model-specific staff grants are independent.
     librarian.get(base).await?.expect_status(403);
+    librarian.get(export).await?.expect_status(403);
     let account = app.test_user("byline_editor").await?;
     let auth = app.auth()?;
     auth.provision_staff(account.id(), "bylines", "library.Author.view")
@@ -159,6 +163,15 @@ async fn correct_byline(
     let private = librarian.get("/api/books/2/authors/").await?.json()?;
     assert_eq!(private["items"][0]["name"], "Robin Jones");
     assert_eq!(private["items"][0]["author_id"], credit["author_id"]);
+    let page = editor.get(base).await?.expect_status(200);
+    assert!(offers_export(page.text()?));
+    let data = editor.get(export).await?.expect_status(200).json()?;
+    let rows = data["items"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["id"] == credit["author_id"] && r["name"] == "Robin Jones")
+    );
+    assert!(rows.iter().all(|r| r.get("code").is_none()));
     let service = app.audit("library.Author", author).await?;
     assert_eq!(service.len(), 1);
     assert_eq!(service[0].action, "create");
@@ -176,7 +189,9 @@ async fn correct_byline(
     auth.set_permission("bylines", "library.Author.change", false)
         .await?;
     let mut reader_only = account.login().await?;
-    reader_only.get(base).await?.expect_status(200);
+    let page = reader_only.get(base).await?.expect_status(200);
+    assert!(!offers_export(page.text()?));
+    reader_only.get(export).await?.expect_status(403);
     reader_only
         .post_form(&change, &[("name", "Revoked")])
         .await?

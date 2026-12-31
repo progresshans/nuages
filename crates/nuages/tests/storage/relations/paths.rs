@@ -246,6 +246,7 @@ pub(super) async fn exercise(tx: &mut Transaction, schedule: &Schedule) -> Resul
     assert_eq!(tx.keys(&unlisted).await?, [preview, workshop]);
 
     same_child(tx, schedule).await?;
+    compatible_cursor(tx).await?;
     let none = Show::filter(|s| s.tickets.none(|t| !t.valid));
     assert_eq!(tx.keys(&none).await?, [preview, workshop, closing]);
     let empty = Show::filter(|s| s.tickets.is_empty() & !s.speakers.exists());
@@ -267,6 +268,44 @@ pub(super) async fn exercise(tx: &mut Transaction, schedule: &Schedule) -> Resul
             Err(Error::Forbidden)
         ));
     }
+    Ok(())
+}
+
+async fn compatible_cursor(tx: &mut Transaction) -> Result<()> {
+    // A child scope and its successive local filters used to form one
+    // left-associated AND. A bare to-one path was a nested reference test.
+    let priority = Show::PRIORITY.eq(Some(1)) | Show::PRIORITY.is_null();
+    let title = Show::NAME.ne("Workshop");
+    let grouped = QuerySet::new(Filter::all().and(title.clone()).and(priority.clone()));
+    let linked = QuerySet::new(Speaker::LISTED.eq(true)).referenced_by(Show::LEAD)?;
+    let listed = QuerySet::new(linked).referenced_by(Ticket::SHOW)?;
+    let former = Ticket::filter_expr(grouped.referenced_by(Ticket::SHOW)? & listed)
+        .order_by(|t| t.seat.asc());
+    let key = CursorKey::generate()?;
+    let first = tx.cursor_page(&former, &key, None, 2).await?;
+    assert_eq!(
+        first.items.iter().map(|t| t.seat).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let token = first.next.unwrap();
+
+    let shows = Show::filter_expr(title).filter_expr(priority);
+    let within = shows.referenced_by(Ticket::SHOW)?;
+    let current =
+        Ticket::filter(|t| within & t.show.lead.listed.eq(true)).order_by(|t| t.seat.asc());
+    assert_eq!(tx.preview_all(&former)?, tx.preview_all(&current)?);
+    let last = tx.cursor_page(&current, &key, Some(&token), 2).await?;
+    // Seat 6's priority is NULL, which the child scope explicitly admits.
+    assert_eq!(
+        last.items.iter().map(|t| t.seat).collect::<Vec<_>>(),
+        [3, 6]
+    );
+    assert!(last.next.is_none());
+    let narrower = current.filter(|t| t.valid);
+    assert!(matches!(
+        tx.cursor_page(&narrower, &key, Some(&token), 2).await,
+        Err(Error::Invalid("cursor"))
+    ));
     Ok(())
 }
 

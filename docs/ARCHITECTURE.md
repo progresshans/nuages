@@ -2,7 +2,7 @@
 
 ## 모델과 화면
 
-[A–D](ROADMAP.md#지금)에서 목표로 하는 의존 관계다. 앱은 업무별 Rust 모듈을 조립한다. 작은 앱에서는 모델·라우트·뷰·관리자로 시작한다. 규모가 커지면 각 업무의 `models.rs`, `queries.rs`, `services.rs`, `forms.rs`, `schemas.rs`, `routes.rs`, `admin.rs`로 나눌 수 있다. 공용 모듈은 기존 AppModule의 선행 관계를 쓴다. 파일 검색이나 프로세스 전역 레지스트리에 앱 상태를 두지 않는다.
+[A–D](ROADMAP.md#지금)의 앱은 [서비스 안의 명시적 쓰기](../crates/nuages/src/data/writes.rs), [권한이 연결된 읽기](../crates/nuages/src/resource/scope.rs), [직원용 화면](ADMIN.md)을 필요한 위치에서 조합한다. 앱은 업무별 Rust 모듈을 조립한다. 작은 앱에서는 모델·라우트·뷰·관리자로 시작한다. 규모가 커지면 각 업무의 `models.rs`, `queries.rs`, `services.rs`, `forms.rs`, `schemas.rs`, `routes.rs`, `admin.rs`로 나눌 수 있다. 공용 모듈은 기존 AppModule의 선행 관계를 쓴다. 파일 검색이나 프로세스 전역 레지스트리에 앱 상태를 두지 않는다.
 
 - 모델과 ORM은 저장, 제약, 타입, 관계, 필수 범위와 변경 이력의 원본이다. 화면을 추가해도 일반 모델의 기존 저장 계약, 외래키 삭제 규칙과 마이그레이션은 유지한다. 명시적인 필수 보호가 있으면 어떤 진입점에서도 완화하지 않는다.
 - 라우터는 URL과 요청, 뷰는 표현을 다룬다. 기본 CRUD는 자동 처리한다. 복잡한 주문은 HTML·API·관리자·명령에서 같은 서비스로 호출한다. 사용 주체와 조직을 확인하고 한 트랜잭션에서 재시도 키, 정렬된 상품 잠금, 가격 재검증, 재고 차감과 영수증을 처리한다. 승인 권한은 잠금 뒤에도 확인한다. 외부 전송은 커밋 결과를 고려한다.
@@ -96,7 +96,7 @@
 3. [진단](../crates/nuages/src/app/checks.rs)은 연결이나 파일 생성 없이 실행된다. 실패 시 `App::diagnostics(root)`에서 여러 문제를 확인하고, 성공 시 `project.diagnostics()`로 이미 준비한 프로젝트의 경고를 읽는다. 별도의 선언이나 재조립이 필요 없다. 배포 설정과 실제 DB 검사는 CLI에서 따로 선택한다.
 4. [실행](../crates/nuages/src/app/runtime.rs)은 기존 DB와 이력을 확인한 뒤 메일함·저장소·라우터를 연다. 활성화 도중 실패하면 열었던 연결 풀도 닫는다.
 
-[Board에서 기존 공지 모델에 Desk Kit 관리자를 추가하는 예](../examples/board/tests/flows/policy.rs)에서는 `nuages.model.restricted` 경고에 기존 저장 모델과 리소스 등록 위치가 함께 표시된다. `warning.reports()`는 사용할 수 있는 이름 `desk.notices`를 알려 준다. 기존 직접 조회는 거절되고 직원의 읽기 권한을 확인한 명명된 리소스로 이전 공지를 읽을 수 있다. 경고에 나온 이름 자체가 읽기 권한을 부여하지 않는다.
+[Board에서 기존 공지 모델에 Desk Kit 보호 리소스를 추가하는 예](../examples/board/tests/flows/policy.rs)에서는 `nuages.model.restricted` 경고에 기존 저장 모델과 리소스 등록 위치가 함께 표시된다. `warning.reports()`는 사용할 수 있는 이름 `desk.notices`를 알려 준다. 기존 직접 조회는 거절되고 직원의 읽기 권한을 확인한 명명된 리소스로 이전 공지를 읽을 수 있다. 경고에 나온 이름 자체가 읽기 권한을 부여하지 않는다.
 
 ### 입력, 링크와 관리 명령
 

@@ -68,6 +68,25 @@ site.register::<Item>()
 
 조회·수정 권한을 가진 직원이 현재 페이지에서 선택한 행에만 적용한다. 전송한 각 버전을 확인하고 수정 및 이력 저장을 한 트랜잭션으로 묶는다. 비공개 열 위조, 오래된 버전, 이력 저장 실패 시 일부만 반영되지 않는다. [격리된 테스트](../crates/nuages/tests/storage/admin/standalone/operations.rs)에서는 `App::test()`가 반환한 앱의 `staff::<Item>("operator", &[Permission::View, Permission::Change])`로 실제 로그인과 저장을 확인한다.
 
+### 분류 이름으로 상품 검색
+
+```rust
+site.register::<Product>()
+    .at("/desk/")
+    .list(|p| (p.id, p.title))
+    .search(|p| p.title)
+    .related(|p| p.category.name);
+site.register::<Category>().list(|c| c.name);
+```
+
+`related`는 목록과 상세에 분류 이름을 추가한다. `?q=Books`는 제목 또는 분류 이름에서 문자열을 찾고 `?category=Books`는 분류 이름 전체를 비교한다. `?sort=category`와 `?sort=-category`는 이름으로 정렬한다. SQL에서 조건과 순서를 적용하고 페이지가 결정된 뒤 그 페이지의 고유 분류 키를 묶어 표시할 이름을 읽는다. 분류가 없는 상품도 목록에 남는다.
+
+`?category=`는 필터를 해제한다. `?category:blank=empty`는 분류 이름이 빈 문자열인 상품을 찾는다. 분류 참조나 이름이 NULL을 허용하면 `?category:blank=null`로 분류가 없거나 이름이 NULL인 상품을 함께 찾을 수 있다. 이름과 빈 값 조건을 동시에 지정하면 400을 반환한다.
+
+편집기 두 개를 등록한 뒤 각 모델에 조회 권한을 부여한다. 두 권한 중 하나라도 없으면 목록·검색·필터·정렬·상세를 포함한 해당 상품 관리 화면 전체가 열리지 않는다. 참조한 열을 대상 편집기 목록에서 제외하거나 비공개 필드를 지정하면 구성 단계에서 거부한다. 등록 순서는 자유롭다.
+
+이 선언은 한 외래키로 도달하는 일반 문자열 열을 사용한다. 관계 선택 입력을 추가하거나 JSON API의 필드를 바꾸지 않는다. 조직, 동적 행 정책이나 선택 가능한 대상 목록이 필요하면 기존 `Resource`의 `membership`, `nested`와 `picker`를 사용한다. [권한 회수와 일괄 읽기 검증](../crates/nuages/tests/storage/admin/standalone/references.rs)
+
 ### 권한과 변경 이력
 
 직원 자격과 모델 작업 권한은 따로 부여한다. 직원 등록만으로는 모델에 접근할 수 없다. 예를 들어 기존 직원에게 조회와 수정만 허용하려면 다음을 실행한다.
@@ -83,6 +102,19 @@ auth.set_model_permissions::<Book>(
 이 편집기는 모델별 직원 권한을 적용하며 공개 API에 정의한 행 범위를 상속하지 않는다. 기존 `.mount(...)`가 보호한 모델에는 그 리소스의 `.admin(...)`을 사용한다. 독립 관리자를 함께 등록해 기존 정책을 우회하는 구성은 등록 순서와 관계없이 거부한다. 조직이 필수인 모델에는 `.membership(...)`을 지정한 리소스와 조직별 사이트를 사용한다. 기존 맞춤 편집과 업무 전이는 그대로 유지할 수 있다. [등록·권한·이력·UUID 검증](../crates/nuages/tests/storage/admin/standalone.rs)
 
 외래키의 `Cascade`와 `SetNull`은 원래 모델에서 선언한 대로 DB가 실행한다. 독립 관리자는 직원이 명시적으로 수행한 작업을 기록한다. DB가 연쇄적으로 처리한 자식 행마다 권한을 검사하거나 별도 이력을 생성하지 않는다. 자식마다 필수 감사 또는 별도 변경 권한이 필요한 경우에는 자식의 `Restrict`와 명시적인 업무 명령을 사용한다. 보호된 자식이나 필수 감사 대상에 자동 삭제·참조 해제를 선언하면 기존과 같이 앱 구성 때 거부한다.
+
+## 직원용 조회 화면과 내려받기
+
+[Books 저자 편집기](../examples/books/src/admin.rs)는 직원용 목록에서 ID와 이름만 선택한다. 이름을 고칠 수 있는 직원은 같은 목록을 한 페이지씩 내려받을 수 있다.
+
+```rust
+site.register::<Author>()
+    .list(|a| (a.id, a.name))
+    .page_for("bylines", "저자 목록", |a| a.can_model::<Author>(Permission::Change),
+        |_, rows| Response::json_attachment("bylines.json", rows));
+```
+
+페이지의 GET 주소는 편집기 아래 `pages/bylines/`다. `page_for`는 메뉴와 직접 요청 모두에서 기본 권한과 추가 조건을 확인한다. `page`는 기본 조회 권한만 확인한다. 콜백은 이미 허가된 한 페이지의 로컬 목록 열을 템플릿이나 파일로 표현한다. 열 선택을 생략하면 편집기에서 볼 수 있는 로컬 열을 사용한다. 별도 관계 표시 레이블과 대화형 목록 검색은 자동으로 포함하지 않는다. 기본 목록의 검색·정렬·폼을 사용하려면 `list_page_for`에 별도 템플릿을 지정한다. 업무 전이와 일괄 변경은 GET에서 실행하지 않고 [기존 리소스 작업](WEB.md)에 연결한다.
 
 ## 모델을 유지하면서 HTTP 경로 추가
 

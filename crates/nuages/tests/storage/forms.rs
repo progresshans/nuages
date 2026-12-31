@@ -5,6 +5,7 @@ mod fields;
 mod formset;
 mod guest;
 mod model_text;
+mod url;
 
 use nuages::prelude::*;
 use serde_json::{Value, json};

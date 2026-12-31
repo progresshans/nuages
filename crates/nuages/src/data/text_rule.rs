@@ -10,7 +10,47 @@ type Check<T> = std::result::Result<T, &'static str>;
 pub enum TextFormat {
     Email,
     Slug,
+    /// Absolute HTTP(S) link with a host and no embedded credentials.
+    Url,
     Choices(&'static [(&'static str, &'static str)]),
+}
+
+// Check before optional trimming as well as after custom normalization.
+// Rust's is_control doesn't cover zero-width and bidi formatting marks.
+fn url_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' |
+            '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        )
+}
+
+// The URL parser normally repairs malformed web links (such as a single
+// slash) and removes empty credentials. Reject syntax violations instead
+// of silently interpreting them. Never replace the original spelling.
+fn web_url(value: &str) -> bool {
+    let Some((_, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.ends_with(':')
+        || value.chars().any(|c| c.is_whitespace() || url_control(c))
+    {
+        return false;
+    }
+    let violation = std::cell::Cell::new(false);
+    let parsed = url::Url::options()
+        .syntax_violation_callback(Some(&|_| violation.set(true)))
+        .parse(value);
+    let Ok(parsed) = parsed else { return false };
+    !violation.get()
+        && matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|host| {
+            let host = host.strip_suffix('.').unwrap_or(host);
+            !host.split('.').any(str::is_empty)
+        })
 }
 
 impl TextFormat {
@@ -18,6 +58,7 @@ impl TextFormat {
         match self {
             Self::Email if !crate::mail::valid_address(value) => Err("invalid_email"),
             Self::Slug if !crate::input::valid_slug(value) => Err("invalid_value"),
+            Self::Url if !web_url(value) => Err("invalid_url"),
             Self::Choices(entries) if !entries.iter().any(|(key, _)| *key == value) => {
                 Err("invalid_value")
             }
@@ -70,6 +111,9 @@ impl TextRule {
     }
 
     fn raw(self, text: &str) -> Check<()> {
+        if self.format == Some(TextFormat::Url) && text.chars().any(url_control) {
+            return Err("invalid_url");
+        }
         if text.contains('\0') {
             return Err("invalid_value");
         }

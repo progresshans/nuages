@@ -1,6 +1,6 @@
 //! An opt-in, per-application directory. It lists only registered admin
 //! surfaces and uses the same permission checks as the destination routes.
-use std::{collections::BTreeMap, pin::Pin, sync::Arc};
+use std::{any::TypeId, collections::BTreeMap, pin::Pin, sync::Arc};
 
 use axum::http::Method;
 use serde_json::{Value, json};
@@ -88,6 +88,9 @@ impl<M: Policy<Site>, Site: 'static> Entry for Resource<M, Site> {
 pub(crate) struct Sites {
     homes: BTreeMap<Root, (String, Option<PathKind>)>,
     entries: BTreeMap<Root, Vec<(&'static str, Arc<dyn Entry>)>>,
+    // Resolve after all modules have run so a parent may be registered first.
+    staff_columns: BTreeMap<TypeId, Vec<&'static str>>,
+    required_labels: Vec<(&'static str, TypeId, &'static str)>,
 }
 
 impl<M> Admin<M> {
@@ -149,6 +152,26 @@ impl Sites {
         let Some(admin) = &resource.admin else {
             return Ok(());
         };
+        if let Some(owner) = &resource.standalone {
+            self.staff_columns.insert(
+                owner.model,
+                M::FIELDS
+                    .iter()
+                    .filter(|f| {
+                        resource.readable(f)
+                            && (admin.columns.is_empty() || admin.columns.contains(f))
+                    })
+                    .map(|f| f.name)
+                    .collect(),
+            );
+            for reference in &owner.references {
+                self.required_labels.push((
+                    resource.name,
+                    reference.target,
+                    reference.path.label.name,
+                ));
+            }
+        }
         let root = M::SCOPE.map(M::field).transpose()?.and_then(|f| f.target);
         let group = admin.group.or_else(|| resource.namespace()).unwrap_or("");
         if admin.group.is_some() && group.trim().is_empty() {
@@ -165,6 +188,17 @@ impl Sites {
     }
 
     pub(crate) fn install(mut self, endpoints: &mut Vec<Endpoint>) -> Result<HomeLinks> {
+        for (owner, target, label) in self.required_labels {
+            if !self
+                .staff_columns
+                .get(&target)
+                .is_some_and(|columns| columns.contains(&label))
+            {
+                return Err(Error::Schema(format!(
+                    "{owner}: register the target staff editor with a visible {label} column"
+                )));
+            }
+        }
         let mut links = HomeLinks::new();
         for (root, (base, kind)) in self.homes {
             let entries = self.entries.remove(&root).ok_or_else(|| {

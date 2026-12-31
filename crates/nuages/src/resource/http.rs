@@ -460,7 +460,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .unwrap_or_else(|| M::FIELDS.iter().collect());
         columns
             .into_iter()
-            .filter(|f| self.readable(f) && public.permits(f))
+            .filter(|f| {
+                self.readable(f)
+                    && public.permits(f)
+                    && !self.references().iter().any(|r| r.path.via.name == f.name)
+            })
             .collect()
     }
 
@@ -533,6 +537,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if admin {
                 let config = self.admin.as_ref().ok_or(Error::Internal)?;
                 fields.extend(config.computed_fields(&self.rules, &record, model));
+                fields.extend(self.references().iter().map(|r| {
+                    let via = r.path.via;
+                    json!({"name":via.name, "label":via.label, "value":item.nested.get(via.name)})
+                }));
             } else {
                 fields.extend(self.rules.computed_texts().filter_map(|(name, label)| {
                     record
@@ -728,7 +736,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let member = self.member_snapshot(ctx, true).await?;
         let mut read = Read::open(ctx, member).await?;
         let db = read.connection();
-        let row = self.one(db, ctx.actor(), id).await?;
+        let mut row = self.one(db, ctx.actor(), id).await?;
+        self.related_labels(db, ctx.actor(), std::slice::from_mut(&mut row))
+            .await?;
         let mut layout = self.layout(ctx)?;
         self.present_detail(ctx, db, &row, true, &mut layout)
             .await?;
@@ -817,9 +827,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .await?;
             return ctx.json(value.into_json());
         }
-        let rows = self
+        let mut rows = self
             .listed(db, ctx.actor(), &query, &inputs, window, None)
             .await?;
+        if admin {
+            self.related_labels(db, ctx.actor(), &mut rows.items)
+                .await?;
+        }
         let mut layout = self.layout(ctx)?;
         #[cfg(feature = "images")]
         let covers = if self.has_cover() {
@@ -840,6 +854,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if admin {
             let config = self.admin.as_ref().ok_or(Error::Internal)?;
             headers.extend(config.computed_headers(&self.rules, &columns));
+            headers.extend(self.references().iter().map(|r| {
+                let via = r.path.via;
+                json!({"name":via.name,"label":via.label})
+            }));
         }
         layout["columns"] = headers.into();
         let flag = self.present_listing(ctx, admin, &mut layout);

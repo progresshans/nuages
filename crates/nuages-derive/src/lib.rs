@@ -112,7 +112,7 @@ pub fn queryset(model: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 /// Use a scalar newtype or a unit enum as a model field. Text wrappers
-/// accept `#[model_field(email)]` and `#[model_field(slug)]`; enum variants
+/// accept `#[model_field(email)]`, `#[model_field(slug)]`, or `#[model_field(url)]`. Enum variants
 /// can declare a stable wire `value` and a display `label`.
 #[proc_macro_derive(ModelField, attributes(model_field))]
 pub fn derive_field(input: TokenStream) -> TokenStream {
@@ -155,14 +155,16 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
         attr.parse_nested_meta(|meta| {
             match option_name(&meta, &mut seen)?.as_str() {
                 "trim" => trim = true,
-                "email" | "slug" => {
+                "email" | "slug" | "url" => {
                     if format.is_some() {
-                        return Err(meta.error("choose email or slug"));
+                        return Err(meta.error("choose one format: email, slug or url"));
                     }
                     format = Some(if meta.path.is_ident("email") {
                         quote!(.with_format(#rt::TextFormat::Email))
-                    } else {
+                    } else if meta.path.is_ident("slug") {
                         quote!(.with_format(#rt::TextFormat::Slug))
+                    } else {
+                        quote!(.with_format(#rt::TextFormat::Url))
                     });
                 }
                 "normalize" => {
@@ -185,7 +187,7 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
                         Some(meta.value()?.parse::<LitInt>()?.base10_parse::<usize>()?);
                 }
                 _ => return Err(meta.error(
-                    "expected email, slug, trim, normalize, validate, raw_max_len or canonical_input_max_len",
+                    "expected email, slug, url, trim, normalize, validate, raw_max_len or canonical_input_max_len",
                 )),
             }
             Ok(())

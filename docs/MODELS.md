@@ -2,6 +2,8 @@
 
 ## 모델에서 입력과 출력으로
 
+[자동 시각](MODEL_FIELDS.md) · [텍스트와 열거형](TEXT_FIELDS.md) · [생성과 수정 폼](MODEL_FORMS.md) · [작업별 응답](API.md#하나의-api에서-작업별-응답-선택하기) · [관리자](ADMIN.md)
+
 [C 단계](ROADMAP.md#지금)에서 모델 이름·저장 타입·기본값·NULL·관계·제약은 한 번 정의한다. 등록된 스키마는 입출력의 방향과 표현을 결정한다. 공통 외부 필드는 `fields`에 한 번 적고 read_only·write_only·create_only·update_only로 차이만 명시한다. 내부 조회에 read_all을 쓰는 선택과 고정된 외부 스키마를 구분한다. 추가 열이 기존 공개·수정 목록에 들어가지 않게 한다.
 
 | 사례 | 확인할 계약 |
@@ -82,7 +84,7 @@ let saved = atomic(async {
 
 `atomic` 또는 `cmd.run` 안에서 별도의 `app.transaction()`, `ctx.command()`, 연결을 다시 얻는 세션 작업 등을 시작하면 두 번째 연결을 기다리기 전에 차단한다. 기존 명시적 코드는 한 명령 안에서 끝내거나 이미 연 명령을 `run`으로 넘겨 모델 메서드로 작업한다. 별도로 생성한 태스크, 외부 I/O와 이미 열려 있는 독립 연결은 자동 롤백 대상에 포함되지 않는다.
 
-직접 조회에는 모델 등록·필수 범위·감사 제약이 똑같이 적용된다. 앱의 업무 권한은 계속 앱이 판단한다. 회원 자격과 변경, 감사, 재시도와 잠금이 한데 필요한 경우 기존 명시적 명령을 쓴다. 리소스에 등록한 모델은 `Product::all()`로 정책을 우회할 수 없다. [중첩과 취소 검사](../crates/nuages/tests/storage/query_flow/current.rs) · [작업자](../crates/nuages/tests/storage/tasks.rs)
+직접 조회에는 모델 등록·필수 범위·감사 제약이 똑같이 적용된다. 앱의 업무 권한은 계속 앱이 판단한다. 회원 자격과 변경, 감사, 재시도와 잠금이 한데 필요한 경우 기존 명시적 명령을 쓴다. `App::mount`로 보호한 모델은 `Product::all()`로 정책을 우회할 수 없다. [독립적인 HTTP·관리자 등록](ADMIN.md)은 일반 모델의 기존 업무 코드에 직접 접근을 유지한다. [중첩과 취소 검사](../crates/nuages/tests/storage/query_flow/current.rs) · [작업자](../crates/nuages/tests/storage/tasks.rs)
 
 ## 모델 선언 오류를 고칠 때
 
@@ -195,7 +197,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 
 `Model`을 다른 이름으로 가져올 수 있고 Cargo 의존성 별칭도 해석한다. [Tag 테스트](../crates/nuages/tests/storage/tag_app.rs)는 `Model as Record`로 가져온 매크로와 `#[model]`의 `crate = "cloud"` 옵션으로 직접 지정한 런타임 경로를 함께 사용한다.
 
-[`Transaction`](../crates/nuages/src/data/transaction.rs)의 직접 조회와 쓰기는 저장 전용 모델에 사용한다. 등록한 화면의 허용 범위로 조회하려면 [리소스 이름으로 조회](API.md#등록한-리소스를-보고서에서-읽기)한다. HTTP 리소스에 연결했거나 필수 감사를 선언한 모델은 중첩된 관계 존재 조건에서도 직접 조회할 수 없다. 게시판의 변경은 [권한과 감사를 적용하는 리소스 명령](../crates/nuages/src/resource/command.rs)을 거친다.
+[`Transaction`](../crates/nuages/src/data/transaction.rs)의 직접 조회와 쓰기는 직접 접근이 허용된 모델에 사용한다. 등록한 화면의 허용 범위로 조회하려면 [리소스 이름으로 조회](API.md#등록한-리소스를-보고서에서-읽기)한다. 보호 리소스에 연결했거나 필수 감사를 선언한 모델은 중첩된 관계 존재 조건에서도 직접 조회할 수 없다. 게시판의 변경은 [권한과 감사를 적용하는 리소스 명령](../crates/nuages/src/resource/command.rs)을 거친다.
 
 ## 2. 모델 키와 관계
 
@@ -645,7 +647,7 @@ report.commit().await?;
 
 | 출발점 | 입력한 키와 같은 길이로 받는 값 |
 | --- | --- |
-| `Product::get(&ids)`, `query.get(&ids)`, `tx.get_many(&query, &ids)` | `Vec<Option<Product>>`. 저장 전용 모델에 한한다. |
+| `Product::get(&ids)`, `query.get(&ids)`, `tx.get_many(&query, &ids)` | `Vec<Option<Product>>`. 직접 접근이 허용된 모델에 한한다. |
 | `query.select::<Card>().get(&ids)`, `Card::get(&ids)` | `Vec<Option<Card>>`. 저장 조회의 이름 있는 결과는 단일 참조와 컬렉션을 함께 읽을 수 있다. 내부 식별 키는 결과에 추가하지 않는다. |
 | `Product::with(\|p\| p.category).prefetch(\|p\| p.tags).get(&ids)` | 각 위치에서 미리 읽은 관계에 접근한다. 중복된 부모가 같은 자식 목록을 공유할 수 있다. |
 | `items.get(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |

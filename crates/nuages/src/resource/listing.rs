@@ -101,12 +101,27 @@ struct Controls<'a, M> {
     conditions: &'a [Condition<M>],
     filters: &'a [&'static Field],
     sortable: &'a [&'static Field],
+    related: &'a [super::standalone::Reference],
     custom: bool,
+}
+
+impl<M> Controls<'_, M> {
+    fn searches(&self) -> bool {
+        !self.search.is_empty() || !self.related.is_empty()
+    }
+    fn sorts(&self) -> bool {
+        !self.sortable.is_empty() || !self.related.is_empty()
+    }
+    fn reference(&self, name: &str) -> Option<&super::standalone::Reference> {
+        self.related.iter().find(|r| r.path.via.name == name)
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Inputs<'a> {
     required: Fields,
+    // Keep defaults distinct from an explicit sort or filter on the same field.
+    default_order: Fields,
     search: Option<(&'a str, Vec<Search>)>,
 }
 
@@ -130,12 +145,17 @@ impl Inputs<'_> {
         self.required.extend(fields);
     }
 
+    pub(super) fn clear_default_order(&mut self) {
+        self.default_order.clear();
+    }
+
     // The caller has already checked the actor's access to every input
     // (including sort and the actual search disjunction) before building SQL.
     pub(super) fn row_rule<M: Policy<Site>, Site>(&self) -> Option<super::RowAccess<M>> {
         let rule = super::mask::rule::<M, Site>()?;
         self.required
             .iter()
+            .chain(&self.default_order)
             .copied()
             .chain(
                 self.search
@@ -147,7 +167,12 @@ impl Inputs<'_> {
     }
 
     pub(super) fn permits<M: Model>(&self, row: &M, access: &FieldAccess<M>) -> bool {
-        if !self.required.iter().all(|f| access.permits(f)) {
+        if !self
+            .required
+            .iter()
+            .chain(&self.default_order)
+            .all(|f| access.permits(f))
+        {
             return false;
         }
         let Some((needle, fields)) = &self.search else {
@@ -227,13 +252,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let sortable = custom
             .filter(|c| !c.sortable.is_empty())
             .map_or(&self.listing.sortable, |c| &c.sortable);
+        let related = if admin { self.references() } else { &[] };
         Controls {
             search,
             conditions: custom.map_or(&[], |settings| settings.conditions.as_slice()),
             filters,
             sortable,
+            related,
             // Keep the compact search and yes/no form for existing sites.
             custom: custom.is_some_and(|c| !c.is_empty())
+                || !related.is_empty()
                 || search.len() > 1
                 || filters.len() > 1
                 || filters.iter().any(|f| f.kind != Kind::Bool || f.nullable)
@@ -266,14 +294,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn validate_list_keys(&self, admin: bool) -> Result<()> {
         let controls = self.controls(admin);
         let mut keys = BTreeSet::from(["page", "lang"]);
-        if !controls.search.is_empty() {
+        if controls.searches() {
             keys.insert("q");
         }
-        if !controls.sortable.is_empty() {
+        if controls.sorts() {
             keys.insert("sort");
         }
         if admin {
             keys.insert("result");
+        }
+        for reference in controls.related {
+            let key = reference.path.via.name;
+            if !keys.insert(key) || controls.sortable.iter().any(|f| self.rules.name(f) == key) {
+                return Err(Error::Schema(format!(
+                    "{}.{}: ambiguous staff label control",
+                    self.name, key
+                )));
+            }
         }
         for condition in controls.conditions {
             let key = condition.key;
@@ -316,6 +353,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             self.validate_controls(&admin.listing)?;
             let selected =
                 |field: &&Field| admin.columns.is_empty() || admin.columns.contains(field);
+            for field in self.controls(true).sortable {
+                if !selected(field) {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: sortable admin fields must be selected",
+                        self.name, field.name
+                    )));
+                }
+            }
             for condition in &admin.listing.conditions {
                 if condition.label.trim().is_empty()
                     || condition.fields.is_empty()
@@ -428,15 +473,40 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )));
         }
         for term in &self.order {
-            if term.is_related() || !self.list_scalar(term.field()) {
+            let field = term.field();
+            if term.is_related() || !self.list_scalar(field) {
                 return Err(Error::Schema(format!(
                     "{}.{}: list ordering requires a readable scalar",
-                    self.name,
-                    term.field().name
+                    self.name, field.name
+                )));
+            }
+            // Staff links already identify each row by key. All other
+            // registered sort terms must belong to the selected list.
+            if super::mask::declared::<M, Site>(field)
+                || !field.kind.is_key()
+                    && self.admin.as_ref().is_some_and(|admin| {
+                        !admin.columns.is_empty() && !admin.columns.contains(&field)
+                    })
+            {
+                return Err(Error::Schema(format!(
+                    "{}.{}: default list ordering requires a visible column",
+                    self.name, field.name
                 )));
             }
         }
         Ok(())
+    }
+
+    /// Explicit resource defaults are inputs just like a requested sort.
+    /// Declared masks were rejected at install. For an arbitrary callback,
+    /// check every term on each row before slicing. Do not promote an
+    /// internal fallback key to a caller-selected field.
+    pub(super) fn default_order_inputs(&self, inputs: &mut Inputs<'_>) {
+        if M::ROW_ACCESS.is_some() {
+            inputs
+                .default_order
+                .extend(self.order.iter().map(|term| term.field()));
+        }
     }
 
     /// A caller's selection replaces the registered defaults. As with filters,
@@ -487,7 +557,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
     ) -> Result<(QuerySet<M>, Inputs<'a>)> {
         let criteria = self.criteria(&ctx.query, admin, Some(ctx))?;
-        let mut query = self.query_with_order(ctx.actor(), criteria.order.as_slice())?;
+        // Only the registered staff label selector can produce a related
+        // order here. Regular resource queries still require local keys.
+        let mut query = match criteria.order {
+            Some(term) if term.is_related() => self.query(ctx.actor())?.order_by_expr(term),
+            _ => self.query_with_order(ctx.actor(), criteria.order.as_slice())?,
+        };
         for filter in criteria.filters {
             query = query.filter_expr(filter);
         }
@@ -513,48 +588,68 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut filters = Vec::new();
         let mut inputs = Inputs::default();
         let mut order = None;
-        if !controls.sortable.is_empty()
+        if controls.sorts()
             && let Some(value) = values
                 .get("sort")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
         {
             let name = value.strip_prefix('-').unwrap_or(value);
-            let field = controls
-                .sortable
-                .iter()
-                .copied()
-                .find(|f| self.rules.name(f) == name)
-                .ok_or(Error::Invalid("unsupported sort column"))?;
-            order = Some(Order::new(field, value.starts_with('-'))?);
-            inputs.required.push(field);
+            if let Some(reference) = controls.reference(name) {
+                order = Some(reference.path.order(value.starts_with('-'))?);
+            } else {
+                let field = controls
+                    .sortable
+                    .iter()
+                    .copied()
+                    .find(|f| self.rules.name(f) == name)
+                    .ok_or(Error::Invalid("unsupported sort column"))?;
+                order = Some(Order::new(field, value.starts_with('-'))?);
+                inputs.required.push(field);
+            }
         }
         for (key, value) in values {
             let raw = value.as_str().ok_or(Error::Invalid("query value"))?;
             match key.as_str() {
                 "page" => {}
                 "result" if admin => {}
-                "sort" if !controls.sortable.is_empty() => {}
-                "q" if !controls.search.is_empty() => {
+                "sort" if controls.sorts() => {}
+                "q" if controls.searches() => {
                     let fields: Vec<_> = controls
                         .search
                         .iter()
                         .copied()
                         .filter(|s| s.allowed(request, &access))
                         .collect();
-                    if fields.is_empty() {
+                    if fields.is_empty() && controls.related.is_empty() {
                         return Err(Error::Forbidden);
                     }
                     if !raw.is_empty() {
-                        let mut predicate = fields[0].filter::<M, Site>(raw)?;
-                        for search in &fields[1..] {
-                            predicate = predicate.or(search.filter::<M, Site>(raw)?);
+                        let mut terms = fields
+                            .iter()
+                            .map(|search| search.filter::<M, Site>(raw))
+                            .chain(controls.related.iter().map(|r| r.path.search(raw)));
+                        let mut predicate = terms.next().ok_or(Error::Forbidden)??;
+                        for term in terms {
+                            predicate = predicate.or(term?);
                         }
                         filters.push(predicate);
                         inputs.search = Some((raw, fields));
                     }
                 }
                 key => {
+                    let blank = key.strip_suffix(":blank");
+                    let name = blank.unwrap_or(key);
+                    if let Some(reference) = controls.reference(name) {
+                        let mut label = reference.path.label.clone();
+                        label.nullable = reference.path.nullable();
+                        if let Some(value) =
+                            filter_value(values, &label, name, blank.is_some(), raw)?
+                        {
+                            filters.push(reference.path.exact(value)?);
+                        }
+                        continue;
+                    }
                     if let Some(condition) = controls.conditions.iter().find(|c| c.key == key) {
                         if !condition.allowed(request, &access) {
                             return Err(Error::Forbidden);
@@ -565,8 +660,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         }
                         continue;
                     }
-                    let blank = key.strip_suffix(":blank");
-                    let name = blank.unwrap_or(key);
                     let field = controls
                         .filters
                         .iter()
@@ -586,6 +679,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                 }
             }
+        }
+        if order.is_none() {
+            self.default_order_inputs(&mut inputs);
         }
         if let Some(guard) = super::mask::visibility::<M, Site>(&inputs.required) {
             filters.push(guard);
@@ -618,14 +714,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .filter(|s| s.allowed(Some(ctx), &access))
             .collect::<Vec<_>>();
         let filters = visible(controls.filters);
-        let sortable = visible(controls.sortable);
+        let mut sortable = visible(controls.sortable);
+        sortable.extend(controls.related.iter().map(|r| r.path.via));
         let flag = filters
             .iter()
             .copied()
             .find(|f| self.presentation.is_status(f))
             .or_else(|| filters.iter().copied().find(|f| f.kind == Kind::Bool));
-        layout["searchable"] = (!search.is_empty()).into();
-        layout["search_name"] = json!(search.first().map(|s| self.rules.name(s.field)));
+        layout["searchable"] = (!search.is_empty() || !controls.related.is_empty()).into();
+        layout["search_name"] = json!(
+            search
+                .first()
+                .map(|s| self.rules.name(s.field))
+                .or_else(|| controls.related.first().map(|r| r.path.via.name))
+        );
         layout["filter_name"] = json!(flag.map(|f| self.rules.name(f)));
         layout["q"] = ctx.query.get("q").cloned().unwrap_or_default();
         if let Some(flag) = flag {
@@ -669,6 +771,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         filters.extend(controls.conditions.iter().filter(|c| c.allowed(Some(ctx), &access)).map(|c| {
             json!({"name":c.key, "key":c.key, "label":c.label, "kind":"condition", "value":ctx.query.get(c.key)})
         }));
+        filters.extend(controls.related.iter().map(|r| {
+            let f = r.path.via;
+            let key = format!("{}:blank", f.name);
+            json!({
+                "name": f.name, "key": f.name, "label": f.label,
+                "kind": "text", "value": ctx.query.get(f.name),
+                "nullable": r.path.nullable(), "blank_name":key, "blank":ctx.query.get(&key)
+            })
+        }));
         let sort = ctx.query.get("sort").and_then(Value::as_str).unwrap_or("");
         if let Some(columns) = layout["columns"].as_array_mut() {
             for column in columns {
@@ -706,7 +817,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let mut field = descriptor(&s.field);
                 if s.exact { field["exact"] = true.into(); }
                 field
-            }).collect::<Vec<_>>(),
+            }).chain(controls.related.iter().map(|r| descriptor(&r.path.via))).collect::<Vec<_>>(),
             "filters":filters,
             "sortable":sortable.iter().map(descriptor).collect::<Vec<_>>(),
             "sort":sort, "active":active,

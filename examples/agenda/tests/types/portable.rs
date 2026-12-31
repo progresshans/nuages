@@ -483,9 +483,12 @@ async fn exercise(url: Option<String>) -> Result<()> {
     let existing = profile_signup::before(&app, &mut c, password).await?;
     app.close().await;
 
-    // Only the signup contract changes. Reopen the same database with the
-    // optional CLI configuration and the same installed resources.
-    let updated = current(agenda::app().accounts(agenda::accounts_with_profile()))?;
+    // Opt in to the signup profile and, on HTML builds, the reconciliation
+    // desk. Both features must reuse the installed tables and audit ledger.
+    let updated = agenda::app().accounts(agenda::accounts_with_profile());
+    #[cfg(feature = "html")]
+    let updated = updated.admin(agenda::admission_desk);
+    let updated = current(updated)?;
     assert!(updated.migrations().make()?.is_none());
     updated.migration_command("apply").await?;
     let reopened = updated.start().await?;

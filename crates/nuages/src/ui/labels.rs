@@ -488,6 +488,10 @@ fn text(key: &str, english: bool) -> &str {
         "too_many_rows" => ("작성한 행이 너무 많습니다.", "Remove one or more rows."),
         "too_small" => ("최솟값보다 작습니다.", "This value is below the minimum."),
         "invalid_type" | "invalid_value" => ("올바른 값을 입력하세요.", "Enter a valid value."),
+        "invalid_url" => (
+            "호스트가 있는 HTTP 또는 HTTPS 주소를 입력하세요.",
+            "Enter an HTTP or HTTPS URL with a host.",
+        ),
         "unknown_field" => ("허용되지 않은 항목입니다.", "This field is not accepted."),
         "invalid_version" => (
             "최신 버전을 확인하고 다시 시도하세요.",

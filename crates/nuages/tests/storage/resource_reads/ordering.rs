@@ -25,6 +25,19 @@ impl Policy for Entry {
     }
 }
 
+struct Restricted;
+
+impl Policy<Restricted> for Entry {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|entry, _, fields| {
+        if entry.title == "C" {
+            fields.hide(Entry::POSITION);
+        }
+    });
+}
+
 schema!(Headline for Entry, fields(id, title), read_only);
 
 #[tokio::test]
@@ -97,6 +110,47 @@ async fn existing_rows_inherit_order_until_the_resource_or_request_replaces_it()
     assert!(end.next.is_none());
     tx.commit().await?;
     app.close().await;
+
+    // Keep one policy site per model. Reopen the same rows with an
+    // actor-dependent mask and a configured order that uses that field.
+    let protected = App::new("Schedule")
+        .resource(
+            Resource::<Entry, Restricted>::new()
+                .name("orders.restricted")
+                .api("/restricted/")
+                .read_only()
+                .order_by(|e| e.position.asc()),
+        )
+        .project(root.path())?;
+    assert!(protected.migrations().make()?.is_none());
+    let app = protected.start().await?;
+    let mut client = app.client();
+    let detail = client
+        .get("/restricted/1/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(detail, json!({"id":"1","title":"C"}));
+    let mut tx = app.snapshot().await?;
+    let mut restricted = tx.resource_for::<Entry, Restricted>("orders.restricted")?;
+    let id = Key::<Entry>::new(1)?;
+    assert_eq!(restricted.count().await?, 2);
+    assert_eq!(restricted.get(id).await?, detail);
+    assert_eq!(
+        restricted.get([id, Key::new(42)?, id]).await?,
+        [Some(detail.clone()), None, Some(detail)]
+    );
+    // Explicit inputs still restrict the same keys, even if the column
+    // happens to be the list's registered sort key too.
+    let mut sorted = restricted.branch().order_by(|e| e.position.asc());
+    assert!(matches!(sorted.get(id).await, Err(Error::NotFound)));
+    assert_eq!(sorted.get_many(&[id]).await?, [None]);
+    let mut matching = restricted.branch().filter(|e| e.position.eq(Some(1)));
+    assert!(matches!(matching.get(id).await, Err(Error::NotFound)));
+    assert_eq!(matching.get([id]).await?, [None]);
+    assert_eq!(restricted.count().await?, 2);
+    tx.commit().await?;
+    app.close().await;
     Ok(())
 }
 
@@ -128,6 +182,15 @@ fn hidden_model_order_needs_an_explicit_public_replacement() -> Result<()> {
         App::new("Schedule").resource(masked()).project(dir.path()),
         Err(Error::Schema(reason)) if reason.contains("priority")
     ));
+    for declared in [
+        masked().order_by(|item| item.priority),
+        masked().order_by(|item| (item.visible, item.priority.asc())),
+    ] {
+        assert!(matches!(
+            App::new("Schedule").resource(declared).project(dir.path()),
+            Err(Error::Schema(reason)) if reason.contains("priority")
+        ));
+    }
     App::new("Schedule")
         .resource(masked().order_by(|item| item.id))
         .project(dir.path())?;

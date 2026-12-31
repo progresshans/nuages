@@ -39,6 +39,69 @@ fn gate(talk: &str) -> String {
     format!("/api/talks/{talk}/admissions/")
 }
 
+#[cfg(feature = "html")]
+async fn reconciliation(
+    app: &Application,
+    desk: &mut Client,
+    receipt: &Value,
+    report: &str,
+) -> Result<()> {
+    async fn screen(client: &mut Client, path: &str) -> Result<String> {
+        let response = client.get(path).await?.expect_status(200);
+        Ok(response.text()?.replace("&#x2f;", "/"))
+    }
+    const GROUP: &str = "admission_readers";
+    const LIST: &str = "/admin/admissions/";
+    let detail = format!("{LIST}{}/", receipt["id"].as_str().unwrap());
+    let history = format!("{detail}history/");
+    let search = format!("{LIST}?q=pen");
+    let filtered = format!("{LIST}?talk=Opening");
+    let sorted = format!("{LIST}?sort=talk");
+    let user = app.test_user("counter_reader").await?;
+    let auth = app.auth()?;
+    auth.provision_staff(user.id(), GROUP, "agenda.Admission.view")
+        .await?;
+    let mut missing_talk = user.login().await?;
+    // Neither the scanner role nor admission access alone can infer titles
+    // through the directory, a guessed URL, or query controls.
+    for client in [desk, &mut missing_talk] {
+        assert!(!screen(client, "/admin/").await?.contains(LIST));
+        for path in [LIST, &detail, &history, &search, &filtered, &sorted] {
+            client.get(path).await?.expect_status(403);
+        }
+    }
+
+    auth.set_permission(GROUP, "agenda.Talk.view", true).await?;
+    let mut reader = user.login().await?;
+    assert!(screen(&mut reader, "/admin/").await?.contains(LIST));
+    reader.get(report).await?.expect_status(403);
+    let html = screen(&mut reader, &sorted).await?;
+    assert!(html.find("Duet").unwrap() < html.find("Opening").unwrap());
+    assert!(!html.contains("badge") && !html.contains("returning"));
+    for path in [&detail, &search, &filtered] {
+        let html = screen(&mut reader, path).await?;
+        assert!(html.contains("Opening") && html.contains("19.99"));
+        assert!(!html.contains("Duet") && !html.contains("Other talk"));
+        assert!(!html.contains("badge") && !html.contains("returning"));
+    }
+    let changes = screen(&mut reader, &history).await?;
+    assert!(!changes.contains("badge") && !changes.contains("returning"));
+    let by_badge = screen(&mut reader, &format!("{LIST}?q=returning")).await?;
+    assert!(!by_badge.contains(&detail) && !by_badge.contains("19.99"));
+    for key in ["badge=returning", "sort=badge", "talk:blank=null"] {
+        reader
+            .get(&format!("{LIST}?{key}"))
+            .await?
+            .expect_status(400);
+    }
+    // Read-only registration installs no editor, even for a direct request.
+    reader
+        .get(&format!("{detail}change/"))
+        .await?
+        .expect_status(404);
+    Ok(())
+}
+
 async fn directory(
     app: &Application,
     desk: &mut Client,
@@ -381,6 +444,8 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
         .filter(|n| n.resource == "agenda.Admission")
         .collect();
     assert_eq!(sales.len(), 4);
+    #[cfg(feature = "html")]
+    reconciliation(app, &mut desk, &first, &report).await?;
     for receipt in [first, encore, winner, independent] {
         let id = receipt["id"].as_str().unwrap();
         assert_eq!(

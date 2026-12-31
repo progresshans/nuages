@@ -72,10 +72,15 @@ pub(super) fn validate<M: Policy<Site>, Site>() -> Result<()> {
 /// Can this column vary by record? Typed projections must never disclose
 /// a conditionally hidden value, regardless of how the input was filtered.
 pub(super) fn affects<M: Policy<Site>, Site>(field: &Field) -> bool {
-    M::ROW_ACCESS.is_some()
-        || M::FIELD_MASKS
-            .iter()
-            .any(|mask| mask.field.name == field.name)
+    M::ROW_ACCESS.is_some() || declared::<M, Site>(field)
+}
+
+/// These masks identify the affected column at registration. A general
+/// ROW_ACCESS callback, in contrast, may depend on the row and actor.
+pub(super) fn declared<M: Policy<Site>, Site>(field: &Field) -> bool {
+    M::FIELD_MASKS
+        .iter()
+        .any(|mask| mask.field.name == field.name)
 }
 
 /// Whether a required input can still disappear after [visibility].

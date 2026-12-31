@@ -578,7 +578,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     fn admin_allows(&self, actor: Option<&Actor>) -> bool {
-        self.admin.is_some() && actor.is_some_and(|a| a.is_staff() && M::can_admin(a))
+        self.admin.is_some()
+            && actor.is_some_and(|a| {
+                a.is_staff()
+                    && M::can_admin(a)
+                    && self
+                        .references()
+                        .iter()
+                        .all(|reference| (reference.allowed)(a))
+            })
     }
 
     fn admin_writable(&self) -> bool {
