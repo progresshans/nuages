@@ -110,6 +110,7 @@ struct Options {
     label: Option<&'static str>,
     group: Option<&'static str>,
     columns: Fields,
+    list_edit: Fields,
     search: Fields,
     filters: Fields,
     sortable: Fields,
@@ -227,6 +228,13 @@ impl<M: Model + HasColumns> AdminRegistration<'_, M> {
         self
     }
 
+    /// Edit one or more visible scalar columns on selected rows. The model
+    /// must expose a revision. The batch and its history commit together.
+    pub fn list_edit<S: Selection<M>>(self, select: impl FnOnce(&M::Columns) -> S) -> Self {
+        select(M::cols()).declared_fields(&mut self.options.list_edit);
+        self
+    }
+
     /// Search readable local text columns.
     pub fn search<S: Selection<M>>(self, select: impl FnOnce(&M::Columns) -> S) -> Self {
         select(M::cols()).declared_fields(&mut self.options.search);
@@ -287,6 +295,7 @@ where
         admin.history_names = options.history_names;
         admin.read_only = options.read_only;
         admin.columns = fields(options.columns)?;
+        admin.list_edit = fields(options.list_edit)?;
         admin.listing.editor_columns(
             fields(options.search)?,
             fields(options.filters)?,

@@ -167,6 +167,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         };
         if admin.list_edit.is_empty()
             || !self.manages(Some(actor))
+            || (self.standalone.is_some() && !actor.can_model::<M>(super::Permission::Change))
             || row.is_some_and(|row| !row.allows(actor, Action::Edit))
         {
             return false;
