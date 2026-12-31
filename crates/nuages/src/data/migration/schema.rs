@@ -226,6 +226,16 @@ struct Definition {
 }
 
 impl Table {
+    /// Only a generated integer identity owns a sequence or AUTO_INCREMENT.
+    /// A tuple member named id never supplies a counter.
+    pub(super) fn generated_integer_id(&self) -> bool {
+        self.primary.is_empty() && self.columns.iter().any(|c| c.kind == Kind::Key)
+    }
+
+    pub(super) fn primary_member(&self, name: &str) -> bool {
+        self.primary.iter().any(|column| column == name)
+    }
+
     // A payload/key component named id is still not a scalar object ID.
     // Diagnose operations with an ObjectId cursor before constructing SQL.
     pub(super) fn scalar_id(&self) -> Result<&Column> {

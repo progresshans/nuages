@@ -9,7 +9,6 @@ use super::{
     Catalog, Dialect, Error, MySqlConnection, Plan, Result, acquire, catalog, ident, inspect,
     next_key, record_applied, release, verify_references,
 };
-use crate::data::Kind;
 use futures_util::TryStreamExt;
 use sqlx::{AssertSqlSafe, Connection};
 
@@ -156,7 +155,7 @@ async fn validate(
     let labels = baseline::models(schema);
     let checked = baseline::rows(Historical::mysql(conn, schema, &labels), schema).await?;
     for table in schema.models.values() {
-        if table.column("id")?.kind == Kind::Key {
+        if table.generated_integer_id() {
             checked.verify_next(&table.name, Some(next_key(conn, &table.name).await?))?;
         }
         for condition in &table.checks {

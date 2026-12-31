@@ -32,7 +32,12 @@ struct Before {
 }
 
 #[derive(Model)]
-#[model(name = "rack.Slot", table = "rack_slot", primary_key(zone, number))]
+#[model(
+    name = "rack.Slot",
+    table = "rack_slot",
+    primary_key(zone, number),
+    index(units)
+)]
 struct Slot {
     #[column(min = 1, db_column = "slot_no")]
     number: i64,

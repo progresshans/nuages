@@ -5,7 +5,6 @@ use super::super::{
     baseline::{self, Checked},
 };
 use super::{CREATE_HISTORY, Error, History, Result, ident, verify_references};
-use crate::data::Kind;
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 
 impl History {
@@ -56,7 +55,7 @@ impl History {
                     table.name
                 )));
             }
-            if table.column("id")?.kind == Kind::Key {
+            if table.generated_integer_id() {
                 let counters: Vec<(String, String, Option<i64>)> = sqlx::query_as(
                     "SELECT name, typeof(seq), seq FROM main.sqlite_sequence WHERE name=? COLLATE NOCASE",
                 )
