@@ -92,3 +92,36 @@ pub fn expand(
         left: #left, right: #right, operator: #rt::GeneratedOperator::#operator
     })))
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reject_ambiguous_sources_and_input_controls() {
+        let declaration = |options: &str| {
+            let source = format!(
+                r#"#[model(name="shop.Line",table="shop_line",crate="nuages")]
+                    struct Line {{
+                        id: Key<Self>, units: i64, day: Date,
+                        #[column(generated = units + 1)] first: i64,
+                        #[column(generated = {options})] total: i64,
+                    }}"#
+            );
+            crate::expand(syn::parse_str(&source).unwrap())
+        };
+        assert!(declaration("units * 4").is_ok());
+        for value in [
+            "units * first",
+            "units * total",
+            "units * unknown",
+            "units / 2",
+            "units + 1, default = 3",
+            "units + 1, default_fn = choose",
+            "units + 1, db_default = now()",
+            "units + 1, unique_for_date = day",
+            "units + 1, editable = true",
+            "units + 1, validate = check",
+        ] {
+            assert!(declaration(value).is_err(), "{value}");
+        }
+    }
+}
