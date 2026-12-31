@@ -2,6 +2,75 @@
 
 [권한 설정](SECURITY.md#직원별-권한을-지정하는-방법) · [리소스와 스키마](API.md) · [기존 앱 이전](UPGRADING.md)
 
+## 한 줄로 직원용 편집기 등록
+
+일반 저장 모델에는 전용 `Policy` 구현과 공개 스키마 없이도 관리자 페이지를 붙일 수 있다.
+
+```rust
+// library/admin.rs
+use nuages::prelude::*;
+use super::models::Book;
+
+pub fn register(site: &mut AdminSite) {
+    site.register::<Book>();
+}
+```
+
+```rust
+// library/models.rs
+use nuages::prelude::*;
+
+#[derive(Model)]
+#[model(name = "library.Book", table = "library_book")]
+pub struct Book {
+    pub id: Key<Self>,
+    #[column(max_len = 128)]
+    pub title: String,
+    #[column(private)]
+    pub internal_note: Option<String>,
+}
+```
+
+```rust
+App::new("Library")
+    .accounts(Accounts::username())
+    .admin_site("/admin/")
+    .admin(library::admin::register)
+```
+
+`library.Book`은 기본적으로 `/admin/library/book/`에서 편집한다. 등록 순서에 관계없이 모델은 한 번만 저장 이력에 들어간다. 공개 HTML과 JSON 경로는 생성하지 않는다. `App::admin_site`는 직원용 디렉터리와 권한 관리 화면의 주소를 설정한다. 모델별 편집 경로는 `.at(...)`으로 바꿀 수 있다.
+
+기본 편집기는 모델의 외부 스키마를 바꾸지 않는다. 명시한 `#[schema(fields(...))]`가 있으면 해당 열의 읽기·입력 방향을 따른다. 스키마가 없으면 일반 값 열을 추론하며, 비공개 열·관계·JSON 문서는 자동 선택에서 빠진다. 키·버전·작업자 열은 일반 입력으로 받지 않는다. 새 일반 열은 자동 선택 대상이므로 민감 정보는 반드시 `#[column(private)]`로 표시한다. 필수 값을 안전하게 받을 수 없으면 자동 추가를 거부한다. 저장 모델의 원래 키, 타입, 제약, 기본값과 디코더를 재사용한다.
+
+### 목록 조정
+
+```rust
+site.register::<Book>()
+    .at("/desk/books/")
+    .label("도서")
+    .group("도서관")
+    .list(|b| (b.id, b.title))
+    .search(|b| b.title)
+    .sortable(|b| b.title)
+    .page_size(50);
+```
+
+`.filter_by(...)`로 정확히 일치하는 값을 고를 수 있다. `.read_only()`는 직원에게 변경 권한이 있어도 해당 등록의 쓰기를 닫는다. 목록·검색·정렬·필터에 비공개 열을 지정하면 앱 구성 시 오류를 낸다.
+
+### 권한과 변경 이력
+
+직원 자격과 모델 작업 권한은 따로 부여한다. 직원 등록만으로는 모델에 접근할 수 없다. 예를 들어 기존 직원에게 조회와 수정만 허용하려면 다음을 실행한다.
+
+```rust
+auth.set_model_permissions::<Book>(
+    staff_id, &[Permission::View, Permission::Change]
+).await?;
+```
+
+일반 그룹과 직원별 직접 권한을 함께 적용한다. 생성·수정·삭제 이력에는 작업자, 시간, 대상 키, 작업, 변경된 필드 이름 등을 기록하며 변경 전후의 본문은 저장하지 않는다. 이력 화면에 작업자의 현재 공개 이름이 필요하면 `.history_with_names()`를 사용한다. 신뢰된 관리 코드에서 `app.audit_key::<Book>(Book::ADMIN_RESOURCE, id)`로 삭제 후의 이력도 조회할 수 있다.
+
+이 편집기는 모델별 직원 권한을 적용하며 공개 API에 정의한 행 범위를 상속하지 않는다. 기존 `.mount(...)`가 보호한 모델에는 그 리소스의 `.admin(...)`을 사용한다. 독립 관리자를 함께 등록해 기존 정책을 우회하는 구성은 등록 순서와 관계없이 거부한다. 조직이 필수인 모델에는 `.membership(...)`을 지정한 리소스와 조직별 사이트를 사용한다. 기존 맞춤 편집과 업무 전이는 그대로 유지할 수 있다. [등록·권한·이력·UUID 검증](../crates/nuages/tests/storage/admin/standalone.rs)
+
 ## 모델을 유지하면서 HTTP 경로 추가
 
 같은 모델에 여러 조회 경로가 있을 수 있다. 저장소에 접근하는 업무 코드와 사용자의 요청을 처리하는 경로를 구분한다.

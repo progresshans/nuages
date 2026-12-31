@@ -123,12 +123,13 @@ impl Auth {
     /// Replace the direct permissions of one staff member for a model.
     /// Group grants are independent. An empty slice revokes direct access.
     /// The operation never promotes an account to staff.
-    pub async fn set_model_permissions<M: Policy>(
+    pub async fn set_model_permissions<M: crate::data::Model>(
         &self,
         id: i64,
         grants: &[Permission],
     ) -> Result<()> {
-        self.set_model_permissions_for::<M, ()>(id, grants).await
+        self.check_staff_policy::<M, ()>()?;
+        self.assign_model(id, M::NAME, grants, None).await
     }
 
     /// Apply direct grants using the policy marker selected by this host.

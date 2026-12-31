@@ -153,6 +153,10 @@ impl ProductQueries {
     pub(super) fn low_inventory(self) -> Self {
         self.filter_expr(low_stock())
     }
+
+    pub(super) fn low_stock_lines(self) -> Selected<Product, StockLine> {
+        self.low_inventory().select::<StockLine>()
+    }
 }
 
 fn deficit(count: i64, threshold: i64) -> String {
@@ -244,12 +248,7 @@ pub(super) fn stock() -> Resource<Product> {
             Response::json_attachment("thresholds.json", totals)
         })
         .admin_page("low-csv", "재고 부족 CSV", |view| async move {
-            let stock = view
-                .objects()
-                .select::<StockLine>()
-                .low_inventory()
-                .page(view.page()?)
-                .await?;
+            let stock = view.objects().low_stock_lines().page(view.page()?).await?;
             // Stream only the projected page. A slow reader does not keep
             // the membership check or its database snapshot open.
             let rows = stock.items.into_iter().map(|line| {

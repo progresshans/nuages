@@ -33,6 +33,12 @@ impl<M> Default for Settings<M> {
 }
 
 impl<M> Settings<M> {
+    pub(super) fn editor_columns(&mut self, search: Fields, filters: Fields, sortable: Fields) {
+        self.search.extend(search.into_iter().map(Search::contains));
+        self.filters.extend(filters);
+        self.sortable.extend(sortable);
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.search.is_empty()
             && self.filters.is_empty()

@@ -5,6 +5,7 @@ mod editorial;
 mod fields;
 mod pages;
 mod staff;
+mod standalone;
 const ACCEPT: Action = Action::named("clinic.accept");
 const REOPEN: Action = Action::named("clinic.reopen");
 use nuages::{Client, prelude::*};

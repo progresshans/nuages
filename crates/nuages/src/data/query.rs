@@ -559,6 +559,52 @@ pub use page::Page;
 /// let limited = Product::scarce(2).order_by(|p| p.stock);
 /// ```
 ///
+/// A typed selection keeps the source, including an authorized request.
+/// Shared reductions delegate to that source's aggregate checks. Only an
+/// unprojected model query can execute a model-specific async method.
+///
+/// ```no_run
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// #[schema(fields(id, stock))]
+/// struct Product { id: Key<Self>, stock: i64 }
+/// projection!(Card for Product { stock });
+/// #[queryset(Product)]
+/// impl ProductQueries {
+///     fn cards(self) -> Selected<Product, Card> {
+///         self.select::<Card>()
+///     }
+///     #[aggregate]
+///     async fn total_stock(self) -> Result<i64> {
+///         Ok(self.aggregate(|p| p.stock.sum()).await?.unwrap_or(0))
+///     }
+///     async fn least(self) -> Result<Option<Product>> {
+///         self.order_by(|p| p.stock.asc()).first().await
+///     }
+/// }
+/// async fn example(mut stock: impl ReadScope<Product>) -> Result<()> {
+///     let page = stock.branch().cards().page(1).await?;
+///     let total = stock.total_stock().await?;
+///     let first = Product::filter(|p| p.stock.gt(0)).least().await?;
+///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Item", table = "shop_item")]
+/// struct Item { id: Key<Self> }
+/// #[queryset(Item)]
+/// impl ItemQueries {
+///     async fn raw_row(self) -> Result<Option<Item>> { self.first().await }
+/// }
+/// async fn forbidden(scope: impl ReadScope<Item>) -> Result<Option<Item>> {
+///     scope.raw_row().await
+/// }
+/// ```
+///
 /// Built-in names are reserved because a by-value method can hide a
 /// borrowed read, even on a generic [crate::ReadScope]. The declaration
 /// itself is rejected before a caller can accidentally change the query.
