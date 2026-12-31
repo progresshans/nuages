@@ -149,7 +149,13 @@ async fn correct_byline(
         .await?
         .expect_status(403);
     editor
-        .post_form(&change, &[("name", "Robin Jones")])
+        .post_form(&change, &[("name", " 　")])
+        .await?
+        .expect_status(422);
+    assert_eq!(reader.get(AUTHORS).await?.json()?["items"], json!([credit]));
+    assert!(app.audit("admin.library.Author", author).await?.is_empty());
+    editor
+        .post_form(&change, &[("name", "　Robin Jones  ")])
         .await?
         .expect_status(303);
 
@@ -160,6 +166,15 @@ async fn correct_byline(
         reader.get(AUTHORS).await?.json()?["items"],
         json!([updated])
     );
+    // Retrying the original connection compares the service input with the
+    // editor's stored byline. A padded name must not create a false conflict.
+    let replay = librarian
+        .post_json(AUTHORS, json!({"code":"R-1","name":" Robin Jones　"}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(replay, updated);
+    assert_eq!(app.audit("library.Credit", key(credit)).await?.len(), 1);
     let private = librarian.get("/api/books/2/authors/").await?.json()?;
     assert_eq!(private["items"][0]["name"], "Robin Jones");
     assert_eq!(private["items"][0]["author_id"], credit["author_id"]);

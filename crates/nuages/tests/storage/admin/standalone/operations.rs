@@ -111,7 +111,8 @@ async fn standalone_editors_keep_foreign_key_actions_and_hide_unavailable_inputs
         .accounts(Accounts::username())
         .admin(|site| {
             site.register::<Page>();
-            site.register::<Link>();
+            site.register::<Link>()
+                .field(Link::LABEL, FieldOptions::new().trim());
         })
         .test()
         .await?;
@@ -125,7 +126,7 @@ async fn standalone_editors_keep_foreign_key_actions_and_hide_unavailable_inputs
         .scope(Link::create([
             Link::OWNER.set(Ref::new(owner.id)),
             Link::DESTINATION.set(Some(Ref::new(dest.id))),
-            Link::LABEL.set("More".into()),
+            Link::LABEL.set("  More  ".into()),
             Link::SECRET.set("sensitive".into()),
         ]))
         .await?;
@@ -142,7 +143,8 @@ async fn standalone_editors_keep_foreign_key_actions_and_hide_unavailable_inputs
         .expect_status(403);
     let path = format!("/admin/catalog/link/{}/change/", link.id);
     let response = editor.get(&path).await?.expect_status(200);
-    assert!(response.text()?.contains("More"));
+    assert!(response.text()?.contains("  More  "));
+    assert_eq!(app.scope(Link::get(link.id)).await?.label, "  More  ");
     assert!(!response.text()?.contains("sensitive"));
     assert!(!response.text()?.contains("name=\"owner_id\""));
     editor
@@ -150,7 +152,7 @@ async fn standalone_editors_keep_foreign_key_actions_and_hide_unavailable_inputs
         .await?
         .expect_status(403);
     editor
-        .post_form(&path, &[("label", "Changed")])
+        .post_form(&path, &[("label", "  Changed  ")])
         .await?
         .expect_status(303);
     app.scope(Page::delete(dest.id, None)).await?;

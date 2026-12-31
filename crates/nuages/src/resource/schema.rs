@@ -217,8 +217,10 @@ impl<M> Schema<M> {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn field<T>(mut self, column: Column<M, T>, options: FieldOptions) -> Self {
-        let field = column.field();
+    pub fn field<T>(self, column: Column<M, T>, options: FieldOptions) -> Self {
+        self.refine(column.field(), options)
+    }
+    pub(super) fn refine(mut self, field: &'static Field, options: FieldOptions) -> Self {
         if self
             .rules
             .columns

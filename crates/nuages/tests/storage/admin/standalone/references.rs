@@ -189,6 +189,11 @@ fn a_related_column_requires_a_visible_reference_and_target_editor() -> Result<(
         }),
         registered().admin(|site| {
             site.register::<Product>()
+                .field(Product::CATEGORY, FieldOptions::new().alias("raw_key"))
+                .related(|p| p.category.name);
+        }),
+        registered().admin(|site| {
+            site.register::<Product>()
                 .related(|p| p.category.name)
                 .related(|p| p.category.name);
         }),
