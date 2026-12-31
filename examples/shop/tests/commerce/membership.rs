@@ -47,6 +47,26 @@ pub(super) async fn other_organization(
     tx.commit().await?;
     assert_eq!(active_members(app, f.buyer, f.org).await?, (true, 2));
     assert_eq!(active_members(app, f.buyer, annex).await?, (false, 2));
+    // A valid membership in a second organization must not broaden the
+    // active command's locks or its conditional UPDATE.
+    let mut scoped = app.command(f.buyer).await?;
+    scoped
+        .membership(f.org, Membership::USER, Membership::ACTIVE)
+        .await?;
+    scoped
+        .run(async {
+            let products = Product::query().for_update();
+            let locked = products.get([f.pen, f.notebook]).await?;
+            assert_eq!((locked[0].id, locked[1].id), (f.pen, f.notebook));
+            assert!(matches!(
+                products.get([f.notebook, product]).await,
+                Err(Error::NotFound)
+            ));
+            let foreign = Product::filter(|p| p.id.eq(product));
+            assert_eq!(foreign.update_where(|p| p.stock.set(0)).await?, 0);
+            Ok(())
+        })
+        .await?;
     let path = format!("/api/organizations/{annex}");
     buyer
         .get(&format!("{path}/products/{product}/"))

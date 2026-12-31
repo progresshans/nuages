@@ -394,7 +394,7 @@ pub(super) fn assignments<M: Model>(
 }
 
 impl<M: Model> QuerySet<M> {
-    pub(in crate::data) async fn update_where(
+    pub(in crate::data) async fn update_where_on(
         &self,
         conn: &mut Conn,
         values: Vec<Assignment<M>>,

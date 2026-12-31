@@ -363,20 +363,48 @@ pub(super) async fn access<T>(
     let frame = current()?;
     let _mutation = (mode == TxMode::Write).then(Mutation::start);
     if let Frame::Active(unit) = frame {
-        let mut guard = unit.try_lock().map_err(|_| busy())?;
-        let tx = guard.as_mut().ok_or(Error::Storage)?.tx();
-        tx.check_ready()?;
-        if mode == TxMode::Write {
-            tx.require_write()?;
-        }
-        let mut operation = InFlight { tx, done: false };
-        let result = work(operation.tx).await;
-        operation.done = true;
-        return result;
+        return on_unit(unit, mode, work).await;
     }
     let mut unit = Box::pin(frame.begin(mode)).await?;
     let result = work(unit.tx()).await;
     Box::pin(unit.finish(result)).await
+}
+
+/// A lock must still belong to the caller after the read. Batch writes
+/// likewise require an explicit unit so they cannot commit in isolation.
+pub(super) async fn explicit_write<T>(
+    work: impl AsyncFnOnce(&mut Transaction) -> Result<T>,
+) -> Result<T> {
+    let unit = match current()? {
+        Frame::Active(unit) => unit,
+        Frame::Restricted | Frame::BorrowedRead => return Err(Error::Forbidden),
+        Frame::Request(request) if request.read_only => return Err(Error::Forbidden),
+        _ => {
+            return Err(Error::Schema(
+                "use atomic, Transaction::run or Command::run for locks and conditional writes"
+                    .into(),
+            ));
+        }
+    };
+    let _mutation = Mutation::start();
+    on_unit(unit, TxMode::Write, work).await
+}
+
+async fn on_unit<T>(
+    unit: Arc<Mutex<Slot>>,
+    mode: TxMode,
+    work: impl AsyncFnOnce(&mut Transaction) -> Result<T>,
+) -> Result<T> {
+    let mut guard = unit.try_lock().map_err(|_| busy())?;
+    let tx = transaction(&mut guard)?;
+    tx.check_ready()?;
+    if mode == TxMode::Write {
+        tx.require_write()?;
+    }
+    let mut operation = InFlight { tx, done: false };
+    let result = work(operation.tx).await;
+    operation.done = true;
+    result
 }
 
 fn transaction(slot: &mut Slot) -> Result<&mut Transaction> {

@@ -646,11 +646,14 @@ report.commit().await?;
 | 출발점 | 입력한 키와 같은 길이로 받는 값 |
 | --- | --- |
 | `Product::get(&ids)`, `query.get(&ids)`, `tx.get_many(&query, &ids)` | `Vec<Option<Product>>`. 저장 전용 모델에 한한다. |
-| `query.select::<Card>().get(&ids)` | `Vec<Option<Card>>`. 평면 결과가 필요한 열에 내부 식별 키를 더해 읽는다. |
+| `query.select::<Card>().get(&ids)`, `Card::get(&ids)` | `Vec<Option<Card>>`. 저장 조회의 이름 있는 결과는 단일 참조와 컬렉션을 함께 읽을 수 있다. 내부 식별 키는 결과에 추가하지 않는다. |
+| `Product::with(\|p\| p.category).prefetch(\|p\| p.tags).get(&ids)` | 각 위치에서 미리 읽은 관계에 접근한다. 중복된 부모가 같은 자식 목록을 공유할 수 있다. |
 | `items.get(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |
 | `items.select::<Scan>().get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)처럼 결과 모양이 일정할 때 `Vec<Option<Scan>>`을 받는다. |
 
 조회한 행이 한 건이어야 하면 `one().await?`를 사용한다. 허용된 행이 없으면 `NotFound`, 두 건 이상이면 `MultipleObjects`다. 순서상 첫 결과만 필요하면 `first().await?`를 사용한다. 명시적인 키 조회, 고정 열을 선택한 결과와 권한이 적용된 동적 결과 모두 [기존 필터를 유지](../crates/nuages/tests/storage/resource_reads/first.rs)한다.
+
+[Shop 장바구니](../examples/shop/src/catalog.rs)는 조직 회원 자격을 확인한 뒤 `ProductView::get(lines)`로 상품과 분류, 태그를 함께 읽는다. 같은 상품을 두 번 요청해도 고유 부모 키만 조회하고 일치한 상품의 태그만 묶는다. 다른 조직의 항목은 `None`이다. [관계 결과 검증](../crates/nuages/tests/storage/relations/named.rs)에서 중복 위치마다 소유한 자식 벡터를 반환하며 선택한 타입에 `Clone`이 필요하지 않다. 리소스 조회는 등록된 자식 정책을 유지한다. 저장 모델의 관계 조회로 변환하지 않는다.
 
 - [등록한 리소스](../crates/nuages/src/resource/report.rs)와 `view.objects().get(&ids)`의 결과는 `Vec<Option<Value>>`다. 입력의 순서와 중복을 보존하며, 없는 키·범위 밖의 키·행별로 가려진 키는 모두 `None`이다. 공개 스키마나 호출자의 권한이 ID 자체를 공개하지 않으면 요청 전체를 `Forbidden`으로 거부한다. 조직 선택과 부모 확인도 기존 조회와 같다.
 - [조회 실행](../crates/nuages/src/resource/nested.rs)은 중복을 제거한 뒤 조건과 페이지용 바인딩을 제외한 여유에 맞춰 키를 나눈다. 한 묶음을 읽을 때는 일반 목록의 페이지 크기를 적용하지 않는다. 외부 입력으로 받을 목록의 크기는 각 엔드포인트에서 판단한다. 같은 키의 여러 위치를 복원할 때 모델이나 투영 타입에 `Clone`을 요구하지 않는다. 여러 관계의 결과는 같은 연결에서 관계별로 모아 읽는다. 내부 조인에 키를 사용하더라도 이를 공개 필드에 추가하지 않는다.
@@ -933,6 +936,21 @@ pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
 페이지 번호는 1부터 시작한다. 다음 데이터 존재 여부는 한 행을 더 확인하며, 전체 건수는 요청할 때만 센다. 유효한 마지막 페이지보다 큰 번호를 요청하면 빈 목록이 올 수 있다. [커서](#커서로-다음-페이지-읽기)는 정렬된 다음 위치를 전달하므로 별도의 `CursorPage<T>`를 사용한다. 수집 시점 사이의 동시 변경과 페이지 이동을 하나의 스냅샷으로 보장하지 않는다.
 
 ### 한 트랜잭션에서 여러 행을 변경할 때
+
+모델에서 시작한 키 잠금과 조건부 일괄 변경은 `atomic`, `#[atomic]`, `tx.run` 또는 `cmd.run` 안에서 실행한다. 일반 `app.scope`만 있으면 시작 전에 오류를 내고, 읽기 전용 스냅샷에서는 빈 키 목록도 거절한다. 잠금이 필요한 업무 로직과 저장까지 같은 트랜잭션에서 끝낸다. 두 연산은 사용자 함수를 다시 실행하지 않는다.
+
+```rust
+let stock = Product::filter(|p| p.stock.gt(0));
+cmd.run(async {
+    let products = stock.for_update().get(&ids).await?;
+    validate_cart(&products)?;
+    save_order(&products).await
+}).await?;
+```
+
+- `Product::for_update().get(id)`는 행 한 건을 반환한다. 단건과 목록 모두 조건에 맞지 않거나 현재 조직에 없는 키가 하나라도 있으면 `NotFound`다. 권한과 트랜잭션 오류는 그대로 전달된다.
+- `for_update().get(&ids)`는 키 오름차순으로 잠근 뒤 입력 순서대로 `Vec<Product>`를 돌려준다. 중복 키는 요청 오류다. 일반 `get(&ids)`는 중복을 유지하고 누락 위치를 `None`으로 남긴다.
+- [Shop 구매 확인](../examples/shop/src/spending.rs)은 조직과 회원 확인을 마친 명령에 `cmd.run`으로 구매자별 조건부 변경을 연결한다. 변경 뒤 감사나 파일 연결 등 명령을 더 사용해야 한다면 기존에 빌린 `&mut Command`를 직접 사용한다.
 
 `tx.lock_many(&query, &ids)`는 겹치지 않는 키를 오름차순으로 잠근다. 누락된 키와 현재 조직 범위 밖의 키를 구분해 노출하지 않는다. `tx.set_many(&query, Product::STOCK, changes)`는 버전 필드가 없는 모델의 같은 열에 서로 다른 값을 기록한다. `changes`는 `(키, 새 값)`의 목록이다. 현재 행을 기준으로 계산할 때는 아래의 조건부 갱신이나 잠근 값을 사용한다.
 
@@ -1564,14 +1582,14 @@ let rows = lines.project((rate.clone(), left))
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.
 
 ```rust
-let available = QuerySet::new(Event::ID.eq(event_id)).filter_expr(Event::REMAINING.gt(0));
-let matched = tx.update_where(&available, vec![
-    Event::REMAINING.set_expr(Event::REMAINING.expr() - 1),
-    Event::USED.set_expr(Event::USED.expr() + 1),
-]).await?;
+let available = Event::filter(|e| e.id.eq(event_id) & e.remaining.gt(0));
+let matched = tx.run(available.update_where(|e| [
+    e.remaining.set_expr(e.remaining.expr() - 1),
+    e.used.set_expr(e.used.expr() + 1),
+])).await?;
 ```
 
-- `tx.update_where`는 직접 저장 모델의 일치한 행 수를 돌려준다. 기존 조직 조건은 항상 적용한다. 버전이 있으면 키와 기대 버전을 받는 `tx.update`를 사용한다. 관리 리소스와 감사가 필수인 모델은 기존 정책과 감사 명령을 거친다.
+- `update_where`는 단일 할당이나 할당의 배열·벡터를 받아 일치한 행 수를 돌려준다. 미리 만든 할당은 `update_where_expr(values)`에 전달한다. 둘 다 `tx.update_where`와 같은 필터·조직 조건·수정 시각 규칙을 적용한다. 버전이 있으면 키와 기대 버전을 받는 `tx.update`를 사용한다. 보호된 리소스와 감사가 필수인 모델은 기존 정책과 감사 명령을 거친다.
 - [열과 식](../crates/nuages/src/data/query/change.rs)은 `i64` 덧셈·뺄셈·곱셈, 같은 타입의 `Decimal` 덧셈·뺄셈과 `ValueExpr::when(condition, yes, no)`를 지원한다. `Column::expr()`는 현재 열을, `ValueExpr::literal(value)`는 상수를 뜻한다. 다른 행을 읽는 CASE 조건과 INSERT의 열 계산은 거부한다.
 - MySQL과 다른 DB에서 같은 결과를 얻기 위해 한 UPDATE 안에서 **함께 바꾸는 다른 열**을 참조하지 않는다. 자기 열을 기준으로 계산하는 것은 가능하다. 범위 초과를 반올림하거나 남은 수량을 자동으로 0에 맞추지 않는다.
 

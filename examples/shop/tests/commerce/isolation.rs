@@ -1,6 +1,6 @@
 use nuages::{Client, data::assert_queries, prelude::*};
 use shop_app::{
-    catalog::{NamedRef, ProductView},
+    catalog::{NamedRef, ProductView, cart},
     models::*,
 };
 
@@ -85,6 +85,22 @@ pub(super) async fn check(
         Err(Error::Duplicate)
     ));
     tx.rollback().await?;
+
+    // A single membership, the two visible products joined to their
+    // categories, and their three tag links. Repeated IDs add no SQL rows.
+    let cmd = app.snapshot_for(fixture.buyer).await?;
+    let lines = [fixture.pen, outside.id, fixture.notebook, fixture.notebook];
+    let (cards, stats) = nuages::data::measure_queries(cart(cmd, fixture.org, &lines)).await;
+    let cards = cards?;
+    assert_eq!((stats.fetches, stats.rows_returned), (3, 6));
+    assert!(cards[0].as_ref().unwrap().category.is_none());
+    assert!(cards[1].is_none());
+    for item in &cards[2..] {
+        let card = item.as_ref().unwrap();
+        assert_eq!(card.id, fixture.notebook);
+        assert_eq!(card.category.as_ref().unwrap().name, "Notebooks");
+        assert_eq!(card.tags.len(), 2);
+    }
 
     // The first tag selects the notebook, but loading returns all its tags.
     // The lookahead product is excluded from the collection batch.

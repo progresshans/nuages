@@ -48,6 +48,14 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
     .await;
     let item = assert_queries(3, program.get(third)).await?;
     assert!(item.tickets.is_empty());
+    let slots = assert_queries(3, program.get([third, first, first])).await?;
+    assert!(slots[0].as_ref().unwrap().tickets.is_empty());
+    let tickets = &slots[1].as_ref().unwrap().tickets;
+    assert_eq!(tickets.len(), 3);
+    assert!(std::sync::Arc::ptr_eq(
+        tickets,
+        &slots[2].as_ref().unwrap().tickets
+    ));
     let missing = Show::with(|s| s.lead);
     assert!(matches!(
         assert_queries(0, missing.count()).await,
@@ -67,6 +75,10 @@ pub(super) async fn exercise(schedule: &Schedule) -> Result<()> {
         assert_queries(0, forbidden.first()).await,
         Err(Error::Forbidden)
     ));
+    assert!(matches!(
+        assert_queries(0, forbidden.get([])).await,
+        Err(Error::Forbidden)
+    ));
     Ok(())
 }
 
@@ -76,6 +88,19 @@ pub(super) async fn batches() -> Result<()> {
     let rows = rows?;
     assert_eq!(rows.len(), 905);
     assert_eq!((stats.statements, stats.rows_returned), (3, 1810));
+    let mut ids = rows.iter().map(|r| r.id).rev().collect::<Vec<_>>();
+    ids.extend([ids[0], ids[902]]);
+    let (batch, stats) = measure_queries(series.get(&ids)).await;
+    let batch = batch?;
+    assert_eq!((stats.statements, stats.rows_returned), (4, 1810));
+    for (id, record) in ids.iter().zip(&batch) {
+        let row = record.as_ref().unwrap();
+        assert_eq!(*id, row.id);
+        assert_eq!(
+            row.show.as_ref().unwrap().id,
+            row.model().show.unwrap().id()
+        );
+    }
     assert!(
         rows.iter()
             .all(|row| { row.show.as_ref().map(|show| show.id) == row.model().show.map(Ref::id) })
