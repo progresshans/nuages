@@ -1,6 +1,6 @@
 //! Staff send a copy of their own confirmation to their verified address.
 //! The holder's name and reservation preferences are never recipient data.
-use super::{Event, Reservation, configure, editor, event_resource, reservations};
+use super::{Reservation, configure, editor, event_resource, reservations};
 use nuages::{
     mail::{Attachment as MailAttachment, DeliveryError, Mail, Mailer},
     prelude::*,
@@ -9,40 +9,15 @@ use nuages::{
 use std::time::Duration;
 
 const CONFIRMATION: TaskKey = TaskKey::new("agenda.confirmation", 1);
-const INSTRUCTIONS: &str = "instructions";
 const KIB: usize = 1024;
 
 /// The optional delivery example adds document slots and a persistent
 /// confirmation task to the ordinary Agenda application. Keep a clone of a
 /// local mailer to inspect its inbox, or supply a configured transport.
 pub fn app_with_mailer(mailer: Mailer) -> App {
-    let events = event_resource()
-        .attachment(
-            Attachment::new("poster", 1, 512 * KIB, |event: &Event, actor| {
-                event.approved == Some(true) || actor.is_some_and(editor)
-            })
-            .label("공개 포스터"),
-        )
-        .attachment(
-            Attachment::new("applications", 4, 256 * KIB, |_, actor| {
-                actor.is_some_and(editor)
-            })
-            .label("신청서 · 편집자 전용"),
-        );
+    let events = event_resource().model_media();
     let bookings = reservations::resource()
-        .attachment(
-            Attachment::new(INSTRUCTIONS, 3, 64 * KIB, |_, actor| {
-                actor.is_some_and(editor)
-            })
-            .label("수령 안내 · 확정 메일에 첨부할 UTF-8 텍스트")
-            .validate_reader(instruction),
-        )
-        .attachment(
-            Attachment::new("records", 2, 256 * KIB, |_, actor| {
-                actor.is_some_and(editor)
-            })
-            .label("내부 기록 · 메일에서 제외"),
-        )
+        .model_media()
         .enqueue(reservations::CONFIRM, CONFIRMATION);
     let retry = Retry::new(4, Duration::from_secs(10), Duration::from_secs(30));
     let task = Task::external(CONFIRMATION, retry, move |ctx| {
@@ -59,7 +34,7 @@ pub fn app_with_mailer(mailer: Mailer) -> App {
 
 // Only send short plain-text pickup instructions. A filename or declared
 // browser MIME type alone does not establish that this is text.
-fn instruction(name: &str, input: &mut dyn std::io::BufRead) -> Result<()> {
+pub(super) fn instruction(name: &str, input: &mut dyn std::io::BufRead) -> Result<()> {
     if !name.to_ascii_lowercase().ends_with(".txt") {
         return Err(Error::UnsupportedMedia);
     }
@@ -93,7 +68,7 @@ async fn message(ctx: &TaskContext) -> Result<Mail> {
     // The file reader checks the exact event revision, scope and slot before
     // and after storage I/O. Recheck the recipient after that work, as close
     // as possible to submission. No connection is held over mail transport.
-    let files = ctx.attachments(INSTRUCTIONS).await?;
+    let files = ctx.files(Reservation::INSTRUCTIONS).await?;
     let (actor, booking, email) = ctx.verified_resource::<Reservation>().await?;
     if !editor(&actor) || !booking.confirmed {
         return Err(Error::Forbidden);
