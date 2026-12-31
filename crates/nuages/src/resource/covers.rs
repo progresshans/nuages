@@ -34,23 +34,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx.state.media.get(self.name).ok_or(Error::NotFound)
     }
 
-    fn variant_root(&self) -> &str {
-        self.pages
-            .as_deref()
-            .or(self.api.as_deref())
-            .or_else(|| {
-                self.organization_kind()?;
-                self.admin.as_ref().map(|admin| admin.base.as_str())
-            })
-            .unwrap_or("/")
-    }
-
-    pub(super) fn cover_routes(&self, options: &ImageOptions) -> Vec<Definition> {
+    pub(super) fn cover_routes(&self, options: &ImageOptions, admin: bool) -> Vec<Definition> {
+        let (api, pages) = if admin {
+            (None, self.admin.as_ref().map(|site| site.base.as_str()))
+        } else {
+            (self.api.as_deref(), self.pages.as_deref())
+        };
+        let Some(root) = pages.or(api) else {
+            return vec![];
+        };
         let upload = BodyKind::Upload {
             limit: options.max_upload_bytes,
         };
         let mut routes = vec![];
-        if let Some(base) = &self.api {
+        if let Some(base) = api {
             let path = format!("{base}{{id}}/cover/");
             routes.extend([
                 (
@@ -82,7 +79,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 ),
             ]);
         }
-        let root = self.variant_root();
         for (name, role, path) in [
             ("display", Route::Display, "display"),
             ("thumb", Route::Thumb, "thumb"),
@@ -91,13 +87,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 name,
                 format!("{root}{{id}}/cover/{{file_id}}/{path}/"),
                 Method::GET,
-                Format::Api,
+                if admin { Format::Html } else { Format::Api },
                 BodyKind::Empty,
-                Some(Operation::Image),
+                (!admin).then_some(Operation::Image),
                 role,
             ));
         }
-        if let Some(base) = &self.pages {
+        if let Some(base) = pages.filter(|_| !admin || self.admin_writable()) {
             routes.extend([
                 (
                     "cover",
@@ -128,11 +124,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         id: ObjectId,
         file: &str,
         rev: Option<Revision>,
+        admin: bool,
     ) -> Result<Value> {
+        let area = if admin { "admin_" } else { "" };
         let url = |role| {
             self.resource_url(
                 ctx,
-                &format!("{}_{}", self.prefix(), role),
+                &format!("{area}{}_{}", self.prefix(), role),
                 &[("id", &id.to_string()), ("file_id", file)],
             )
         };
@@ -146,11 +144,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         mut ctx: Context,
         action: Route,
         id: M::Id,
+        admin: bool,
     ) -> Result<Response> {
         let member = if matches!(action, Route::Detach) {
             None // The write transaction performs the membership check.
         } else {
-            self.member_snapshot(&mut ctx, false).await?
+            self.member_snapshot(&mut ctx, admin).await?
         };
         let upload = ctx.upload.take();
         let media = self.media(&ctx)?;
@@ -165,7 +164,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         .key_query(Some(actor))?
                         .get_on(read.connection(), id)
                         .await?;
-                    if !row.allows(actor, Action::Edit) {
+                    if (admin && !self.manages(Some(actor))) || !row.allows(actor, Action::Edit) {
                         return Err(Error::Forbidden);
                     }
                     if bind::expected(&ctx.data, true, Some("version"))? != row.revision() {
@@ -174,7 +173,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 let stage = media.stage(upload.ok_or(Error::Invalid("file"))?).await?;
                 match self
-                    .change(&ctx, Some(id), Mutation::Attach(&stage), false)
+                    .change(&ctx, Some(id), Mutation::Attach(&stage), admin)
                     .await
                 {
                     Ok(result) => ctx.json(self.cover_metadata(
@@ -182,6 +181,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         id.object_id(),
                         &stage.id,
                         result.revision,
+                        admin,
                     )?)?,
                     Err(e) => {
                         if !matches!(e, Error::CommitUnknown) && media.abort(&stage).await.is_ok() {
@@ -192,7 +192,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
             Route::Detach => {
-                self.change(&ctx, Some(id), Mutation::Detach, false).await?;
+                self.change(&ctx, Some(id), Mutation::Detach, admin).await?;
                 Response::empty()
             }
             _ => {
@@ -219,6 +219,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         id.object_id(),
                         &file,
                         row.revision(),
+                        admin,
                     )?);
                 }
                 if ctx.param("file_id")? != file {
@@ -234,7 +235,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
         };
         if ctx.form {
-            Response::redirect(&self.link(&ctx, "page", "detail", Some(id.object_id()))?)
+            let area = if admin { "admin" } else { "page" };
+            Response::redirect(&self.link(&ctx, area, "detail", Some(id.object_id()))?)
         } else {
             Ok(response)
         }

@@ -202,6 +202,19 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
         let display = editor.text()?;
         assert!(display.contains("512 KiB") && display.contains("256 KiB"));
         assert!(display.contains("request-a.txt"));
+        let staff = format!("/admin/events/{}/", site.event);
+        let staff_upload = format!("{staff}files/");
+        let edit = site
+            .editor
+            .get(&format!("{staff}change/"))
+            .await?
+            .expect_status(200);
+        let html = edit.text()?.replace("&#x2f;", "/");
+        assert!(html.contains(&staff_upload) && html.contains("request-a.txt"));
+        let report = viewer.get(&staff).await?.expect_status(200);
+        let html = report.text()?.replace("&#x2f;", "/");
+        assert!(html.contains("poster.txt") && !html.contains("request-a.txt"));
+        assert!(!html.contains("multipart/form-data"));
     }
     let next = [("poster", "revised.txt", b"Updated time".as_slice())];
     site.author

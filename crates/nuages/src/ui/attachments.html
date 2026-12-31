@@ -31,6 +31,7 @@
   {% if attachments.upload %}
   <form class="fields" method="post" enctype="multipart/form-data" action="{{ attachments.upload|local_url }}">
     {{ ui.csrf_input(revision) }}
+    {% if kind %}<p>{{ t("separate_save") }}</p>{% endif %}
     <p>{{ t("files_replace") }}</p>
     {% for field in attachments.inputs %}
     <div class="field">

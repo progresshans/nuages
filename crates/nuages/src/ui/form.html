@@ -111,5 +111,6 @@
   <p class="switch"><a href="{{ urls.login|local_url }}">{{ t("back_login") }}</a></p>
   {% endif %}
   {% if record is defined %}{% include "cover.html" %}{% endif %}
+  {% if attachments %}{% include "attachments.html" %}{% endif %}
 </div>
 {% endblock %}
