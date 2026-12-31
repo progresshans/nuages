@@ -10,13 +10,13 @@
 
 ### A–D 기능 통합
 
-[기능 PR의 마지막 커밋과 병합 이력](reference/ad-pr.csv)을 `main`의 첫 부모 순서로 대조했다. [통합 후보](https://github.com/progresshans/nuages/tree/c409e925af6df8948861e63558e5fcd60c4565dc)까지 PR은 39개이며 동시에 열린 PR은 최대 6개였다. 각 병합의 첫 부모가 직전 `main`, 두 번째 부모가 해당 PR에서 `verify`와 Codex 검토를 마친 커밋이다. 최종 `verify` 실행 시간은 중앙값 178초, p95 243초였다. 큐 대기·자동 검토·수정 전 실행과 별도 후보 검사는 제외했다.
+[기능 PR의 마지막 커밋과 병합 이력](reference/ad-pr.csv)을 `main`의 첫 부모 순서로 대조했다. [첫 통합 후보](https://github.com/progresshans/nuages/tree/c409e925af6df8948861e63558e5fcd60c4565dc)까지 39개와 [문서 링크 재검사까지](https://github.com/progresshans/nuages/tree/abbc5d3d31397d63c78d8b67e65f32960b42e6ca)의 후속 2개를 합쳐 총 41개다. 동시에 열린 PR은 최대 6개였다. 각 병합의 첫 부모가 직전 `main`, 두 번째 부모가 해당 PR에서 `verify`와 Codex 검토를 마친 커밋이다. 최종 `verify` 실행 시간은 중앙값 178초, p95 239초였다. 큐 대기·자동 검토·수정 전 실행과 별도 후보 검사는 제외했다.
 
 리뷰 대화 6개를 처리했다. [#610에 추가로 들어온 의견](https://github.com/progresshans/nuages/pull/610#discussion_r5106493639)은 [출력 열과 정책 판정 분리](https://github.com/progresshans/nuages/pull/614)와 [실제 직원 조회 검사](https://github.com/progresshans/nuages/pull/619)까지 확인한 뒤 닫았다. 관리자 목록에 ID를 출력하지 않아도 보이는 행의 `first()`와 `one()`은 페이지 결과와 일치하며 숨긴 키를 입력하는 조회는 차단된다.
 
 - [직원 검색 측정](../crates/nuages/tests/storage/listing/profile.rs) 자체를 바꿀 때만 PR의 기존 storage 실행 파일로 해당 측정을 더 실행한다. 일반 목록 변경에 별도 빌드나 서버 세 대를 추가하지 않는다.
 - 브라우저 생성기는 기존 예제의 명세를 재사용한다. 수동 후보의 웹 검사에서도 Supply를 다시 컴파일하지 않고 이미 출력한 명세로 필수 반복 쿼리를 확인한다.
-- 기능별 경량 CI와 [통합 후 검증](RELEASE.md), [로컬 쓰기량](LOCAL_DEVELOPMENT.md)은 서로 다른 관측이다.
+- 기능별 경량 CI와 [통합 후 검증](RELEASE.md), [로컬 쓰기량](LOCAL_DEVELOPMENT.md#모델과-관리자-개발-중-관찰한-로컬-비용)은 서로 다른 관측이다.
 
 ## QuerySet 재설계에서 검사 나누기
 
