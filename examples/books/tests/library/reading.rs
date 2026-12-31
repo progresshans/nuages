@@ -83,6 +83,81 @@ pub(super) async fn authors(
     assert_eq!(app.audit("library.Credit", key(&distinct)).await?.len(), 2);
     assert_eq!(staff.get(private).await?.json()?["items"], json!([shared]));
     assert_eq!(other.get(AUTHORS).await?.json()?["items"], json!([prior]));
+    #[cfg(feature = "html")]
+    correct_byline(app, staff, other, prior).await?;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+async fn correct_byline(
+    app: &Application,
+    librarian: &mut Client,
+    reader: &mut Client,
+    credit: &Value,
+) -> Result<()> {
+    let base = "/admin/library/author/";
+    let author: i64 = credit["author_id"].as_str().unwrap().parse().unwrap();
+    let change = format!("{base}{author}/change/");
+    // The library operation and the model-specific staff grants are independent.
+    librarian.get(base).await?.expect_status(403);
+    let account = app.test_user("byline_editor").await?;
+    let auth = app.auth()?;
+    auth.provision_staff(account.id(), "bylines", "library.Author.view")
+        .await?;
+    auth.set_permission("bylines", "library.Author.change", true)
+        .await?;
+    let mut editor = account.login().await?;
+    editor.get("/api/books/2/").await?.expect_status(404);
+    editor
+        .get("/api/books/2/authors/")
+        .await?
+        .expect_status(404);
+    editor.get(&format!("{base}add/")).await?.expect_status(403);
+    let form = editor.get(&change).await?.expect_status(200);
+    assert!(form.text()?.contains("Robin"));
+    assert!(!form.text()?.contains("name=\"code\""));
+    editor
+        .post_form(&change, &[("code", "forged"), ("name", "Rejected")])
+        .await?
+        .expect_status(403);
+    editor
+        .post_form(&change, &[("name", "Robin Jones")])
+        .await?
+        .expect_status(303);
+
+    // The ordinary storage projection in the existing API reads the same row.
+    let mut updated = credit.clone();
+    updated["name"] = json!("Robin Jones");
+    assert_eq!(
+        reader.get(AUTHORS).await?.json()?["items"],
+        json!([updated])
+    );
+    let private = librarian.get("/api/books/2/authors/").await?.json()?;
+    assert_eq!(private["items"][0]["name"], "Robin Jones");
+    assert_eq!(private["items"][0]["author_id"], credit["author_id"]);
+    let service = app.audit("library.Author", author).await?;
+    assert_eq!(service.len(), 1);
+    assert_eq!(service[0].action, "create");
+    let staff = app.audit("admin.library.Author", author).await?;
+    assert_eq!(staff.len(), 1);
+    assert_eq!(staff[0].action, "edit");
+    assert_eq!(staff[0].fields, ["name"]);
+    assert_eq!(staff[0].actor_id, account.public_id().to_string());
+    let history = editor
+        .get(&format!("{base}{author}/history/"))
+        .await?
+        .expect_status(200);
+    assert!(history.text()?.contains("name"));
+
+    auth.set_permission("bylines", "library.Author.change", false)
+        .await?;
+    let mut reader_only = account.login().await?;
+    reader_only.get(base).await?.expect_status(200);
+    reader_only
+        .post_form(&change, &[("name", "Revoked")])
+        .await?
+        .expect_status(403);
+    assert_eq!(app.audit("admin.library.Author", author).await?.len(), 1);
     Ok(())
 }
 

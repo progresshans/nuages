@@ -1,5 +1,7 @@
 //! A personal library extending Board, with a versioned publisher migration.
 mod acquisitions;
+#[cfg(feature = "html")]
+mod admin;
 mod authors;
 mod book;
 mod holds;
@@ -34,7 +36,10 @@ pub fn catalog() -> App {
 
 /// Independent migration branches. Each starts from the same catalog.
 pub fn with_authors() -> App {
-    authors::register(catalog())
+    let app = authors::register(catalog());
+    #[cfg(feature = "html")]
+    let app = app.admin(admin::register);
+    app
 }
 
 pub fn with_loans() -> App {

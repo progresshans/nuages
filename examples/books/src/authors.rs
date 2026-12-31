@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 // the same whitespace rule, even for future non-HTTP imports.
 #[derive(ModelField, Clone)]
 #[model_field(trim)]
-struct AuthorCode(String);
+pub(super) struct AuthorCode(String);
 
 #[derive(Model)]
 #[model(name = "library.Author", table = "library_author")]
-#[schema(fields(id, code, name))]
-struct Author {
+#[schema(fields(id, code(create_only), name))]
+pub(super) struct Author {
     id: Key<Self>,
     #[column(unique, max_len = 64)]
     code: AuthorCode,
