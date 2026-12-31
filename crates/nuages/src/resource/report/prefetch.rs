@@ -79,7 +79,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         let key = M::field("id")?;
         let rows = self
             .resource
-            .listed(db, self.actor, &self.query, &self.inputs, window)
+            .listed(db, self.actor, &self.query, &self.inputs, window, columns)
             .await?;
         let keyed = rows.try_map(|row| {
             if !row.access.permits(key) {
@@ -225,7 +225,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
                     .as_ref()
                     .is_none_or(|columns| columns.contains(&field))
         };
-        let mut usernames = self.resource.username_joins();
+        let mut usernames = self.resource.username_joins(None);
         usernames.retain(|(field, _)| needed(field));
         self.query
             .parent_rows(db, via, keys, &usernames, limit, |pair| {

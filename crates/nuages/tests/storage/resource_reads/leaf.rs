@@ -46,6 +46,7 @@ struct LabelGrant {
 }
 
 projection!(Headline for Entry { title });
+schema!(EntryCard for Entry, fields(id, title), read_only);
 
 async fn same_window(mut scope: impl ReadScope<Entry>, third: Key<Entry>) -> Result<()> {
     let chosen = (3, 1);
@@ -185,6 +186,8 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
         .name("leaf.guarded")
         .read_only()
         .api("/guarded/")
+        .list_as::<EntryCard>()
+        .detail_as::<EntryCard>()
         .page_size(2)
         .nested(
             Entry::LABEL,
@@ -198,6 +201,18 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
         .project(root.path())?
         .start()
         .await?;
+    // The embedded grant cannot resolve outside its scope. Omitting the
+    // label from generated JSON must not probe it, even for non-null keys.
+    let mut client = app.client();
+    let (page, stats) = measure_queries(client.get("/guarded/")).await;
+    let page = page?.expect_status(200).json()?;
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 3));
+    let first = json!({"id": ids[0], "title":"a"});
+    assert_eq!(page["items"][0], first);
+    let path = format!("/guarded/{}/", ids[0]);
+    let (row, stats) = measure_queries(client.get(&path)).await;
+    assert_eq!(row?.expect_status(200).json()?, first);
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
     let mut tx = app.snapshot().await?;
     let mut entries = tx.resource::<Entry>("leaf.entries")?;
     same_window(entries.branch(), ids[3]).await?;
@@ -246,6 +261,13 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
 
 async fn deferred_grant(tx: &mut Transaction, ids: &[Key<Entry>]) -> Result<()> {
     let mut guarded = tx.resource::<Entry>("leaf.guarded")?;
+    // Generated HTTP response settings do not narrow independent reports.
+    let (titles, stats) =
+        measure_queries(guarded.branch().select::<Headline>().get([ids[0], ids[2]])).await;
+    let titles = titles?;
+    assert_eq!(titles[0].as_ref().unwrap().title, "a");
+    assert!(titles[1].is_none());
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
     let missing = Key::<Entry>::new(999)?;
     let empty = guarded.refine(Entry::TITLE.eq("internal")).page(1).await?;
     assert!(empty.items.is_empty() && !empty.has_next);
