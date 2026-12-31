@@ -22,6 +22,19 @@
 
 [MySQL 8.4.13 격리 재현](https://github.com/progresshans/nuages/actions/runs/52963060438/job/163980405861)은 임시 진단 브랜치에서 합성 테이블의 열 이름을 바꾼 후 `information_schema.check_constraints`를 읽었다. 반환된 120바이트의 식에는 두 리터럴의 따옴표 네 곳이 각각 `5C 27`로 기록됐다. [복구 수정](https://github.com/progresshans/nuages/pull/657)은 기대한 식과 이 표기를 사용한 같은 식만 대조한다. DDL과 이력 지문을 변경하지 않는다. [열 이름·범위·연산자·부분 이스케이프 변경 검사](../crates/nuages/src/data/migration/server/mysql.rs)와 실제 중단 검사를 구별한다. 진단용 워크플로는 main에 포함하지 않는다.
 
+[MySQL 복구 PR의 경량 검사](https://github.com/progresshans/nuages/actions/runs/52963381920)는 MySQL 기능을 켜고 실제 카탈로그 표기를 대조했다. 마이그레이션 단위 검사 136건, SQLite 저장 검사 29건을 통과했다. 실서버 연결이 필요한 1건은 이 단계의 실행 대상에서 제외됐다.
+
+### 최종 코드의 워크스페이스와 서버 DB
+
+[최종 코드 352fe64c](https://github.com/progresshans/nuages/tree/352fe64c9ef8c6d46966803b9b4d105819734a87)의 [워크스페이스 재실행](https://github.com/progresshans/nuages/actions/runs/52964005486/job/163983526608)은 통과했다. Linux에서 Rust 1.95.0, 전체 기능, 잠금 파일과 `verify` 프로필을 사용했다. 최초 Cargo 빌드는 5분 5초였다. 기본 검사와 문서 예제 **804건 통과, 실패 0건**이다. 서버, 외부 서비스 대역과 부하 검사는 같은 실행 파일을 사용했다.
+
+- [기본 실행에서 빠진 40건](reference/ae-manual-selection.csv) 중 26건을 PostgreSQL 17과 MySQL 8.4에서 각각 실행했다. 서로 다른 이력과 조건으로 반복한 횟수까지 세면 **DB별 44회**였다. 두 엔진 모두 열 변경·이름 변경 후 복구, 기존 DB 검사, 과거 값 변환·구간 복사, 앱별 이력과 소비 앱 경로가 통과했다. SQLite에서도 데이터 복사 도중 프로세스를 중단하고 재개했다.
+- 나머지는 메일·캐시·객체 저장소 대역 5건, 세 DB의 백업·복원 1건, 업무별 측정 7건이다. 로그인 해시 비교 `load::comparison::product_logins` 1건은 실행하지 않았다. 별도 실행을 804건에 다시 더하지 않았다.
+- Agenda와 Supply에서 SQLite 10만 행의 ID 합계는 읽기 방식마다 5,000,050,000으로 일치했다. 전체 보관과 스트리밍의 프로세스 최고 RSS는 각각 Agenda 89.55·67.16 MiB, Supply 66.69·62.20 MiB였다. 이 값은 [직원 화면의 확인 요청](ORM_PERFORMANCE.md#키-목록-조회와-관리자-전체-선택)과 측정 대상이 다르다.
+- PostgreSQL만 켠 앱과 MySQL만 켠 앱은 생성한 독립 API 프로젝트에서 따로 빌드했다. 양쪽 모두 이전 1회·재적용 0회, 생성 201, 접근할 수 없는 상세 404, 오래된 수정 409, 정상 종료와 재시작 후 데이터 보존을 확인했다.
+
+앞서 통과한 소스 설치·패키지·클라이언트는 첫 후보, Orchard는 번역 수정본의 실행이다. [이후 변경](https://github.com/progresshans/nuages/compare/83b0e8828a07c63fda2e897a173f0525718ea1ad...352fe64c9ef8c6d46966803b9b4d105819734a87)은 MySQL 열 변경 복구와 그 검사 범위에 한정했다. 공개 패키지 발행과 운영 배포는 보류한다.
+
 ### 독립 앱의 중단·재개·복원
 
 [Orchard 재실행](https://github.com/progresshans/nuages/actions/runs/52960695687/job/163972577448)은 SQLite 3.45.1, PostgreSQL 17.12, MySQL 8.4.13에서 이전 버전과 수정 병합본으로 각각 같은 업무를 실행했다. 이 검사는 격리된 시험 DB를 사용했다.
@@ -31,9 +44,9 @@
 - 별도 DB로 복원한 시점의 티켓은 3건, 알림은 대기 1건이었다. 복원본에서 새 티켓을 등록해 4건이 된 후 원본이 바뀌지 않았음을 확인했다.
 - P66에서 넘어오는 별도 경로는 HTTP 작업 28개와 이력 8건, 기존 세션 2개와 감사 5건을 확인했다. 호환할 수 있는 롤백은 허용하고 되돌릴 수 없는 변경은 거절했다. 중단한 이전은 한 번만 반영됐다.
 
-### 데이터와 API에서 확인할 경계
+### 데이터와 API에서 확인한 경계
 
-- [기존 Agenda 입장권](../examples/agenda/tests/types/talk_upgrade.rs)은 유효 범위 밖의 정원이 남아 있으면 이전을 거절한다. 기존 행과 결제 12.34·19.99, 최초 이력 파일을 대조하고 원본 열을 수정한 후 같은 변경을 재개한다. 기존 배지를 다시 제시하면 같은 영수증을 받고 참석 횟수와 합계 32.33은 그대로여야 한다.
+- [기존 Agenda 입장권](../examples/agenda/tests/types/talk_upgrade.rs)은 유효 범위 밖의 정원이 남아 있으면 이전을 거절한다. 기존 행과 결제 12.34·19.99, 최초 이력 파일을 대조하고 원본 열을 수정한 후 같은 변경을 재개한다. 기존 배지를 다시 제시하면 같은 영수증을 받고 참석 횟수와 합계 32.33은 그대로였다.
 - [Shop](../examples/shop/tests/commerce/upgrade.rs)의 기존 태그 연결·단가·수량, [생성 열 오류](../crates/nuages/tests/storage/resource_reads/generated.rs)와 [Books](../examples/books/examples/legacy_codes.rs)의 외부 복합 키 순서를 확인한다. 복합 키는 저장 전용 경로를 사용한다.
 - [이전 도중 한 단위 차이](../crates/nuages/src/data/migration/catalog/tests/managed/wide.rs)는 `WideDecimal<38, 30>`의 양 끝에서 확인한다. 일치하지 않는 값을 덮어쓰지 않고 구간을 되돌린다. 같은 정밀도와 스케일에서 기본 표현과 서버 표현을 바꿀 수 있다. 임의의 정밀도 축소는 지원하지 않는다.
 - PostgreSQL 배열과 구간은 해당 엔진에서만 지원한다. MySQL의 암시적 커밋 직후에는 [열 설명과 생성 식](../crates/nuages/src/data/migration/server/tests/created.rs), [이름 변경 후 제약](../crates/nuages/src/data/migration/default_tests.rs)을 대조한다.

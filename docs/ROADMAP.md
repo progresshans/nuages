@@ -4,7 +4,7 @@
 
 ### A–E · 모델에서 서비스와 직원 작업까지
 
-**모델·서비스·직원 작업을 통합했다.** [이전 A–D 기준](https://github.com/progresshans/nuages/tree/5ec4b6d1bca90019f3d3a6a5c37f771f47559d4d)에서 출발한 별도 작업이다. [Django 대조](RESEARCH.md#모델과-직원-작업-비교) · [채택한 방향](DECISIONS.md#모델과-서비스-실행-규칙) · [구조](ARCHITECTURE.md#필드에서-서비스와-관리자로) · [기존 앱 이전](UPGRADING.md#모델과-서비스-호출-이전) · [병렬 개발과 리뷰](DELIVERY.md#모델과-직원-작업의-통합) · [후보별 실행 결과](RELEASE.md#모델-필드와-직원-작업-통합-검증)
+**구현과 소비 앱 적용, 통합 검증을 완료했다.** [최종 코드](https://github.com/progresshans/nuages/tree/352fe64c9ef8c6d46966803b9b4d105819734a87)에서 기본 검사 804건, PostgreSQL·MySQL 격리 검사 각 44회가 통과했다. 독립 설치와 복구에 사용한 소스는 [실행 기록](RELEASE.md#모델-필드와-직원-작업-통합-검증)에서 구분한다. [이전 A–D 기준](https://github.com/progresshans/nuages/tree/5ec4b6d1bca90019f3d3a6a5c37f771f47559d4d)에서 출발한 별도 작업이다. [Django 대조](RESEARCH.md#모델과-직원-작업-비교) · [채택한 방향](DECISIONS.md#모델과-서비스-실행-규칙) · [구조](ARCHITECTURE.md#필드에서-서비스와-관리자로) · [기존 앱 이전](UPGRADING.md#모델과-서비스-호출-이전) · [병렬 개발과 리뷰](DELIVERY.md#모델과-직원-작업의-통합) · [후보별 실행 결과](RELEASE.md#모델-필드와-직원-작업-통합-검증)
 
 | 영역 | 앱 개발자가 쓰는 기능 | 확인한 업무와 경계 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 | E 정밀도 | [WideDecimal](MODEL_FIELDS.md#38자리까지의-고정소수점)은 최대 38자리를 지원한다. 이전 18자리 타입과 저장 방식을 유지한다. | [Shop 견적](../examples/shop/src/catalog.rs), [외부 DECIMAL](../crates/nuages/src/data/migration/catalog/tests/native.rs), [같은 정밀도·스케일의 양방향 복사와 재개](../crates/nuages/src/data/migration/catalog/tests/managed/wide.rs)에서 한 단위 차이도 보존한다. |
 | E 엔진별 기능 | [PostgreSQL 배열·구간](MODEL_FIELDS.md#postgresql-전용-배열과-구간), [열 주석과 인덱스 위치](DATABASES.md#열-설명과-인덱스-위치의-변경)를 명시적으로 선택한다. | [Agenda 행사장 검색](../examples/agenda/tests/types/venues.rs)과 [MySQL 연결 중단 직후 주석·식 대조](../crates/nuages/src/data/migration/server/tests/created.rs)를 해당 엔진에서 확인한다. |
 
-**다음 판단** · 기존 사용자가 바꿔야 하는 공개 API, 데이터 이전과 실패 후 복구 사례를 [배포 검토](RELEASE.md)와 대조한다. 이 단계의 완료 범위에는 공개 레지스트리 발행이나 운영 배포가 포함되지 않는다.
+**이후 검토** · 공개 API와 저장 형식의 호환 기간, 기존 앱의 전환 지원 범위는 [배포 검토](RELEASE.md)에서 별도로 판단한다. 공개 레지스트리 발행과 운영 배포에는 별도 승인이 필요하다.
 
 ### A–D · 모델 하나로 일반 업무와 운영 화면 만들기
 

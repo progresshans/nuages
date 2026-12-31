@@ -10,7 +10,7 @@
 
 ### A–E 병렬 작업과 검사 비용
 
-[첫 통합 후보](https://github.com/progresshans/nuages/tree/a4ae36ef9e168111ff31fd5fbb15fd1cec3414b3)까지 [기능·계획 PR 31개](reference/ae-pr.csv)를 일반 머지 커밋으로 합쳤다. 각 병합의 첫 부모가 직전 main, 두 번째 부모가 PR에서 마지막으로 검증한 커밋인지 확인했다. 해당 커밋의 `verify` 성공과 Codex 검토 완료, 인라인 대화 24개의 해결 상태를 따로 대조했다. [실수 필터에 대한 일반 댓글](https://github.com/progresshans/nuages/pull/641#issuecomment-8251743482)도 확인했다. 쿼리 문자열의 실수를 숫자로 해석하도록 수정한 뒤 [실제 API 필터](../crates/nuages/tests/storage/query_flow/physical.rs)에서 `1.25`와 `NaN`을 구분한다.
+[첫 통합 후보](https://github.com/progresshans/nuages/tree/a4ae36ef9e168111ff31fd5fbb15fd1cec3414b3)까지의 기능·계획 PR 31개와 [수정 병합본](https://github.com/progresshans/nuages/tree/352fe64c9ef8c6d46966803b9b4d105819734a87)까지의 통합 수정 2개를 합쳐 [33개 PR](reference/ae-pr.csv)을 일반 머지 커밋으로 합쳤다. 각 병합의 첫 부모가 직전 main, 두 번째 부모가 PR에서 마지막으로 검증한 커밋인지 확인했다. 해당 커밋의 `verify` 성공과 Codex 검토 완료, 인라인 대화 24개의 해결 상태를 따로 대조했다. [실수 필터에 대한 일반 댓글](https://github.com/progresshans/nuages/pull/641#issuecomment-8251743482)도 확인했다. 쿼리 문자열의 실수를 숫자로 해석하도록 수정한 뒤 [실제 API 필터](../crates/nuages/tests/storage/query_flow/physical.rs)에서 `1.25`와 `NaN`을 구분한다.
 
 | 최초 후보까지의 관측 | 결과 |
 | --- | ---: |
