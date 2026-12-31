@@ -162,7 +162,23 @@ fn model(
         body.push_str(&format!("    pub {rust_name}: {ty},\n"));
     }
     let mut keys = BTreeMap::new();
+    let binary = table
+        .columns
+        .iter()
+        .filter(|c| c.scalar(dialect) == Some("Binary"))
+        .map(|c| c.name.as_str())
+        .collect::<BTreeSet<_>>();
     for index in &table.indexes {
+        if index
+            .columns
+            .iter()
+            .any(|name| binary.contains(name.as_str()))
+        {
+            draft
+                .warnings
+                .push(format!("{name}: omitted an index on binary data"));
+            continue;
+        }
         let mut seen = BTreeSet::new();
         let cols = index
             .columns
