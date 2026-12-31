@@ -100,10 +100,23 @@ impl Registry {
                 reports: Default::default(),
                 fields: M::FIELDS,
                 account_reference: M::account_reference,
-                register: Migrations::model::<M>,
+                register: Migrations::model_only::<M>,
+                link_endpoints: None,
                 audit: M::AUDIT_REQUIRED,
             },
         );
+        for link in M::LINKS {
+            (link.register)(self)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn auto_link<P: Model, L: Model, T: Model>(&mut self) -> Result<()> {
+        self.model::<L>()?;
+        self.models
+            .get_mut(L::NAME)
+            .ok_or(Error::Internal)?
+            .link_endpoints = Some([(P::NAME, TypeId::of::<P>()), (T::NAME, TypeId::of::<T>())]);
         Ok(())
     }
 }

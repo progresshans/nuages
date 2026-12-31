@@ -109,7 +109,7 @@ let orders = Purchase::owned_by(member.user)
 
 회원 자격을 확인한 명령 안에서 `orders.page((page, PAGE_SIZE))`로 주문 페이지를 정한 뒤 그 페이지의 항목만 묶어 읽는다. 빈 페이지에서는 항목을 조회하지 않는다. 목록과 상세, 재전송은 모두 주문 당시 단가와 수량으로 총액을 다시 계산하고 상품 ID 순으로 항목을 표시한다. 항목이 없거나 저장된 총액과 다르면 [해당 페이지 전체를 거부한다](tests/commerce/concurrency.rs).
 
-[상품과 태그](src/models.rs)는 `Product::TAGS` 한 곳에서 중간 모델의 두 참조를 지정한다. 샘플 데이터는 `Product::TAGS.edit(&mut cmd, product.id)?.add(&tags)`로 연결하고, 상품 카드는 `#[from_query(many = Tag, through = Product::TAGS)]`로 태그를 묶어 읽는다. 같은 조직에서 직접 변경할 수 있는 연결만 이 방법으로 편집한다. [다대다 편집 조건](../../docs/MODELS.md#같은-다대다-관계-읽고-변경하기)
+[상품과 태그](src/models.rs)는 `many_to_many` 선언에서 `Product::TAGS`와 조직별 중간 모델을 자동 생성한다. [이전 설치](tests/commerce/upgrade.rs)의 `shop_product_tag` 테이블과 두 참조, 조직별 고유 제약·색인을 유지한다. 샘플 데이터는 `Product::TAGS.edit(&mut cmd, product.id)?.add(&tags)`로 연결하고, 상품 카드는 `#[from_query(many = Tag, through = Product::TAGS)]`로 태그를 묶어 읽는다. 같은 조직에서 직접 변경할 수 있는 연결만 이 방법으로 편집한다. [다대다 편집 조건](../../docs/MODELS.md#같은-다대다-관계-읽고-변경하기)
 
 [상품 상세](src/catalog.rs)는 확인한 명령의 범위에서 `cmd.run(Product::select::<ProductView>().get(id))`로 읽는다. 목록도 같은 `ProductView`에 정렬과 페이지를 적용한다. `FromQuery`가 분류 한 건과 태그 묶음을 선언하고, 가격과 재고는 십진 문자열로 반환한다. [주문](src/orders.rs)은 `#[queryset(Purchase)]`로 구매자 조건을 한 번 정의한다. `Purchase::owned_by(member.user).filter(...)`로 요청 키 조건을 더한다. [지출 확인](src/spending.rs)은 `PurchaseQueries`를 가져와 구매자와 요청한 주문 ID를 제한한 뒤 `.unacknowledged()`로 확인 전 주문만 갱신한다. 조직과 회원 자격은 먼저 확인한다.
 

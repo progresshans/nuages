@@ -194,7 +194,16 @@ impl Migrations {
         self
     }
 
-    pub fn model<M: Model>(mut self) -> Self {
+    pub fn model<M: Model>(self) -> Self {
+        let mut migrations = self.model_only::<M>();
+        for link in M::LINKS {
+            migrations = (link.migrate)(migrations);
+        }
+        migrations
+    }
+
+    // The application registry has already expanded all implicit links.
+    pub(crate) fn model_only<M: Model>(mut self) -> Self {
         self.models.push((M::NAME, Table::from_model::<M>));
         self
     }

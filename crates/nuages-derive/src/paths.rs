@@ -10,6 +10,7 @@ use syn::{
 pub(super) enum Source {
     Reverse(Path),
     Through(Path),
+    Auto(super::links::Auto),
 }
 
 #[derive(Default)]
@@ -38,14 +39,7 @@ impl Paths {
             target.segments.pop_punct();
             expr
         } else {
-            input.parse::<Token![,]>()?;
-            let key = input.parse::<Ident>()?;
-            if key != "through" {
-                return Err(Error::new_spanned(key, "expected through = relation"));
-            }
-            input.parse::<Token![=]>()?;
-            let handle = input.parse::<Path>()?;
-            Source::Through(handle)
+            super::links::parse(&input)?
         };
         if !input.is_empty() {
             input.parse::<Token![,]>()?;
@@ -118,6 +112,10 @@ impl Paths {
                 Source::Reverse(via) => quote! { let __link: #rt::Column<#target, _> = #via; },
                 Source::Through(handle) => {
                     quote! { let __link: #rt::ManyToMany<Self, _, #target> = #handle; }
+                }
+                Source::Auto(_) => {
+                    let handle = format_ident!("{}", name.to_string().to_ascii_uppercase());
+                    quote! { let __link = Self::#handle; }
                 }
             };
             let value = quote!(#name: #rt::paths::Collection::__new());

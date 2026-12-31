@@ -1,6 +1,6 @@
 # 관계를 따라 조건 만들기
 
-`Model`이 생성하는 필터 클로저에서 외래키를 따라간다. 역참조와 다대다 관계는 부모 모델의 `#[model(...)]`에 이름을 붙인다. [Shop 모델](../examples/shop/src/models.rs)의 `Organization`은 `has_many(products = Product::ORGANIZATION)`으로 역참조를 선언한다. `Product`는 `many_to_many(tags = Tag, through = Product::TAGS)`로 상품 편집과 조회에 쓰던 연결을 재사용한다. 두 선언은 테이블이나 열을 추가하지 않는다.
+`Model`이 생성하는 필터 클로저에서 외래키를 따라간다. 역참조와 다대다 관계는 부모 모델의 `#[model(...)]`에 이름을 붙인다. [Shop 모델](../examples/shop/src/models.rs)의 `Organization`은 `has_many(products = Product::ORGANIZATION)`으로 역참조를 선언한다. `Product`는 [자동 연결 모델](MODELS.md#같은-다대다-관계-읽고-변경하기)의 테이블과 열 이름을 기존 상품·태그 이력에 맞췄다. 새 관계는 `many_to_many(tags = Tag)`로 만들고, 중간 모델을 직접 관리하면 `through = Product::TAGS`를 지정한다. 필터와 미리 읽기 문법은 양쪽 모두 같다.
 
 ```rust
 let notebooks = Product::filter(|p| {
