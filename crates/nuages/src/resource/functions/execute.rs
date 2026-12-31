@@ -4,9 +4,9 @@
 use super::{AdminResult, Callback, Work};
 use crate::{
     Context, Error, Response, Result, Values,
-    data::{ObjectId, RecordKey, Revision, current::borrowed},
+    data::{ObjectId, RecordKey, Revision, Store, current::borrowed},
     input::Fields,
-    resource::{Policy, Resource, bind::expected, command::Mutation},
+    resource::{Permission, Policy, Resource, bind::expected, command::Mutation, mask},
     web::{Credential, response},
 };
 use serde_json::{Value, json};
@@ -100,19 +100,39 @@ impl Submission {
     }
 }
 
-// Tie the preview to the submitting session, staff endpoint and observed
-// rows. Current permission, list and revision checks always run first.
-fn preview(ctx: &Context, across: bool, keys: &[(ObjectId, Option<Revision>)]) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(b"nuages/admin-confirm/v1/");
-    hash.update(ctx.path.as_bytes());
-    hash.update([u8::from(across)]);
-    for (id, rev) in keys {
-        hash.update(format!("\n{id}:{}", rev.map_or(0, |r| r.get())).as_bytes());
+// Keep the same session-bound confirmation format for explicit keys and
+// all matching rows. The latter only needs a count and a running digest.
+struct Preview {
+    count: usize,
+    digest: Sha256,
+}
+
+impl Preview {
+    fn new(ctx: &Context, across: bool) -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"nuages/admin-confirm/v1/");
+        digest.update(ctx.path.as_bytes());
+        digest.update([u8::from(across)]);
+        Self { count: 0, digest }
     }
-    Ok(hex::encode(
-        ctx.session()?.submission_key(&hash.finalize())?,
-    ))
+
+    fn observe(&mut self, id: ObjectId, revision: Option<Revision>) {
+        self.digest
+            .update(format!("\n{id}:{}", revision.map_or(0, |r| r.get())).as_bytes());
+        self.count += 1;
+    }
+
+    fn finish(self, ctx: &Context) -> Result<Confirmation> {
+        Ok(Confirmation {
+            count: self.count,
+            fingerprint: hex::encode(ctx.session()?.submission_key(&self.digest.finalize())?),
+        })
+    }
+}
+
+struct Confirmation {
+    count: usize,
+    fingerprint: String,
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
@@ -122,7 +142,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         cb: &Callback,
         submission: &Submission,
         keys: &[(ObjectId, Option<Revision>)],
-        fingerprint: String,
+        confirmation: Confirmation,
         error: Option<&Error>,
     ) -> Result<Response> {
         let mut layout = self.layout(ctx)?;
@@ -130,8 +150,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         data.insert("heading".into(), cb.label.into());
         data.insert("question".into(), json!(cb.confirm));
         data.insert("all_matching".into(), submission.across.into());
-        data.insert("count".into(), keys.len().into());
-        data.insert("fingerprint".into(), fingerprint.into());
+        data.insert("count".into(), confirmation.count.into());
+        data.insert("fingerprint".into(), confirmation.fingerprint.into());
         let action = if submission.detail {
             data.insert(
                 "version".into(),
@@ -206,47 +226,77 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .keys()
             .map(|key| M::Id::from_object_id(*key))
             .collect::<Result<Vec<_>>>()?;
-        let rows = query
-            .action_rows(
+        // Standalone staff editors use the framework's model-level
+        // grants. Never infer that a mounted write policy is row-independent:
+        // its allows() callback can inspect any field, including private ones.
+        let identity_only = prompt
+            && (!cb.writable
+                || (self.standalone.is_some() && actor.can_model::<M>(Permission::Change)))
+            && mask::rule::<M, Site>().is_none()
+            && self.visible_identity(&M::fields(Some(actor)));
+        let mut checked = Vec::new();
+        let mut keys = Vec::new();
+        let mut preview = Preview::new(ctx, submitted.across);
+        let mut columns = if prompt {
+            Vec::new()
+        } else {
+            self.columns(Some(actor), true)
+        };
+        columns.retain(|f| self.list_scalar(f) && !f.kind.is_ref());
+        let revision_field = Self::revision();
+        query
+            .visit_action_rows(
                 tx.connection_mut(),
                 (!submitted.across).then_some(ids.as_slice()),
                 lock,
+                identity_only,
+                |raw| {
+                    let (id, revision) = if identity_only {
+                        // filtered() already checked all input fields against
+                        // the actor, including each term of a search.
+                        let id = M::Id::read(&raw, "id")?.object_id();
+                        let version = revision_field
+                            .map(|field| Revision::read(&raw, field.column))
+                            .transpose()?;
+                        (id, version)
+                    } else {
+                        let model = M::decode(&raw)?;
+                        let access = Self::access(Some(actor), Some(&model));
+                        if !inputs.permits(&model, &access) {
+                            return Ok(());
+                        }
+                        if !self.callback_row(actor, cb, &model, &access) {
+                            return Err(Error::Forbidden);
+                        }
+                        columns.retain(|field| access.permits(field));
+                        (model.id().object_id(), model.revision())
+                    };
+                    if !submitted.across && submitted.selected.get(&id) != Some(&revision) {
+                        return Err(Error::StaleVersion);
+                    }
+                    preview.observe(id, revision);
+                    if !prompt || !submitted.across {
+                        keys.push((id, revision));
+                    }
+                    if !prompt {
+                        checked.push(raw);
+                    }
+                    Ok(())
+                },
             )
             .await?;
-        let mut checked = Vec::with_capacity(rows.len());
-        let mut keys = Vec::with_capacity(rows.len());
-        let mut columns = self.columns(Some(actor), true);
-        columns.retain(|f| self.list_scalar(f) && !f.kind.is_ref());
-        for raw in rows {
-            let model = M::decode(&raw)?;
-            let access = Self::access(Some(actor), Some(&model));
-            if !inputs.permits(&model, &access) {
-                continue;
-            }
-            if !self.callback_row(actor, cb, &model, &access) {
-                return Err(Error::Forbidden);
-            }
-            let id = model.id().object_id();
-            let revision = model.revision();
-            if !submitted.across && submitted.selected.get(&id) != Some(&revision) {
-                return Err(Error::StaleVersion);
-            }
-            columns.retain(|field| access.permits(field));
-            keys.push((id, revision));
-            checked.push(raw);
-        }
-        if keys.is_empty() || !submitted.across && keys.len() != submitted.selected.len() {
+        if preview.count == 0 || !submitted.across && preview.count != submitted.selected.len() {
             return Err(Error::NotFound);
         }
-        let fingerprint = preview(ctx, submitted.across, &keys)?;
+        let confirmation = preview.finish(ctx)?;
         if prompt {
             tx.rollback().await?;
-            return self.prompt(ctx, cb, &submitted, &keys, fingerprint, None);
+            return self.prompt(ctx, cb, &submitted, &keys, confirmation, None);
         }
         if submitted.confirmed.as_ref().is_some_and(|value| {
             !bool::from(subtle::ConstantTimeEq::ct_eq(
                 value.as_bytes(),
-                fingerprint.as_bytes(),
+                confirmation.fingerprint.as_bytes(),
             ))
         }) {
             return Err(Error::StaleVersion);
@@ -256,7 +306,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 Ok(values) => values,
                 Err(error @ Error::Validation(_)) => {
                     tx.rollback().await?;
-                    return self.prompt(ctx, cb, &submitted, &keys, fingerprint, Some(&error));
+                    return self.prompt(ctx, cb, &submitted, &keys, confirmation, Some(&error));
                 }
                 Err(error) => return Err(error),
             }
