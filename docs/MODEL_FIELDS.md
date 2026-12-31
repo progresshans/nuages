@@ -23,6 +23,35 @@ struct Entry {
 - `db_default = now()`는 UTC 시각을 DB에서 정한다. SQL로 직접 넣은 행에도 적용한다. SQLite는 밀리초, 서버 DB는 마이크로초 단위다. 일반 표현과 서버의 `native` 시각 모두 지원한다. `auto_now_add`와 달리 직접 지정한 값을 받을 수 있다. 입력을 막으려면 `editable = false`를 사용한다.
 - 기존 시각 열에는 `Upgrade::literal_default::<Entry>("issued")`를 사용한다. 과거 데이터에 대한 값 채우기는 별도 결정이다. [기존 값 보존](../crates/nuages/tests/storage/defaults.rs)과 [충돌·일괄 삽입](../crates/nuages/tests/storage/query_flow/automatic.rs)을 함께 확인한다.
 
+## 열 설명과 인덱스 위치
+
+```rust
+#[derive(Model)]
+#[model(name = "library.Shelf", table = "library_shelf")]
+struct Shelf {
+    id: Key<Self>,
+    #[column(
+        max_len = 32,
+        db_comment = "Shelf code within a room",
+        index,
+        db_tablespace = "pg_default"
+    )]
+    code: String,
+}
+```
+
+`db_comment`는 마이그레이션에 기록할 물리 열 설명이다. 화면의 `label`, 입력 안내인 `help`와 독립적이다. 주석은 DB 사용자와 마이그레이션 파일을 읽을 수 있는 사람에게 보인다. 자격 증명이나 개인 데이터는 넣지 않는다. 빈 설명과 NUL은 허용하지 않는다. 기존 설명을 지울 때는 속성을 제거한다.
+
+`db_tablespace`는 같은 열의 `index`로 선언한 단일 인덱스에 적용한다. PostgreSQL에 준비된 테이블스페이스 이름 한 개를 쓴다. 이름은 영문자나 밑줄로 시작하고 이어서 영문자·숫자·밑줄을 쓸 수 있다. PostgreSQL 기본 식별자 한도인 63바이트까지 허용한다. 모델 등록이나 마이그레이션이 테이블스페이스를 생성하거나 권한을 부여하지 않는다.
+
+| 엔진 | 열 설명 | 인덱스 위치 |
+|---|---|---|
+| PostgreSQL | 처음 만들거나 열을 추가하고, 기존 설명을 바꾸거나 삭제할 수 있다. | 명시한 위치에 만들고 기존 단일 열 인덱스의 위치를 변경한다. 위치 설정을 제거하면 `pg_default`로 이동한다. |
+| MySQL | 테이블 최초 생성 시 사용한다. ADD·MODIFY가 열 주석을 복구 표식으로 써야 하는 경우에는 계획을 거절한다. | 위치 설정을 이력에만 기록하고 진단에 표시한다. |
+| SQLite | 이력에만 기록하고 진단에 표시한다. | 인덱스 자체는 생성하고 위치 설정은 이력에만 기록한다. |
+
+[서가 관리 소비 앱](../examples/books/src/shelves.rs) · [엔진별 변경과 실패 복구](DATABASES.md#열-설명과-인덱스-위치의-변경)
+
 ## 생성 시각과 수정 시각
 
 ```rust
@@ -52,35 +81,6 @@ struct Entry {
 애플리케이션의 저장 시각이므로 직접 SQL이나 DB의 외래키 동작에는 자동으로 적용되지 않는다. 과거 영수증에 적힌 시각처럼 사용자가 값을 지정해야 하는 필드는 일반 `UtcDateTime`을 사용한다. 자동 시각에는 NULL 허용이나 별도 기본값을 선언하지 않는다.
 
 이미 있는 필수 `UtcDateTime`에 옵션을 추가해도 테이블과 기존 이력 지문은 그대로다. 필수 열을 새로 추가한다면 기존 데이터에 어떤 시각을 부여할지 결정하고 단계별로 이전한다. [Agenda 문의](../examples/agenda/src/inquiries.rs)는 재제출을 판별하는 입력과 서버가 기록하는 시각을 분리한다. [구버전 행과 보호된 입력](../crates/nuages/tests/storage/defaults.rs) · [일괄 쓰기와 충돌 갱신](../crates/nuages/tests/storage/query_flow/automatic.rs)
-
-## 열 설명과 인덱스 위치
-
-```rust
-#[derive(Model)]
-#[model(name = "library.Shelf", table = "library_shelf")]
-struct Shelf {
-    id: Key<Self>,
-    #[column(
-        max_len = 32,
-        db_comment = "Shelf code within a room",
-        index,
-        db_tablespace = "pg_default"
-    )]
-    code: String,
-}
-```
-
-`db_comment`는 마이그레이션에 기록할 물리 열 설명이다. 화면의 `label`, 입력 안내인 `help`와 독립적이다. 주석은 DB 사용자와 마이그레이션 파일을 읽을 수 있는 사람에게 보인다. 자격 증명이나 개인 데이터는 넣지 않는다. 빈 설명과 NUL은 허용하지 않는다. 기존 설명을 지울 때는 속성을 제거한다.
-
-`db_tablespace`는 같은 열의 `index`로 선언한 단일 인덱스에 적용한다. PostgreSQL에 준비된 테이블스페이스 이름 한 개를 쓴다. 이름은 영문자나 밑줄로 시작하고 이어서 영문자·숫자·밑줄을 쓸 수 있다. PostgreSQL 기본 식별자 한도인 63바이트까지 허용한다. 모델 등록이나 마이그레이션이 테이블스페이스를 생성하거나 권한을 부여하지 않는다.
-
-| 엔진 | 열 설명 | 인덱스 위치 |
-|---|---|---|
-| PostgreSQL | 처음 만들거나 열을 추가하고, 기존 설명을 바꾸거나 삭제할 수 있다. | 명시한 위치에 만들고 기존 단일 열 인덱스의 위치를 변경한다. 위치 설정을 제거하면 `pg_default`로 이동한다. |
-| MySQL | 테이블 최초 생성 시 사용한다. ADD·MODIFY가 열 주석을 복구 표식으로 써야 하는 경우에는 계획을 거절한다. | 위치 설정을 이력에만 기록하고 진단에 표시한다. |
-| SQLite | 이력에만 기록하고 진단에 표시한다. | 인덱스 자체는 생성하고 위치 설정은 이력에만 기록한다. |
-
-[서가 관리 소비 앱](../examples/books/src/shelves.rs) · [엔진별 변경과 실패 복구](DATABASES.md#열-설명과-인덱스-위치의-변경)
 
 ## 정수의 범위와 저장 열
 

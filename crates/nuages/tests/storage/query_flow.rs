@@ -96,6 +96,7 @@ fn run(url: Option<String>) -> Result<()> {
     assert!(project.migrations().make()?.is_some());
     assert_eq!(std::fs::read(first)?, original);
     steps.run(|| project.migration_command("apply"))?;
+    steps.run(|| automatic::annotations(&project, engine))?;
     let app = steps.run(|| project.start())?;
     steps.run(|| bounds::exercise(&app))?;
     steps.run(|| comparisons::exercise(&app, root.path()))?;
@@ -104,7 +105,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| relations::exercise(&app, root.path()))?;
     steps.run(|| through::exercise(&app))?;
     steps.run(|| unique::exercise(&app))?;
-    steps.run(|| automatic::exercise(&app, &project, engine))?;
+    steps.run(|| automatic::exercise(&app))?;
     steps.run(|| current::exercise(&app))?;
     let (offers, memos) = steps.run(|| listing::exercise(&app))?;
     steps.run(|| nested_reads::exercise(&app, &directory))?;

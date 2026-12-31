@@ -91,7 +91,7 @@ fn row(code: &str, amount: i64) -> Vec<Assignment<Log>> {
     vec![Log::CODE.set(code.into()), Log::AMOUNT.set(amount)]
 }
 
-async fn annotations(project: &nuages::Project, engine: &str) -> Result<()> {
+pub(super) async fn annotations(project: &nuages::Project, engine: &str) -> Result<()> {
     let sql=match engine {
         "postgres"|"postgresql"=>"SELECT pg_catalog.col_description(a.attrelid,a.attnum) AS note
             FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON a.attrelid=t.oid
@@ -111,12 +111,7 @@ async fn annotations(project: &nuages::Project, engine: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn exercise(
-    app: &Application,
-    project: &nuages::Project,
-    engine: &str,
-) -> Result<()> {
-    annotations(project, engine).await?;
+pub(super) async fn exercise(app: &Application) -> Result<()> {
     inserted_defaults(app).await?;
     let start = UtcDateTime::now()?;
     let mut tx = app.transaction().await?;
