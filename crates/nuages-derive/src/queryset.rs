@@ -185,7 +185,7 @@ fn name_error(ident: &Ident) -> Option<Error> {
         | "distinct" | "project" | "project_with" | "annotate" | "annotate_expr" | "aggregate"
         | "aggregate_expr" | "group_by" | "group_by_expr" | "subquery" | "related"
         | "referenced_by" | "related_count" | "related_first" | "related_measure" | "update"
-        | "delete" => "QuerySet",
+        | "for_update" | "update_where" | "update_where_expr" | "delete" => "QuerySet",
         "branch" | "get_many" | "load_page" | "prefetch" | "aggregate_for" => "ReadScope",
         "narrow" | "for_parent" => "Objects",
         "in_organization" | "stream" => "ResourceQuery",
@@ -307,6 +307,9 @@ mod tests {
             "one",
             "page",
             "get_many",
+            "for_update",
+            "update_where",
+            "update_where_expr",
             "annotate",
             "annotate_expr",
             "aggregate",

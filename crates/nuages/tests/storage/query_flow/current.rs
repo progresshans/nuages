@@ -228,6 +228,75 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         snapshot.run(offer("readonly")).await,
         Err(Error::Forbidden)
     ));
+    explicit_writes(app, id).await?;
+    Ok(())
+}
+
+async fn explicit_writes(app: &Application, missing: UuidKey<Offer>) -> Result<()> {
+    let in_stock = Offer::filter(|o| o.stock.gt(0));
+    let plan = in_stock.clone().order_by(|o| o.code).for_update();
+    // Neither terminal may acquire and commit an independent lease.
+    assert!(matches!(
+        assert_queries(0, app.scope(plan.get(missing))).await,
+        Err(Error::Schema(_))
+    ));
+    assert!(matches!(
+        assert_queries(0, app.scope(in_stock.update_where(|o| o.stock.set(0)))).await,
+        Err(Error::Schema(_))
+    ));
+    app.snapshot()
+        .await?
+        .run(async {
+            assert!(matches!(plan.get([]).await, Err(Error::Forbidden)));
+            assert!(matches!(
+                in_stock.update_where(|o| o.stock.set(0)).await,
+                Err(Error::Forbidden)
+            ));
+            Ok(())
+        })
+        .await?;
+
+    let mut ids = app.scope(Offer::keys()).await?;
+    ids.sort_unstable();
+    ids.reverse();
+    assert_eq!(ids.len(), 2);
+    app.transaction()
+        .await?
+        .run(async {
+            let rows: Vec<Offer> = assert_queries(1, plan.get(&ids)).await?;
+            assert_eq!(rows.iter().map(|v| v.id).collect::<Vec<_>>(), ids);
+            let first: Offer = assert_queries(1, Offer::for_update().get(ids[0])).await?;
+            assert_eq!(first.id, ids[0]);
+            assert!(assert_queries(0, plan.get([])).await?.is_empty());
+            assert!(matches!(
+                assert_queries(0, plan.get([ids[0], ids[0]])).await,
+                Err(Error::Invalid("duplicate lock key"))
+            ));
+            assert!(matches!(
+                plan.get([missing, ids[0]]).await,
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                Offer::filter(|o| o.stock.lt(0))
+                    .for_update()
+                    .get(ids[0])
+                    .await,
+                Err(Error::NotFound)
+            ));
+            let undo: Result<()> = atomic(async {
+                let count = in_stock
+                    .update_where(|o| o.stock.set_expr(o.stock.expr() - 1))
+                    .await?;
+                assert_eq!(count, 2);
+                assert_eq!(Offer::get(ids[0]).await?.stock, 2);
+                Err(Error::Conflict("rollback"))
+            })
+            .await;
+            assert!(matches!(undo, Err(Error::Conflict("rollback"))));
+            assert_eq!(Offer::get(ids[0]).await?.stock, 3);
+            Ok(())
+        })
+        .await?;
     Ok(())
 }
 

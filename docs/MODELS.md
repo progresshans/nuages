@@ -934,6 +934,21 @@ pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
 
 ### 한 트랜잭션에서 여러 행을 변경할 때
 
+모델에서 시작한 키 잠금과 조건부 일괄 변경은 `atomic`, `#[atomic]`, `tx.run` 또는 `cmd.run` 안에서 실행한다. 일반 `app.scope`만 있으면 시작 전에 오류를 내고, 읽기 전용 스냅샷에서는 빈 키 목록도 거절한다. 잠금이 필요한 업무 로직과 저장까지 같은 트랜잭션에서 끝낸다. 두 연산은 사용자 함수를 다시 실행하지 않는다.
+
+```rust
+let stock = Product::filter(|p| p.stock.gt(0));
+cmd.run(async {
+    let products = stock.for_update().get(&ids).await?;
+    validate_cart(&products)?;
+    save_order(&products).await
+}).await?;
+```
+
+- `Product::for_update().get(id)`는 행 한 건을 반환한다. 단건과 목록 모두 조건에 맞지 않거나 현재 조직에 없는 키가 하나라도 있으면 `NotFound`다. 권한과 트랜잭션 오류는 그대로 전달된다.
+- `for_update().get(&ids)`는 키 오름차순으로 잠근 뒤 입력 순서대로 `Vec<Product>`를 돌려준다. 중복 키는 요청 오류다. 일반 `get(&ids)`는 중복을 유지하고 누락 위치를 `None`으로 남긴다.
+- [Shop 구매 확인](../examples/shop/src/spending.rs)은 조직과 회원 확인을 마친 명령에 `cmd.run`으로 구매자별 조건부 변경을 연결한다. 변경 뒤 감사나 파일 연결 등 명령을 더 사용해야 한다면 기존에 빌린 `&mut Command`를 직접 사용한다.
+
 `tx.lock_many(&query, &ids)`는 겹치지 않는 키를 오름차순으로 잠근다. 누락된 키와 현재 조직 범위 밖의 키를 구분해 노출하지 않는다. `tx.set_many(&query, Product::STOCK, changes)`는 버전 필드가 없는 모델의 같은 열에 서로 다른 값을 기록한다. `changes`는 `(키, 새 값)`의 목록이다. 현재 행을 기준으로 계산할 때는 아래의 조건부 갱신이나 잠근 값을 사용한다.
 
 `tx.insert_many::<Line>(rows)`는 같은 입력 열을 쓰는 연속 행을 묶어 저장하고 건수를 돌려준다. 누락한 열과 명시적인 NULL을 구분하고 자동 발급한 키가 연속이라고 가정하지 않는다. 각 메서드는 드라이버의 매개변수 수를 고려해 SQL을 나누되 트랜잭션은 유지한다. 저장 도중 일부 키가 누락되거나 제약이 실패하면 후속 커밋도 거부한다. [권한과 부분 실패 검사](../crates/nuages/tests/storage/scoped.rs) · [실제 주문](../examples/shop/src/orders.rs)
@@ -1564,14 +1579,14 @@ let rows = lines.project((rate.clone(), left))
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.
 
 ```rust
-let available = QuerySet::new(Event::ID.eq(event_id)).filter_expr(Event::REMAINING.gt(0));
-let matched = tx.update_where(&available, vec![
-    Event::REMAINING.set_expr(Event::REMAINING.expr() - 1),
-    Event::USED.set_expr(Event::USED.expr() + 1),
-]).await?;
+let available = Event::filter(|e| e.id.eq(event_id) & e.remaining.gt(0));
+let matched = tx.run(available.update_where(|e| [
+    e.remaining.set_expr(e.remaining.expr() - 1),
+    e.used.set_expr(e.used.expr() + 1),
+])).await?;
 ```
 
-- `tx.update_where`는 직접 저장 모델의 일치한 행 수를 돌려준다. 기존 조직 조건은 항상 적용한다. 버전이 있으면 키와 기대 버전을 받는 `tx.update`를 사용한다. 관리 리소스와 감사가 필수인 모델은 기존 정책과 감사 명령을 거친다.
+- `update_where`는 단일 할당이나 할당의 배열·벡터를 받아 일치한 행 수를 돌려준다. 미리 만든 할당은 `update_where_expr(values)`에 전달한다. 둘 다 `tx.update_where`와 같은 필터·조직 조건·수정 시각 규칙을 적용한다. 버전이 있으면 키와 기대 버전을 받는 `tx.update`를 사용한다. 보호된 리소스와 감사가 필수인 모델은 기존 정책과 감사 명령을 거친다.
 - [열과 식](../crates/nuages/src/data/query/change.rs)은 `i64` 덧셈·뺄셈·곱셈, 같은 타입의 `Decimal` 덧셈·뺄셈과 `ValueExpr::when(condition, yes, no)`를 지원한다. `Column::expr()`는 현재 열을, `ValueExpr::literal(value)`는 상수를 뜻한다. 다른 행을 읽는 CASE 조건과 INSERT의 열 계산은 거부한다.
 - MySQL과 다른 DB에서 같은 결과를 얻기 위해 한 UPDATE 안에서 **함께 바꾸는 다른 열**을 참조하지 않는다. 자기 열을 기준으로 계산하는 것은 가능하다. 범위 초과를 반올림하거나 남은 수량을 자동으로 0에 맞추지 않는다.
 

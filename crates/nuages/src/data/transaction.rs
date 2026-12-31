@@ -541,7 +541,7 @@ impl Transaction {
         self.require_write()?;
         let result = self
             .prepare(query)?
-            .update_where(&mut self.inner, values)
+            .update_where_on(&mut self.inner, values)
             .await;
         // A caller can catch a statement error and commit. SQLite FAIL can
         // leave some rows changed. Only a successful zero count is a known no-op.
