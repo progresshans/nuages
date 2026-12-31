@@ -1359,6 +1359,17 @@ fn prepare_insert<M: Model>(
             Some(_) => return Err(Error::Forbidden),
         }
     }
+    // Fill only absent slots. Explicit NULL is not an omitted value.
+    // Generated values still pass through normal bounds and validation.
+    for f in M::FIELDS.iter().filter(|f| f.factory) {
+        if !values.iter().any(|a| a.field().name == f.name) {
+            values.push(Assignment(
+                f,
+                Node::Literal(M::insert_default(f.name).ok_or(Error::Invalid(f.name))??),
+                PhantomData,
+            ));
+        }
+    }
     // Reject caller-supplied primary keys before inserting our own. An
     // integer key is left to the engine, including in multi-row inserts.
     validate(values, true)?;

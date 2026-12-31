@@ -4,7 +4,7 @@ use super::{Date, Decimal, Field, FieldError, Json, LocalTime, Scalar, Store, Ut
 
 impl Field {
     pub(crate) fn implicit_null(&self) -> bool {
-        self.nullable && self.default.is_none() && self.literal_default.is_none()
+        self.nullable && !self.factory && self.default.is_none() && self.literal_default.is_none()
     }
     pub(crate) fn check_null(
         &self,

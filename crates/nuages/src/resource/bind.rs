@@ -33,7 +33,7 @@ pub(super) fn expected(input: &Fields, form: bool, name: Option<&str>) -> Result
 fn blank_choice(field: &Field) -> bool {
     // A link cannot be an empty string. Clearing a nullable URL in an HTML
     // form therefore has exactly one meaning, including on an edit.
-    field.allows_blank()
+    (field.allows_blank() || field.kind == Kind::Binary)
         && field.nullable
         && field.readable
         && field.text_format != Some(crate::data::TextFormat::Url)
@@ -307,6 +307,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 continue;
             }
+            // Dynamic defaults have no prefilled browser value. Do not try
+            // to parse the untouched empty control as a UUID or timestamp.
+            if form
+                && create
+                && field.generated_on_omission()
+                && !field.nullable
+                && !field.allows_blank()
+                && !options.required(true)
+                && submitted.is_some_and(|v| v == "")
+            {
+                continue;
+            }
             let rule = M::text_rule(f.name);
             let decoded = if let Some(submitted) = submitted {
                 let result = prepare(&field, submitted, options.trim, rule).and_then(|v| {
@@ -427,7 +439,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let required = confirmed || if hidden_edit {
                     options.required(false)
                 } else {
-                    !f.nullable && !f.allows_blank() && (f.kind != Kind::Bool || options.required(create))
+                    !f.nullable && !f.allows_blank() && (!create || !f.generated_on_omission() || options.required(true)) && (f.kind != Kind::Bool || options.required(create))
                 };
                 let initial = if f.readable {
                     row.map(|m| m.value(f)).or_else(|| f.default_value())

@@ -7,6 +7,8 @@ mod fields;
 mod formset;
 mod guest;
 mod model_text;
+#[cfg(feature = "sqlite")]
+mod periods;
 mod url;
 
 #[cfg(feature = "sqlite")]

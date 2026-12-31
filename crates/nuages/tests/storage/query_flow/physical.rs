@@ -77,8 +77,21 @@ async fn high_precision() -> Result<()> {
     Ok(())
 }
 
+impl Policy for Sample {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+}
+
 pub(super) fn register(app: App) -> App {
-    app.model::<Sample>().model::<Reading>()
+    app.model::<Reading>().model::<Sample>().resource(
+        Resource::<Sample>::new()
+            .name("sensor.samples")
+            .api("/api/samples/")
+            .read_only()
+            .filter_by(Sample::READING)
+            .filter_by(Sample::PACKET),
+    )
 }
 pub(super) async fn exercise(app: &Application) -> Result<()> {
     app.scope(async {
@@ -137,6 +150,53 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         )
         .await?;
         assert_eq!(json!(saved.packet), "01ff");
+        let mut tx = app.transaction().await?;
+        tx.update_many(
+            &Sample::query(),
+            vec![
+                (
+                    first.id,
+                    None,
+                    vec![
+                        Sample::READING.set(1.25),
+                        Sample::PACKET.set(Some(Binary::new([0, 255, 1]))),
+                    ],
+                ),
+                (
+                    second.id,
+                    None,
+                    vec![Sample::READING.set(-3.75), Sample::PACKET.set(None)],
+                ),
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        assert_eq!(
+            Sample::values(|s| (s.reading, s.packet))
+                .get(first.id)
+                .await?,
+            (1.25, Some(Binary::new([0, 255, 1])))
+        );
+        assert_eq!(
+            Sample::values(|s| (s.reading, s.packet))
+                .get(second.id)
+                .await?,
+            (-3.75, None)
+        );
+        let mut client = app.client();
+        let filtered = client
+            .get("/api/samples/?reading=1.25")
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(
+            filtered["items"],
+            json!([{"id":first.id,"reading":1.25,"packet":"00ff01"}])
+        );
+        client
+            .get("/api/samples/?reading=NaN")
+            .await?
+            .expect_status(400);
         Ok(())
     })
     .await
