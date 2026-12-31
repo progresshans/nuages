@@ -87,6 +87,65 @@ async fn both_transports_share_one_submission_budget_per_browser() -> Result<()>
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
+async fn explicit_blank_and_omission_have_distinct_guest_receipts() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "desk.Delivery", table = "blank_receipts")]
+    #[schema(fields(id, note))]
+    struct Delivery {
+        id: Key<Self>,
+        #[column(unique, max_len = 64)]
+        receipt: String,
+        #[column(blank, default = "initial")]
+        note: String,
+    }
+    let app = App::new("Desk")
+        .accounts(Accounts::username())
+        .model::<Delivery>()
+        .form(
+            FormView::new(
+                "send",
+                Form::new().field(Input::for_create(Delivery::NOTE)),
+                || json!({"type":"object"}),
+                |ctx, values| async move {
+                    let stored = ctx
+                        .insert_once(Delivery::RECEIPT, values.create_assignments::<Delivery>()?)
+                        .await?;
+                    ctx.json(json!({"stored":stored}))
+                },
+            )
+            .guest()
+            .api("/send/"),
+        )
+        .test()
+        .await?;
+    let mut browser = app.client();
+    for (payload, stored) in [
+        (json!({}), true),
+        (json!({"note":""}), true),
+        (json!({"note":""}), false),
+    ] {
+        let response = browser
+            .post_json("/send/", payload)
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(response["stored"], stored);
+    }
+    let notes = app
+        .scope(
+            Delivery::query()
+                .order_by(|d| d.id.asc())
+                .values(|d| d.note)
+                .all(),
+        )
+        .await?;
+    assert_eq!(notes, ["initial", ""]);
+    app.close().await?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
 async fn a_delayed_guest_insert_rechecks_a_revoked_browser_inside_the_write() -> Result<()> {
     use std::sync::Arc;
     use tokio::sync::Notify;

@@ -2,6 +2,34 @@
 
 [모델과 폼](MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기) · [등록 요청](API.md) · [추가 입력과 검증](../crates/nuages/tests/storage/forms/fields.rs)
 
+## 모델 규칙 공유
+
+```rust
+fn pairs(value: &u16) -> std::result::Result<(), &'static str> {
+    if value % 2 == 0 { Ok(()) } else { Err("pairs") }
+}
+
+#[derive(Model)]
+#[model(name = "desk.Settings", table = "form_settings")]
+#[schema(fields(id, caption, note, seats, internal))]
+struct Settings {
+    id: Key<Self>,
+    #[column(blank, help = "빈 문자열도 저장할 수 있습니다.")]
+    caption: String,
+    #[column(blank = false)]
+    note: Option<String>,
+    #[column(validate = pairs, error_messages(pairs = "짝수로 입력하세요."))]
+    seats: u16,
+    #[column(editable = false, default = "system")]
+    internal: String,
+}
+```
+
+- `blank`는 명시한 빈 문자열을 입력으로 받는다. 생략 시 기존 값 유지, 생성 시 필수 여부와 구분한다. `Option`은 SQL NULL 허용 여부다. 기본 규칙은 비어 있는 필수 문자열을 거절하고 nullable 문자열의 빈 값과 NULL을 구분한다. `blank = false`는 nullable 값의 빈 문자열도 거절한다. URL·선택지 등 형식 검사도 통과해야 한다.
+- `editable = false`는 자동 입력에서 제외한다. 조회 권한과 별개다. 필수 열은 저장 시 채울 기본값 또는 전용 생성 동작이 필요하다. `help`는 폼·리소스·직원 화면에서 재사용하며 용도별 설명을 우선한다. [Agenda의 연락처](../examples/agenda/src/inquiries.rs)에서 예를 볼 수 있다.
+- `validate`는 타입이 지정된 값에 대해 정적 오류 코드를 돌려주는 순수 함수다. 직접 쓰기와 입력 검사 모두에서 호출할 수 있으므로 DB 접속·메일 발송 등 부수 효과를 넣지 않는다. 폼에서 받은 값은 저장 시에도 확인한다. 임의의 SQL 식으로 이 검사를 우회할 수 없으며 DB 제약으로 보장할 규칙은 CHECK도 사용한다.
+- `error_messages`는 코드별 기본 설명을 지정한다. API는 오류 코드와 경로를 유지하고 설명을 `params.message`로 내보낸다. 화면은 해당 언어에서 번역한 문구를 우선한다. [동일 값의 입력과 직접 갱신](../crates/nuages/tests/storage/forms/fields.rs)을 비교한다. 표시·검증 설정은 저장 이력에 포함하지 않는다.
+
 ## 입력받을 열 고르기
 
 ```rust

@@ -487,6 +487,11 @@ struct Column {
     max: Option<i64>,
     index: bool,
     db_column: Option<LitStr>,
+    blank: Option<bool>,
+    editable: Option<bool>,
+    help: Option<LitStr>,
+    messages: Vec<(String, LitStr)>,
+    validate: Option<Path>,
     unique: bool,
     multiline: bool,
     native: bool,
@@ -503,6 +508,22 @@ impl Column {
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("column")) {
             attr.parse_nested_meta(|meta| {
                 match option_name(&meta, &mut seen)?.as_str() {
+                    "blank" => col.blank = Some(if meta.input.peek(syn::Token![=]) {
+                        meta.value()?.parse::<syn::LitBool>()?.value
+                    } else { true }),
+                    "editable" => col.editable = Some(meta.value()?.parse::<syn::LitBool>()?.value),
+                    "help" => col.help = Some(meta.value()?.parse()?),
+                    "validate" => col.validate = Some(meta.value()?.parse()?),
+                    "error_messages" => {
+                        let mut codes = BTreeSet::new();
+                        meta.parse_nested_meta(|err| {
+                            let key = option_name(&err, &mut codes)?;
+                            let message = err.value()?.parse::<LitStr>()?;
+                            if message.value().trim().is_empty() { return Err(err.error("empty error message")); }
+                            col.messages.push((key,message));
+                            Ok(())
+                        })?;
+                    }
                     "label" => col.label = Some(meta.value()?.parse()?),
                     "max_len" => {
                         let len = meta.value()?.parse::<LitInt>()?;
@@ -542,7 +563,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Choose from `label`, `help`, `blank`, `editable`, `validate`, `error_messages`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
                     ))),
                 }
                 Ok(())
@@ -722,6 +743,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut read = Vec::new();
     let mut readers = Vec::new();
     let mut text_rules = Vec::new();
+    let mut validators = Vec::new();
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
@@ -778,6 +800,11 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             max,
             index: indexed,
             db_column,
+            blank,
+            editable,
+            help,
+            messages,
+            validate,
             unique,
             multiline,
             native,
@@ -822,7 +849,14 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 "server-managed fields cannot be writable",
             ));
         }
-        let writable = !read_all
+        if editable == Some(false) && (write_only || create_only || update_only) {
+            return Err(Error::new_spanned(
+                ident,
+                "non-editable fields cannot declare a write direction",
+            ));
+        }
+        let writable = editable != Some(false)
+            && !read_all
             && !server
             && timestamp.is_none()
             && !private
@@ -861,7 +895,26 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 if #store::KIND.is_ref() { concat!(#key,"_id") } else { #key }
             }
         };
-        let text_options = multiline || max_len.is_some();
+        let text_options = multiline || max_len.is_some() || blank.is_some();
+        let blank = blank.map_or(quote!(None), |b| quote!(Some(#b)));
+        let help = help.map_or(quote!(None), |v| quote!(Some(#v)));
+        let messages = messages
+            .iter()
+            .map(|(code, message)| quote!((#code,#message)));
+        if let Some(validate) = validate {
+            if server || timestamp.is_some() {
+                return Err(Error::new_spanned(
+                    ident,
+                    "validation requires a scalar user field",
+                ));
+            }
+            validators.push(quote! {
+                #key => Some(|value| {
+                    let typed = <#ty as #rt::ValidatedValue>::from_scalar(value)?;
+                    #validate(&typed)
+                })
+            });
+        }
         let timestamp = if let Some(attr) = timestamp {
             if default.is_some() {
                 return Err(Error::new_spanned(
@@ -952,6 +1005,9 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 __nuages_field.from_actor = #from_actor;
                 __nuages_field.timestamp = #timestamp;
                 __nuages_field.label = #label;
+                __nuages_field.help = #help;
+                __nuages_field.blank = #blank;
+                __nuages_field.error_messages = &[#(#messages),*];
                 __nuages_field.multiline = #multiline;
                 __nuages_field.readable = #exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document));
                 __nuages_field.create = #exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision);
@@ -1068,6 +1124,9 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             const COLUMN_READERS: &'static [#rt::ColumnReader] = &[#(#readers),*];
             fn text_rule(field: &str) -> Option<#rt::TextRule> {
                 match field { #(#text_rules,)* _ => None }
+            }
+            fn validator(field: &str)->Option<#rt::FieldValidator> {
+                match field { #(#validators,)* _ => None }
             }
             const AUDIT_REQUIRED: bool = #audit;
             const READ_ALL: bool = #read_all;

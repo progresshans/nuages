@@ -114,6 +114,9 @@ pub(super) fn bind(form: &mut Value, rejected: bool) -> Result<()> {
                             }
                         }
                         issue["message"] = error["message"].clone();
+                        if let Some(message) = error["params"]["message"].as_str() {
+                            issue["params"]["message"] = message.into();
+                        }
                         for param in ["min", "max"] {
                             let value = &error["params"][param];
                             if value.is_number()
