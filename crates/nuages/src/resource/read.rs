@@ -42,13 +42,6 @@ impl<M> Visible<M> {
         }
     }
 
-    pub fn project<Site: 'static>(&self, resource: &Resource<M, Site>) -> Value
-    where
-        M: Policy<Site>,
-    {
-        self.select(resource, None)
-    }
-
     pub(super) fn select<Site: 'static>(
         &self,
         resource: &Resource<M, Site>,
@@ -111,8 +104,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             && columns.is_none_or(|allowed| allowed.contains(&field))
     }
 
-    // A row callback can use *any* column. Pickers and nested references
-    // need their own visibility checks before the response can be composed.
+    // A row callback can use *any* column. Only references included in
+    // the output need their own visibility and rendering work.
     pub(super) fn read_columns(
         &self,
         actor: Option<&Actor>,
@@ -120,8 +113,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Option<ReadColumns<M>> {
         if (!self.read_only && columns.is_none())
             || mask::rule::<M, Site>().is_some()
-            || !self.nested.is_empty()
-            || self.has_pickers()
+            || self.expands(columns)
         {
             return None;
         }
@@ -168,7 +160,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Ok(self.selected_value(selection.get(conn, query, id).await?, columns));
         }
         let item = self
-            .one_matching(conn, actor, query, id, Some(inputs))
+            .one_matching(conn, actor, query, id, Some(inputs), columns)
             .await?;
         Ok(item.select(self, columns))
     }
@@ -196,19 +188,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Ok(row.map(|row| self.selected_value(row, columns)));
         }
 
-        // Restrict relation work to the selected projection. A row rule may
-        // hide additional fields, including a filter or sort input. Keep its
-        // first permitted decision together with the row, without refetching.
-        let mut base = M::fields(actor);
-        if let Some(columns) = columns {
-            base.hidden.extend(
-                M::FIELDS
-                    .iter()
-                    .filter(|f| !columns.contains(f))
-                    .map(|f| f.name),
-            );
-        }
-        let mut joins = self.username_joins();
+        // A row rule may hide a filter or sort input. Test admission against
+        // the policy, independently of which fields the output includes.
+        let base = M::fields(actor);
+        let mut joins = self.username_joins(columns);
         joins.retain(|(field, _)| base.permits(field));
         let admit = |row: &M| {
             let fields = mask::rule::<M, Site>().map(|rule| base.with_row(row, actor, rule));
@@ -232,7 +215,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Ok(None);
         };
         let mut item = Visible::new(pair, Arc::new(access.unwrap_or(base)));
-        self.expand(conn, actor, std::slice::from_mut(&mut item))
+        self.expand(conn, actor, std::slice::from_mut(&mut item), columns)
             .await?;
         Ok(Some(item.select(self, columns)))
     }
@@ -253,16 +236,25 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let rows = selection.page(conn, query, window).await?;
             return Ok(rows.map(|row| self.selected_value(row, columns)));
         }
-        let rows = self.listed(conn, actor, query, inputs, window).await?;
+        let rows = self
+            .listed(conn, actor, query, inputs, window, columns)
+            .await?;
         Ok(rows.map(|row| row.select(self, columns)))
     }
 
     // The public account key is already stored on the model. Only join
     // the username columns the selected read schema actually requests.
-    pub(super) fn username_joins(&self) -> Vec<(&'static Field, &'static str)> {
+    pub(super) fn username_joins(
+        &self,
+        columns: Option<&[&Field]>,
+    ) -> Vec<(&'static Field, &'static str)> {
         M::FIELDS
             .iter()
-            .filter(|f| self.readable(f) && f.related.contains(&"username"))
+            .filter(|f| {
+                self.readable(f)
+                    && f.related.contains(&"username")
+                    && columns.is_none_or(|selected| selected.contains(f))
+            })
             .map(|f| (f, "username"))
             .collect()
     }
@@ -279,6 +271,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             &self.query(actor)?,
             id,
             Some(&Inputs::default()),
+            None,
         )
         .await
     }
@@ -290,9 +283,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         conn: &mut Conn,
         actor: &Actor,
         id: M::Id,
-    ) -> Result<Visible<M>> {
-        self.one_matching(conn, Some(actor), &self.query(Some(actor))?, id, None)
-            .await
+        columns: Option<&[&Field]>,
+    ) -> Result<Value> {
+        let actor = Some(actor);
+        let query = self.query(actor)?;
+        if let Some(selection) = self.read_columns(actor, columns) {
+            return Ok(self.selected_value(selection.get(conn, &query, id).await?, columns));
+        }
+        let item = self
+            .one_matching(conn, actor, &query, id, None, columns)
+            .await?;
+        Ok(item.select(self, columns))
     }
 
     async fn one_matching(
@@ -302,10 +303,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         query: &QuerySet<M>,
         id: M::Id,
         lookup: Option<&Inputs<'_>>,
+        columns: Option<&[&Field]>,
     ) -> Result<Visible<M>> {
         let joined = if lookup.is_some() {
-            self.joined_rows(conn, actor, query, Some(id), ListWindow::exact(1, 0))
-                .await?
+            self.joined_rows(
+                conn,
+                actor,
+                query,
+                Some(id),
+                ListWindow::exact(1, 0),
+                columns,
+            )
+            .await?
         } else {
             None
         };
@@ -313,7 +322,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut item = if let Some(page) = joined {
             page.exactly_one()?
         } else {
-            let pair = query.get_with(conn, id, &self.username_joins()).await?;
+            let pair = query
+                .get_with(conn, id, &self.username_joins(columns))
+                .await?;
             let access = Self::access(actor, Some(&pair.0));
             Visible::new(pair, Arc::new(access))
         };
@@ -324,7 +335,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::NotFound);
         }
         if expand {
-            self.expand(conn, actor, std::slice::from_mut(&mut item))
+            self.expand(conn, actor, std::slice::from_mut(&mut item), columns)
                 .await?;
         }
         Ok(item)
@@ -337,13 +348,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         query: &QuerySet<M>,
         id: Option<M::Id>,
         window: ListWindow,
+        columns: Option<&[&Field]>,
     ) -> Result<Option<Rows<M>>> {
-        let Some((leaf, access)) = self.joined_leaf(actor) else {
+        let Some((leaf, access)) = self.joined_leaf(actor, columns) else {
             return Ok(None);
         };
         let access = Arc::new(access);
         let rows = leaf
-            .read(conn, query, &self.username_joins(), id, window)
+            .read(conn, query, &self.username_joins(columns), id, window)
             .await?;
         Ok(rows.map(|page| {
             page.map(|(pair, child)| {
@@ -356,30 +368,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }))
     }
 
-    pub(super) async fn rows(
-        &self,
-        conn: &mut Conn,
-        actor: Option<&Actor>,
-        query: &QuerySet<M>,
-        window: ListWindow,
-    ) -> Result<Rows<M>> {
-        if let Some(rows) = self.joined_rows(conn, actor, query, None, window).await? {
-            return Ok(rows);
-        }
-        let mut rows = self.raw_rows(conn, actor, query, window).await?;
-        self.expand(conn, actor, &mut rows.items).await?;
-        Ok(rows)
-    }
-
     pub(super) async fn raw_rows(
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
         query: &QuerySet<M>,
         window: ListWindow,
+        columns: Option<&[&Field]>,
     ) -> Result<Rows<M>> {
         let result = query
-            .page_with(conn, window, &self.username_joins())
+            .page_with(conn, window, &self.username_joins(columns))
             .await?;
         let shared = Arc::new(M::fields(actor));
         Ok(Rows {
@@ -406,13 +404,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         query: &QuerySet<M>,
         inputs: &Inputs<'_>,
         window: ListWindow,
+        columns: Option<&[&Field]>,
     ) -> Result<Rows<M>> {
         let Some(rule) = inputs.row_rule::<M, Site>() else {
-            return self.rows(db, actor, query, window).await;
+            if let Some(rows) = self
+                .joined_rows(db, actor, query, None, window, columns)
+                .await?
+            {
+                return Ok(rows);
+            }
+            let mut rows = self.raw_rows(db, actor, query, window, columns).await?;
+            self.expand(db, actor, &mut rows.items, columns).await?;
+            return Ok(rows);
         };
         let base = M::fields(actor);
         let result = query
-            .permitted_page(db, window, &self.username_joins(), |row| {
+            .permitted_page(db, window, &self.username_joins(columns), |row| {
                 let fields = base.with_row(row, actor, rule);
                 inputs.permits(row, &fields).then_some(fields)
             })
@@ -422,7 +429,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .into_iter()
             .map(|(pair, access)| Visible::new(pair, Arc::new(access)))
             .collect::<Vec<_>>();
-        self.expand(db, actor, &mut items).await?;
+        self.expand(db, actor, &mut items, columns).await?;
         Ok(Rows {
             items,
             has_next: result.has_next,
@@ -508,7 +515,7 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
                 let item = read_on(
                     &self.ctx,
                     self.member.as_deref(),
-                    !resource.nested.is_empty() || resource.has_pickers(),
+                    resource.expands(columns),
                     async |db| {
                         resource
                             .projected_get(

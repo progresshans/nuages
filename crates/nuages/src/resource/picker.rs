@@ -177,8 +177,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.pickers().next().is_some()
     }
 
-    pub(super) fn has_scalar_pickers(&self) -> bool {
-        self.pickers().any(|p| !p.nested)
+    pub(super) fn has_scalar_pickers(&self, columns: Option<&[&Field]>) -> bool {
+        self.pickers()
+            .any(|p| !p.nested && columns.is_none_or(|fields| fields.contains(&p.field)))
     }
 
     pub(super) fn has_picker(&self, field: &Field) -> bool {

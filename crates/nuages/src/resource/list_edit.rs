@@ -213,6 +213,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 &query,
                 &filters,
                 crate::data::ListWindow::page(number, self.size)?,
+                None,
             )
             .await?;
         drop(snapshot);

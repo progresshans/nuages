@@ -587,8 +587,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let data = if deleted || signup {
             Value::Null
         } else {
-            match self.after_write(tx.connection_mut(), &actor, key).await {
-                Ok(item) => item.select(self, columns),
+            match self
+                .after_write(tx.connection_mut(), &actor, key, columns)
+                .await
+            {
+                Ok(value) => value,
                 Err(Error::NotFound) => Value::Null,
                 Err(other) => return Err(other),
             }
