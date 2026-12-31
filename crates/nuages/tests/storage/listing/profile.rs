@@ -128,11 +128,12 @@ where
 
 #[cfg(feature = "html")]
 async fn admin_client(app: &Application, username: &str) -> Result<Client> {
-    let user = app.test_user(username).await?;
+    let user = app.test_user(username).await.expect("new staff fixture");
     app.auth()?
         .provision_staff(user.id(), username, "catalog.review")
-        .await?;
-    user.login().await
+        .await
+        .expect("staff permission");
+    Ok(user.login().await.expect("staff login"))
 }
 
 #[cfg(feature = "html")]
@@ -158,8 +159,8 @@ async fn sample_admin(client: &mut Client, timing: &mut Timing, expected: &Value
     let counts = (stats, ACTOR_FIELDS.load(Relaxed), CHECKS.load(Relaxed));
     if let Some(before) = timing.counts.replace(counts) {
         assert_eq!(before, counts);
-        timing.nanos.push(elapsed);
     }
+    timing.nanos.push(elapsed);
     Ok(())
 }
 
@@ -240,7 +241,13 @@ async fn page_200() -> Result<()> {
         let mut declared = admin_client(&flags, "flagstaff").await?;
         let mut a = Timing::default();
         let mut b = Timing::default();
-        for round in 0..=SAMPLES {
+        // The first visit may also establish session state. Counts
+        // must agree across all measured requests after warming up.
+        sample_admin(&mut dynamic, &mut a, &expected).await?;
+        sample_admin(&mut declared, &mut b, &expected).await?;
+        let mut a = Timing::default();
+        let mut b = Timing::default();
+        for round in 0..SAMPLES {
             if round % 2 == 0 {
                 sample_admin(&mut dynamic, &mut a, &expected).await?;
                 sample_admin(&mut declared, &mut b, &expected).await?;
@@ -252,7 +259,8 @@ async fn page_200() -> Result<()> {
         let left = a.counts.as_ref().unwrap();
         let right = b.counts.as_ref().unwrap();
         assert_eq!(left.0.rows_returned - right.0.rows_returned, 4573 - 21);
-        assert_eq!((left.2, right.2), (4573, 0));
+        assert_eq!(left.2, 4573);
+        assert_eq!(right.2, 0);
         a.report(&engine, "callback", "admin");
         b.report(&engine, "sql", "admin");
     }

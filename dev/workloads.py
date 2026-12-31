@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import re
 import runpy
 import subprocess
 import sys
@@ -274,7 +275,7 @@ def measure_case(binary, case, marker, engine, url, parse, *, manual=True, param
     mode = ["--ignored"] if manual else []
     result = subprocess.run([binary, *mode, "--exact", case, "--nocapture", "--test-threads=1",
                              "--format=pretty", "--color=never"], cwd=ROOT, env=env,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, errors="replace")
     elapsed = time.monotonic() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -282,7 +283,18 @@ def measure_case(binary, case, marker, engine, url, parse, *, manual=True, param
     # libtest can return zero for a missing name. With --nocapture the first
     # measurement can share a line with the test name. Never echo raw output.
     if result.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in result.stdout:
-        raise RuntimeError(f"{engine} {label}: expected one passing measurement, exit {result.returncode}")
+        # Only project file names, line numbers and integer assertion operands
+        # may leave the process. Never copy a server URL or raw diagnostic.
+        failure = ""
+        if marker == "NUAGES_LISTING":
+            location = re.search(r"panicked at .*/(listing/profile\.rs:\d+:\d+)", result.stderr)
+            if location:
+                failure = f" at {location[1]}"
+                values = re.search(r"left: (\d+)\s+right: (\d+)", result.stderr)
+                if values:
+                    failure += f" (left {values[1]}, right {values[2]})"
+            failure += f" after {result.stdout.count('NUAGES_LISTING ')} cases"
+        raise RuntimeError(f"{engine} {label}: expected one passing measurement, exit {result.returncode}{failure}")
     try:
         lines = result.stdout.replace(f"test {case} ... ", "\n", 1).splitlines()
         metrics = parse(engine, [s[len(marker)+1:] for s in lines if s.startswith(marker + " ")])
