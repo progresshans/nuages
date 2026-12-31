@@ -33,7 +33,7 @@ pub mod tasks;
 pub use cache::{Cache, CacheKey};
 pub use db::{Database, LockMode};
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
-pub use forms::{Form, FormRow, FormSet, Input, Values};
+pub use forms::{Form, FormRow, FormSet, Input, ModelForm, ModelInputs, Values};
 #[cfg(feature = "i18n")]
 pub use i18n::{Locale, Localizer, TranslationStatus};
 pub use route::{FormView, JsonInput, Webhook, WebhookRequest};

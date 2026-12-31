@@ -40,15 +40,18 @@ projection! {
 }
 
 pub(super) fn register(app: App) -> App {
-    let form = Form::new()
-        .field(Input::for_create(Inquiry::SUBJECT).trim().non_blank())
-        .field(Input::for_create(Inquiry::MESSAGE).trim().non_blank())
-        .field(
-            Input::for_create(Inquiry::CONTACT)
-                .trim()
-                .empty_as_null()
-                .help("답변이 필요할 때만 연락처를 적으세요."),
-        );
+    let required_text = |i: Input| i.trim().non_blank();
+    let form = Form::for_model::<Inquiry>().fields(|q| {
+        (
+            q.subject.input(required_text),
+            q.message.input(required_text),
+            q.contact.input(|i| {
+                i.trim()
+                    .empty_as_null()
+                    .help("답변이 필요할 때만 연락처를 적으세요.")
+            }),
+        )
+    });
     // Allow for percent-encoded UTF-8 on the HTML form as well as JSON.
     let submit = FormView::new("inquiry", form, dto::response::<Receipt>, receive)
         .guest()

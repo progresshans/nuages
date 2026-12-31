@@ -1,6 +1,7 @@
 //! An independent confirmation form with one set of fields for both transports.
 mod choices;
 mod contracts;
+mod fields;
 mod formset;
 mod guest;
 mod model_text;
