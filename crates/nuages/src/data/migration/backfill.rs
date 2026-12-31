@@ -171,9 +171,23 @@ impl Backfill {
             (Operation::Arithmetic(calculation), rule)
         } else if from.native != to.native {
             let operation = Operation::storage(from, to)?;
+            // Fingerprints include all dialects, even on SQLite. MySQL has
+            // no matching DECIMAL storage above scale 30. Leave its slot
+            // empty without blocking a legal PostgreSQL/SQLite transfer.
+            // Some serializes exactly like the original v3 expression.
             let expressions = DIALECTS
                 .into_iter()
-                .map(|engine| operation.sql(engine, source.column, target.column))
+                .map(|engine| {
+                    if engine == Dialect::MySql
+                        && matches!(from.kind, Kind::WideDecimal { scale: 31.., .. })
+                    {
+                        Ok(None)
+                    } else {
+                        operation
+                            .sql(engine, source.column, target.column)
+                            .map(Some)
+                    }
+                })
                 .collect::<Result<Vec<_>>>()?;
             let rule = serde_json::to_vec(&(
                 "nuages.backfill.storage",

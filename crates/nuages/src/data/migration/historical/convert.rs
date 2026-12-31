@@ -34,6 +34,11 @@ impl Conversion {
         }
         use Kind::{Date, Decimal, Integer, LocalTime, Text, UtcDateTime};
         match (source.kind, target.kind) {
+            (Kind::WideDecimal { .. }, _)
+                if source.kind == target.kind && source.native != target.native =>
+            {
+                Ok(())
+            }
             (Kind::Document, Kind::Document)
             | (Kind::Bool, Kind::Bool)
             | (Text, Text | Integer | Decimal { .. } | Date | LocalTime | UtcDateTime)
@@ -176,6 +181,9 @@ fn exact(value: Value, target: &Column) -> Convert<Value> {
         (V::Null, _) => V::Null,
         (V::Bool(b), K::Bool) => V::Bool(b),
         (V::Document(d), K::Document) => V::Document(d),
+        // The historical codec has already recovered the signed i128
+        // units. Keep both parameters for the target's validation below.
+        (value @ V::WideDecimal { .. }, K::WideDecimal { .. }) => value,
         (V::Integer(n), K::Integer) => V::Integer(n),
         (V::Text(s), K::Text) => V::Text(s),
         (V::Date(d), K::Date) => V::Date(d),
