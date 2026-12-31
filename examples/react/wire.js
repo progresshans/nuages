@@ -1,4 +1,6 @@
-import { amountPattern, keyPattern, maxKey, nonBlankPattern, select, profile } from "./openapi.js";
+import {
+  amountPattern, digitsPattern, keyPattern, maxKey, nonBlankPattern, select, profile, uuidPattern,
+} from "./openapi.js";
 
 export class Problem extends Error {
   constructor(status, problem) {
@@ -66,6 +68,9 @@ function invalid(value, rule, path = []) {
       } else {
         if (rule.not && value.includes("\0")) return path;
         if (rule.pattern === amountPattern && !/^(0|[1-9][0-9]*)$/.test(value)) return path;
+        if (rule.pattern === digitsPattern && !/^[0-9]+$/.test(value)) return path;
+        if (rule.pattern === uuidPattern &&
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) return path;
         if (rule.pattern === nonBlankPattern && !/[^\s\u0085]|\uFEFF/u.test(value)) return path;
       }
       if (rule.minLength !== undefined || rule.maxLength !== undefined) {
@@ -232,10 +237,15 @@ export async function connectGenerated(client, bind, operations, send, token = (
     const params = new URLSearchParams();
     if (!query || typeof query !== "object" || Array.isArray(query)) throw new InvalidInput("query");
     for (const [key, value] of Object.entries(query)) {
-      if (!Object.hasOwn(operation.query, key) || invalid(value, operation.query[key])) {
-        throw new InvalidInput("query", [key]);
-      }
-      params.set(key, value);
+      if (!Object.hasOwn(operation.query, key)) throw new InvalidInput("query", [key]);
+      const issue = invalid(value, operation.query[key], [key]);
+      if (issue) throw new InvalidInput("query", issue);
+      if (Array.isArray(value)) {
+        for (const item of value) params.append(key, item);
+      } else params.append(key, value);
+    }
+    for (const key of operation.requiredQuery ?? []) {
+      if (!params.has(key)) throw new InvalidInput("query", [key]);
     }
     if (params.size) path += "?" + params;
     const previous = operation.conditional ? condition(headers) : undefined;

@@ -113,10 +113,12 @@ export function declarations(document, client, profile, operations) {
       path.push(`${field}: ${types.render(operation[field], `${location}.path.${field}`)}`);
       args.push(`${field}: Path<${key}>["${field}"]`);
     }
-    const query = types.render({ type: "object", properties: operation.query, additionalProperties: false }, `${location}.query`);
+    const query = types.render({
+      type: "object", properties: operation.query, required: operation.requiredQuery, additionalProperties: false,
+    }, `${location}.query`);
     const input = operation.body ? types.render(operation.body, `${location}.requestBody`) : "never";
     if (operation.body) args.push(`body: Input<${key}>`);
-    args.push(`query?: Query<${key}>`);
+    args.push(`query${operation.requiredQuery ? "" : "?"}: Query<${key}>`);
     if (operation.conditional) {
       conditional.push(key);
       args.push(`headers?: RequestHeaders<${key}>`);
