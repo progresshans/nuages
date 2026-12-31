@@ -2,6 +2,45 @@
 
 **개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p66-앱을-현행-개발판으로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
 
+## QuerySet 공개 API 통합 검사
+
+[변경안과 사용 예](QUERYSET.md) · [이전 안내](UPGRADING.md#공개-queryset으로-이전할-때) · [검수표](ORM_CHECKLIST.md) · [관계 전략 비교](ORM_PERFORMANCE.md)
+
+**[워크스페이스 재검증](https://github.com/progresshans/nuages/actions/runs/52768071987/job/163325503453)**은 [52b3f4f4](https://github.com/progresshans/nuages/tree/52b3f4f43c523bb6735aedb94386553fcdbe5a34)에서 통과했다. Rust 1.95의 `verify` 프로필과 모든 기능으로 한 번 빌드한 실행 파일을 기본 테스트, 서버 DB와 수동 워크로드에서 재사용했다. 첫 빌드는 3분 52초, Cargo 산출물 462개였다. 워크스페이스 기본 실행에서 **701개 통과, 실패 0개, 별도 실행 40개**를 기록했다.
+
+- [별도 실행 40개 대조](reference/queryset-manual-selection.csv)에서 격리 DB 26개, 시험 제공자 5개, 백업 복원 1개와 비용·부하 측정 7개를 확인했다. 로그인 해시를 직접 비교하는 선택 실험 `load::comparison::product_logins` 한 개는 수행하지 않았다. 기본 통과 수에 별도 실행이나 DB별 반복을 더하지 않는다.
+- SQLite·PostgreSQL·MySQL에서 중단한 백필을 다시 실행하고, 복원한 사본과 기존 원본을 대조했다. [관계 접근 48개 조건](ORM_PERFORMANCE.md#실제-queryset에서-관계를-읽는-비용)의 해시가 기대한 결과와 일치했다. PostgreSQL 또는 MySQL만 활성화한 독립 앱에서도 최초 적용 1회·재적용 0회, 생성 201, 가린 상세 404, 오래된 변경 409와 재시작을 확인했다.
+- 첫 실행에서 통과한 나머지 네 작업은 아래 커밋 기준이다. 이후 매크로와 계측 수정에 필요한 워크스페이스만 다시 실행했다. 마지막 커밋에서 다섯 작업을 모두 반복한 결과로 해석하지 않는다.
+
+[공개 API 통합 커밋](https://github.com/progresshans/nuages/tree/3801e88317471cc972f6ec20a48c01776d148873)으로 [후보 검사](https://github.com/progresshans/nuages/actions/runs/52737649313)를 실행했다. 공개 `Query` 이름을 `QuerySet`으로 옮겼다. 앱 코드는 [조건·정렬·페이지](UPGRADING.md#공개-queryset으로-이전할-때)의 인자를 바꿔야 한다. 이전 개발판과 비교해 마이그레이션 파일과 Cargo 의존성·잠금 파일에는 변경이 없다.
+
+| 실행 | 확인한 내용 |
+| --- | --- |
+| [패키지](https://github.com/progresshans/nuages/actions/runs/52737649313/job/163222681639) | 소스와 세 크레이트의 체크섬, 격리 레지스트리에서 CLI 설치와 매크로·런타임을 사용하는 앱 실행 |
+| [독립 프로젝트](https://github.com/progresshans/nuages/actions/runs/52737649313/job/163222682205) | macOS에서 Minimal, Lantern, API, Board를 생성하고 소유권 테스트를 각각 실행했다. 소스 묶음과 고정 Git 커밋, 생성 명령 재실행 거절을 확인했다. |
+| [웹 인터페이스](https://github.com/progresshans/nuages/actions/runs/52737649313/job/163222682059) | Board·Shop·Agenda·Supply·주문 요청의 생성 클라이언트 5개 일치, 테스트 53개, 타입 검사와 배포용 프런트엔드 빌드 |
+| [DB 이전·중단·복구](RECOVERY.md#queryset-이전-이후-orchard-검증) | Orchard의 0.4~0.7 전환, 세 엔진에서 잠금 실패 뒤 재개·재실행, 비가역 변경의 거절, 복원본에 쓰고 원본 대조 |
+| [Rust 문서 재확인](https://github.com/progresshans/nuages/actions/runs/52738478433/job/163225459175) | 첫 검사에서 경고 4개를 발견해 [예제를 실제 QuerySet 선언으로 이동](https://github.com/progresshans/nuages/pull/579)하고 블록을 닫았다. `7c13b511`에서 문서 생성 경고 0개, 클라이언트 5개와 웹 테스트 53개를 재확인했다. |
+
+[외부 앱의 제목 추천](../dev/lantern/src/desk.rs)은 등록된 리소스의 권한을 유지하면서 이름을 붙인 조건과 정렬, 열 선택, 최대 5건 제한을 조합했다. [소유권 검사](../dev/lantern/tests/ownership.rs)에서 같은 검색어로 다른 사용자의 행을 가져오거나 유효한 ID로 타인의 제목을 읽을 수 없었다. 생성된 실행 파일에서는 소유자 저장, 접근할 수 없는 상세의 404, 오래된 수정의 409, 재시작과 알림 한 건을 확인했다.
+
+| 외부 앱 | 설치한 코드 | 빌드 시간(초) | 새로 만든 산출물 | 재사용 |
+| --- | --- | ---: | ---: | ---: |
+| Minimal | 소스 묶음 | 94.899 | 224 | 10 |
+| Lantern | 소스 묶음 | 5.741 | 3 | 231 |
+| API + 모듈 | 고정 Git 커밋 | 36.201 | 6 | 227 |
+| Board | 소스 묶음 | 70.471 | 81 | 192 |
+
+[설치 도구](../dev/standalone.py)는 각 앱의 실행 파일과 테스트를 한 Cargo 호출에서 만들었다. 순서대로 같은 빌드 디렉터리를 사용했으므로 첫 앱 외에는 이전 결과를 재사용한다. 표는 해당 머신에서 관측한 빌드 시간이며 앱의 실행 속도나 서로 독립적인 최초 설치 시간 순위를 나타내지 않는다. 이 검사는 공개 발행이나 서비스 배포를 수행하지 않는다.
+
+### 첫 실행에서 중단된 범위
+
+[첫 워크스페이스 작업](https://github.com/progresshans/nuages/actions/runs/52737649313/job/163222682104)은 Rust 1.95에서 전체 기능을 켰을 때 매크로 검사 한 건과 SQLite 쿼리 흐름에서 실패했다. 이 작업은 서버 DB 검사와 수동 워크로드에 도달하지 않았다.
+
+- `distinct`가 값 조회의 공개 메서드가 됐는데 기존 테스트가 같은 사용자 메서드 이름을 허용했다. [선언 검사](https://github.com/progresshans/nuages/pull/580)는 충돌과 대체 이름을 모두 확인한다. 선언부 변경 시 같은 Cargo 호출에서 매크로 테스트도 선택한다.
+- [기본 스택에서 비교](https://github.com/progresshans/nuages/actions/runs/52740273599/job/163231480770)한 결과, 관련 열 정렬을 확인하던 `assert_queries`에서 스택 오버플로가 발생했다. [측정 대상의 Future를 한 번만 고정](https://github.com/progresshans/nuages/pull/581)하고 같은 컴파일러·프로필·드라이버·테스트로 확인했다. 관계 시나리오 Future가 32,888바이트에서 12,152바이트로 줄었고 SQLite 쿼리 흐름이 끝까지 실행됐다. 이는 Future 자체의 크기다. 최대 스택 사용량은 별도로 측정하지 않았다. 일반 조회에는 측정용 할당을 추가하지 않았다.
+- [로컬 메모리와 쓰기](LOCAL_DEVELOPMENT.md#queryset-재설계-때의-로컬-메모리와-쓰기)는 원격 작업과 구분한다. 독립 프로젝트 설치와 패키지, 이전·복구, 웹 인터페이스는 별도 실행 결과다.
+
 ## ORM과 마이그레이션 통합 검사
 
 **[e4d01029](https://github.com/progresshans/nuages/tree/e4d01029edde83111df147d4a00024ef5b67fe19)의 ORM과 마이그레이션을 확인했다.** [검수표 34개](ORM_CHECKLIST.md#검증-결과) · [기존 앱 이전](UPGRADING.md#orm과-마이그레이션-변경-적용하기) · [실행 비용](ORM_PERFORMANCE.md#권한-조회와-묶음-쓰기-실측) · [PR별 CI와 검토](reference/orm-pr.csv)
