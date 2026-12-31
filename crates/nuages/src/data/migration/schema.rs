@@ -946,11 +946,15 @@ impl Schema {
                     "model removal or rename is ambiguous for {name}"
                 )));
             };
+            // A change to a comment or a secondary index location is
+            // independent of tuple identity. Adjust only those annotations
+            // before comparing key members, just as for ordinary columns.
+            let previous = after.metadata_changes(name, before, &mut steps);
             if before.primary != after.primary
                 || before
                     .primary
                     .iter()
-                    .any(|name| before.column(name).ok() != after.column(name).ok())
+                    .any(|name| previous.column(name).ok() != after.column(name).ok())
             {
                 return Err(Error::Schema(format!(
                     "changing primary key fields or their order on {name} requires a separate table and data migration"
@@ -966,7 +970,6 @@ impl Schema {
                     "changing scope on {name} needs an explicit migration"
                 )));
             }
-            let previous = after.metadata_changes(name, before, &mut steps);
             if let Some(change) = after.key_change(name, &previous)? {
                 steps.push(change);
             }

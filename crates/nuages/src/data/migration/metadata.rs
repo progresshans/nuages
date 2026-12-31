@@ -93,6 +93,93 @@ impl Table {
 mod tests {
     use crate::prelude::*;
 
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn tuple_metadata_preserves_rows_without_permitting_key_edits() -> Result<()> {
+        macro_rules! shelf {
+            ($model:ident $(, $option:meta)*) => {
+                #[derive(Model)]
+                #[model(name="archive.Shelf", table="archive_shelf", primary_key(zone, number))]
+                struct $model {
+                    #[column(max_len = 24 $(, $option)*)]
+                    zone: String,
+                    number: i64,
+                }
+            }
+        }
+        shelf!(Original);
+        shelf!(Placed, index, db_tablespace = "pg_default");
+        shelf!(
+            Annotated,
+            index,
+            db_tablespace = "warehouse",
+            db_comment = "Location"
+        );
+
+        let root = tempfile::tempdir()?;
+        let old = App::new("Archive")
+            .composite::<Original>()
+            .project(root.path())?;
+        let first = old.migrations().make()?.unwrap();
+        let original = std::fs::read(&first)?;
+        old.migration_command("apply").await?;
+        let app = old.start().await?;
+        let saved = app
+            .scope(Original::create([
+                Original::ZONE.set("West".into()),
+                Original::NUMBER.set(7),
+            ]))
+            .await?;
+        app.close().await;
+
+        let placed = App::new("Archive")
+            .composite::<Placed>()
+            .project(root.path())?;
+        assert!(
+            matches!(placed.migrations().preview()?.unwrap().changes.as_slice(),
+            [MigrationChange::AlterKey{columns,add:true,unique:false,..}] if columns==&["zone"])
+        );
+        placed.migrations().make()?;
+        placed.migration_command("apply").await?;
+        let current = App::new("Archive")
+            .composite::<Annotated>()
+            .project(root.path())?;
+        assert!(
+            matches!(current.migrations().preview()?.unwrap().changes.as_slice(),
+            [MigrationChange::ColumnMetadata {column,..}] if column=="zone")
+        );
+        current.migrations().make()?;
+        current.migration_command("apply").await?;
+        let app = current.start().await?;
+        assert_eq!(
+            app.scope(Annotated::get(saved.pk())).await?.pk(),
+            saved.pk()
+        );
+        app.close().await;
+        assert_eq!(std::fs::read(first)?, original);
+
+        // A simultaneous metadata change must never hide a new field
+        // definition or a different order of the primary key.
+        let previous = placed.migrations().schema()?;
+        let mut incompatible = current.migrations().schema()?;
+        incompatible
+            .models
+            .get_mut("archive.Shelf")
+            .unwrap()
+            .columns[0]
+            .max_len = Some(64);
+        assert!(incompatible.changes_from(&previous).is_err());
+        let mut reordered = current.migrations().schema()?;
+        reordered
+            .models
+            .get_mut("archive.Shelf")
+            .unwrap()
+            .primary
+            .reverse();
+        assert!(reordered.changes_from(&previous).is_err());
+        Ok(())
+    }
+
     #[derive(Model)]
     #[model(name = "metadata.Entry", table = "metadata_entry")]
     struct Before {
