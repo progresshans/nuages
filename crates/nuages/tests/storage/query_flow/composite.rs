@@ -31,6 +31,23 @@ struct Before {
     units: i32,
 }
 
+#[allow(dead_code)] // Intermediate schema, before the optional note.
+#[derive(Model)]
+#[model(
+    name = "rack.Slot",
+    table = "rack_slot",
+    primary_key(zone, number),
+    index(units)
+)]
+struct Indexed {
+    #[column(min = 1, db_column = "slot_no")]
+    number: i64,
+    #[column(max_len = 40)]
+    zone: String,
+    #[column(min = 0)]
+    units: i32,
+}
+
 #[derive(Model)]
 #[model(
     name = "rack.Slot",
@@ -79,12 +96,18 @@ fn do_not_implicitly_replace_an_existing_primary_key() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn register(app: App, current: bool) -> App {
+pub(super) enum Stage {
+    Original,
+    Indexed,
+    Current,
+}
+
+pub(super) fn register(app: App, stage: Stage) -> App {
     let app = app.model::<Warehouse>().composite::<Bin>();
-    if current {
-        app.composite::<Slot>()
-    } else {
-        app.composite::<Before>()
+    match stage {
+        Stage::Original => app.composite::<Before>(),
+        Stage::Indexed => app.composite::<Indexed>(),
+        Stage::Current => app.composite::<Slot>(),
     }
 }
 
