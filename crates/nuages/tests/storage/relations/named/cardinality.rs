@@ -52,6 +52,15 @@ pub(super) async fn exercise() -> Result<()> {
     let (_, stats) = measure_queries(async {
         assert!(matches!(HiddenName::count().await, Err(Error::Forbidden)));
         assert!(matches!(HiddenLead::exists().await, Err(Error::Forbidden)));
+        assert!(matches!(HiddenLead::get([]).await, Err(Error::Forbidden)));
+        assert!(matches!(
+            RestrictedTickets::get([]).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            RestrictedGuests::get([]).await,
+            Err(Error::Forbidden)
+        ));
         let none = RestrictedTickets::filter_expr(Filter::none());
         assert!(matches!(none.count().await, Err(Error::Forbidden)));
         assert!(matches!(none.exists().await, Err(Error::Forbidden)));

@@ -66,8 +66,8 @@ pub use migration::{
 };
 #[doc(hidden)]
 pub use named::{
-    BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionRoot,
-    ProjectionSlot,
+    BatchResult, FlatProjection, KeyedProjection, ProjectionDefault, ProjectionFields,
+    ProjectionRoot, ProjectionSlot,
 };
 pub use named::{FromQuery, QueryView};
 #[doc(hidden)]

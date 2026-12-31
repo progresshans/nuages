@@ -16,6 +16,7 @@ mod validation;
 pub use batch::BatchProjection;
 mod eager;
 mod filters;
+mod keyed;
 pub mod load;
 mod many;
 pub use many::ManyToMany;
@@ -420,6 +421,36 @@ impl Transaction {
         children: S,
         bounds: Bounds,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
+        self.collect_related::<M, C, L, S, _>(
+            parents,
+            ids,
+            via,
+            through,
+            children,
+            bounds,
+            HashMap::new(),
+        )
+        .await
+    }
+
+    // A named result may need several owned copies of a child for repeated
+    // parent keys. Keep its decoding at the row boundary on the normal query.
+    async fn collect_related<
+        M: Model,
+        C: Model,
+        L: Model,
+        S: BatchProjection<C>,
+        R: keyed::Collect<M::Id, S::Output>,
+    >(
+        &mut self,
+        parents: &QuerySet<M>,
+        ids: &[M::Id],
+        via: &Field,
+        through: Option<(&QuerySet<L>, &Field, Membership)>,
+        children: S,
+        bounds: Bounds,
+        mut grouped: R,
+    ) -> Result<R> {
         let parents = self.prepare(parents)?;
         let children = children.__joined()?;
         let targets = self.prepare(children.source)?;
@@ -514,7 +545,6 @@ impl Transaction {
         // Compile the scopes even on an empty page. Unauthorized nested
         // predicates must fail before any shortcut based on the input keys.
         let mut sql = build(self)?;
-        let mut grouped = HashMap::<M::Id, Vec<S::Output>>::new();
         if ids.is_empty() || bounds.limit == Some(0) {
             return Ok(grouped);
         }
@@ -562,15 +592,11 @@ impl Transaction {
                 sql.push(" ORDER BY ");
                 order(&mut sql)?;
             }
-            let rows = sql
-                .collect_rows(self.connection_mut(), |row| {
-                    let row = Row(row);
-                    Ok((M::Id::read(&row, "$parent")?, (children.decode)(&row)?))
-                })
-                .await?;
-            for (id, value) in rows {
-                grouped.entry(id).or_default().push(value);
-            }
+            sql.collect_rows(self.connection_mut(), |row| {
+                let row = Row(row);
+                grouped.child(M::Id::read(&row, "$parent")?, || (children.decode)(&row))
+            })
+            .await?;
             if batches.peek().is_none() {
                 break;
             }

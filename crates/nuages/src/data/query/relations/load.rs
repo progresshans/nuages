@@ -140,6 +140,30 @@ impl<M: LoadModel, S: Layout<M>> FromQuery<M> for Loaded<M, S> {
     }
 }
 
+impl<M: LoadModel, S: Layout<M>> crate::data::KeyedProjection<M> for Loaded<M, S> {
+    async fn __by_keys(
+        query: &QuerySet<M>,
+        tx: &mut Transaction,
+        ids: &[M::Id],
+    ) -> Result<Vec<Option<Self>>> {
+        let prepared = S::prepare(query, tx)?;
+        let mut slots = record::<M, S>(query, 0)?
+            .__keys(tx, ids)
+            .await?
+            .__into_slots();
+        if S::BATCH && slots.iter().any(Option::is_some) {
+            S::expand(tx, query, prepared, slots.iter_mut().flatten().collect()).await?;
+        }
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.map(|draft| Ok(Self(S::finish(draft)?, PhantomData)))
+                    .transpose()
+            })
+            .collect()
+    }
+}
+
 macro_rules! load_methods {
     ($shape:ty, $query:expr) => {
         /// Join single references and batch collections after the parent slice.
