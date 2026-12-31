@@ -43,7 +43,7 @@ let stories = Resource::<Story>::new()
 직접 조회할 때는 **누구의 권한으로 읽는지**를 먼저 정한다.
 
 - 리소스 목록은 `view.objects()`로 읽는다. 독립적으로 보고서를 만들 수 있는 리소스라면 트랜잭션에서도 `tx.resource::<M>(name)?`로 읽는다. 두 곳에서 같은 함수를 호출하려면 [`impl ReadScope<M>`](#화면과-명령에서-같은-보고서-쓰기)를 인자로 받는다. 행마다 필드를 숨기거나 중첩 객체를 보여 주면 `.page(n)`으로 등록된 표현을 유지한다.
-- `App::model`로 등록한 저장 전용 모델은 [`QuerySet<M>`](MODELS.md#모델에서-조건과-정렬-선택하기)를 사용한다. 예를 들어 [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 직원 자격을 확인한 뒤 `Inquiry::query()`로 시작한다. 모델을 리소스로 등록하거나 필수 감사를 지정하면 직접 조회할 수 없다.
+- `App::model`로 등록한 저장 전용 모델은 [`QuerySet<M>`](MODELS.md#모델에서-조건과-정렬-선택하기)를 사용한다. 예를 들어 [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 직원 자격을 확인한 뒤 `Inquiry::query()`로 시작한다. 보호 등록 `App::mount`와 필수 감사는 일반 직접 조회를 막는다. [독립 API](ADMIN.md#모델을-유지하면서-http-경로-추가)는 `App::resource`로 등록한다.
 - 고정된 열을 Rust 구조체로 받으려면 [`projection!`](#보이는-열을-구조체로-읽기)로 모델에서 타입을 가져온다. 타입을 직접 쓰거나 여러 모델이 같은 결과를 쓰면 [`#[derive(FromQuery)]`](MODELS.md#이름-있는-조회-결과와-관계)를 선택한다. 두 선언 모두 `select::<T>()` 뒤에 조건·정렬을 붙이고 결과를 읽을 수 있다. 저장 조회는 `page(n, size)`, 등록한 리소스는 `page(n)`으로 실행한다. 리소스가 허용하는 고정 열과 동적 표현의 차이는 [조회 경로별 선택](MODELS.md#이름-있는-조회-결과와-관계)에서 확인한다.
 
 ## 읽기와 재시도 이름 선택
@@ -760,7 +760,7 @@ let (urgent, count, first) = ctx.read(async |db| {
 let next = first.next_number();
 ```
 
-- `one()`은 일치하는 행이 정확히 하나여야 하는 조회다. `first()`는 없을 수 있는 첫 항목을 읽는다. `get_many(&ids)`는 키 순서대로 누락 자리를 남긴다. [모델과 권한 조회 비교](MODELS.md#여러-키를-한-번에-조회하기)
+- `one()`은 일치하는 행이 정확히 하나여야 하는 조회다. `first()`는 없을 수 있는 첫 항목을 읽는다. `get(&ids)`는 키 순서대로 누락 자리를 남긴다. [모델과 권한 조회 비교](MODELS.md#여러-키를-한-번에-조회하기)
 - `page(1)`은 다음 페이지가 있는지 확인한다. `offset(2).limit(3).all()`은 허용된 두 행을 지나 세 행까지만 요청한다. 보이는 필드가 행마다 달라질 수 있는 JSON과 고정 결과 모두 [실행 전에 크기를 확인](MODELS.md#권한이-적용된-정확한-범위)한다.
 - `get(id)`는 필터까지 일치하는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수, `exists()`는 보이는 결과가 있는지를 반환한다. 페이지의 각 행은 권한이 적용된 값이다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
 - `ResourceQuery`는 트랜잭션을 가변으로 빌린다. 같은 조건으로 여러 번 읽을 때는 `let mut`에 담는다. `refine`은 부모를 잠시 빌려 조건을 추가하고 끝나면 부모를 다시 쓸 수 있다. 조회마다 같은 트랜잭션의 범위를 확인한다. 결과를 캐시하거나 다른 조직으로 바꾸지 않는다.
@@ -825,7 +825,7 @@ let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
 
 두 호출은 각각 현재 범위에서 한 번 집계한다. `count()`는 NULL을 세지 않으므로 두 화면 모두에 공개되고 항상 값이 있는 게시 여부 열을 골랐다. [두 앱의 공지 검사](../examples/desk-kit/tests/support/receipts.rs)는 특정 공지만 골라 집계 SQL 한 번으로 세 건수를 확인한다. 로그인·조직 확인·부모 조회는 별도의 SQL을 쓸 수 있다.
 
-- `ReadScope`의 `get(id)`, `get_many(&ids)`, `first()`, `count()`, `exists()`는 두 입력 모두에서 같은 호출법을 쓴다. `get`은 숨겨진 키를 찾으면 `NotFound`를, `get_many`는 같은 위치에 `None`을 돌려준다. 키를 공개하지 않는 리소스에서는 두 연산을 모두 거절한다. `first`는 조회에 지정한 정렬과 필터를 유지한다.
+- `ReadScope`의 `get(id)`, `get(&ids)`, `first()`, `count()`, `exists()`는 두 입력 모두에서 같은 호출법을 쓴다. `get(id)`는 숨겨진 키를 찾으면 `NotFound`를, `get(&ids)`는 같은 위치에 `None`을 돌려준다. 키를 공개하지 않는 리소스에서는 두 연산을 모두 거절한다. `first`는 조회에 지정한 정렬과 필터를 유지한다.
 - `let mut subset = notices.refine(Notice::PUBLISHED.eq(false));`처럼 현재 조건을 좁혀 읽고 나면 다시 원래 범위를 사용할 수 있다. 분기를 쓰는 동안 원본을 함께 사용할 수 없다. 반복한 조회를 같은 시점으로 고정하려면 호출자가 스냅샷을 연다.
 - [Supply의 승인 대기 발주](../examples/supply/src/purchasing.rs)는 `pending_queue(orders)`에서 현재 범위에 대기 조건을 추가해 건수와 조건을 적용한 조회를 함께 반환한다. 재고 현황은 건수만 사용하고 관리자 내려받기는 같은 스냅샷에서 공급처별로 묶는다. 관리자에 표시하지 않는 열은 사용하지 않는다.
 - `ReadScope`는 `nuages::prelude::*`에 포함된다. `Objects`와 `ResourceQuery` 모두 `aggregate(|p| p.on_hand.sum())`으로 한 번에 집계한다. 미리 구성한 지표는 `aggregate_expr(total)`에 넘긴다. 그룹별 결과는 `group_by(|p| p.reorder_at).annotate(|p| p.id.count())` 뒤에 `all()` 또는 `page(page)`를 붙인다.

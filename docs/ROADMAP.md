@@ -4,7 +4,7 @@
 
 ### A–D · 모델 하나로 일반 업무와 운영 화면 만들기
 
-**설계 채택, 구현 진행 중.** 기준은 [기존 QuerySet 통합](#공개-queryset-재설계)이다. 아래 번호는 사용자 동작을 찾는 색인이다. 실제 제공 여부는 구현 링크와 실행 결과를 확인한다. [구조](ARCHITECTURE.md#모델과-화면) · [조회 의미](QUERYSET.md#다음-공개-계약) · [입력과 결과](MODELS.md#모델에서-입력과-출력으로) · [관리자](WEB.md#독립-관리자) · [개발과 검증](DELIVERY.md#모델과-관리자-개발)
+**설계 채택, 구현 진행 중.** 기준은 [기존 QuerySet 통합](#공개-queryset-재설계)이다. 아래 번호는 사용자 동작을 찾는 색인이다. 실제 제공 여부는 구현 링크와 실행 결과를 확인한다. [구조](ARCHITECTURE.md#모델과-화면) · [조회 의미](QUERYSET.md#통합한-공개-계약) · [입력과 결과](MODELS.md#모델에서-입력과-출력으로) · [관리자](WEB.md#독립-관리자) · [개발과 검증](DELIVERY.md#모델과-관리자-개발)
 
 | 범위 | 목표와 소비 앱 |
 |---|---|
@@ -18,6 +18,12 @@
 | C5–C9 | 관계 입력 키와 응답 분리, 작업별 스키마, 집계와 중첩 결과, OpenAPI와 실제 응답, 수동 명세의 타입 기반 이전을 검증한다. |
 | D1–D4 | 모델 한 줄 등록, 폼과 기본 CRUD, 직원 및 그룹 권한, 변경·삭제와 같은 트랜잭션에서 남기는 이력을 검증한다. |
 | D5–D9 | 관계 검색·정렬·선택기, 계산 열, 인라인과 일괄 변경, 사용자 정의 화면과 서비스 호출, 깊은 목록의 SQL 비용을 확인한다. |
+
+**구현 확인 경로**
+- A — [키 조회](MODELS.md#여러-키를-한-번에-조회하기), [관계 조건](RELATION_PATHS.md), [정렬](ORDERING.md), [계산 결과](ANNOTATIONS.md), [명시적 지연 조회를 유지한 이유](ORM_PERFORMANCE.md#실험-결과와-선택). `get(&ids)`는 관계가 포함된 이름 있는 결과까지 지원한다.
+- B — [기존 앱 이전](UPGRADING.md#모델과-직원-화면을-분리할-때), [트랜잭션에 연결한 쓰기](../crates/nuages/src/data/writes.rs), [모델별 권한과 이력](ADMIN.md). 기존 보호 등록은 그대로 유지한다.
+- C — [자동 시각](MODEL_FIELDS.md), [문자열과 열거형](TEXT_FIELDS.md), [모델 폼](MODEL_FORMS.md), [작업별 JSON](API.md#하나의-api에서-작업별-응답-선택하기), [중첩 DTO](MODELS.md#관계까지-포함하는-사용자-정의-dto). 기존 계약 유지는 [Books](../examples/books/src/authors.rs), [Shop](../examples/shop/src/catalog.rs), [Supply](../examples/supply/src/stock_check.rs)의 소비 앱에서 확인한다.
+- D — [기본 직원 편집기](ADMIN.md), [직원별 목록 변경](../crates/nuages/tests/storage/admin/standalone/operations.rs), [Supply 발주 순위](../examples/supply/src/demand.rs), [Agenda 인라인과 일괄 작업](../examples/agenda/tests/types/presentations.rs).
 
 공통 소스와 공개 타입은 한 명이 통합한다. A의 독립적인 조건·결과·지연 로딩 실험과 B의 등록 경계를 먼저 병렬 진행한다. C의 공통 필드 계약에서 폼·응답·D의 기본 화면으로 나누고, 고급 화면에서 결합한다. 마지막에는 Shop·Agenda·Supply·Board·Books·Desk Kit, 새 앱 Lantern, 이전 앱 Orchard의 기능과 데이터를 비교한다. 패키지 공개 발행과 운영 배포는 이 범위에 없다.
 
