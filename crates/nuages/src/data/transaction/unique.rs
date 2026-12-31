@@ -115,6 +115,16 @@ impl Transaction {
         self.savepoint(async |tx| {
             let clock = WriteTime::creation::<M>()?;
             if tx.inner.dialect() == Dialect::MySql {
+                // The MySQL conflict probe replays failed groups. A factory
+                // must not run twice, or overwrite an existing value.
+                if M::FIELDS.iter().any(|f| f.factory) {
+                    let mut count = 0;
+                    for row in rows {
+                        let (_, created) = tx.write_unique(&target, row).await?;
+                        count += usize::from(created || target.update);
+                    }
+                    return Ok(count);
+                }
                 // The fallback nests group and row savepoints inside this
                 // one. Keep that driver future out of the enclosing frame,
                 // with one allocation for the batch rather than per row.

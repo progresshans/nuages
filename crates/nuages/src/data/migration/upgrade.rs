@@ -251,8 +251,8 @@ impl Upgrade {
         }
     }
 
-    /// Add, replace or remove an integer or text insert default on an
-    /// existing ordinary column. No existing value is rewritten.
+    /// Add, replace or remove a constant integer/text default or a database
+    /// clock expression on an existing column. Preserve existing values.
     pub fn literal_default<M: Model>(field: &str) -> Self {
         Self {
             model: M::NAME.into(),
@@ -477,7 +477,9 @@ fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column>
     if table.indexes.iter().flatten().any(|key| key == name) {
         return Err(invalid(&table.name, "cannot change an indexed field"));
     }
-    if matches!(edit, Edit::Nullability { .. } | Edit::Precision { .. })
+    if (matches!(edit, Edit::Nullability { .. } | Edit::Precision { .. })
+        || matches!(edit, Edit::LiteralDefault { .. })
+            && table.column(name)?.kind == Kind::UtcDateTime)
         && matches!(
             table.column(name)?.kind,
             Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
@@ -721,8 +723,10 @@ fn transform(model: &str, before: &Table, after: &Table, edits: &[Edit]) -> Resu
                         column.default = target.default;
                     }
                     Edit::LiteralDefault { .. }
-                        if matches!(target.kind, Kind::Text | Kind::Integer)
-                            && column.literal_default != target.literal_default =>
+                        if matches!(
+                            target.kind,
+                            Kind::Text | Kind::Integer | Kind::UtcDateTime
+                        ) && column.literal_default != target.literal_default =>
                     {
                         column.literal_default.clone_from(&target.literal_default);
                     }

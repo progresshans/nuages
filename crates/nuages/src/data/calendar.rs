@@ -32,7 +32,6 @@ impl Date {
         date_range(self.0.first_of_month(), self.0.last_of_month(), zone_name)
     }
 
-    #[cfg(feature = "i18n")]
     pub(crate) fn display_parts(self) -> (i32, u8, u8) {
         (
             self.0.year().into(),
