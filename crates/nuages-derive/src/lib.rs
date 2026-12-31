@@ -792,8 +792,8 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
-    let model_checks = check::expand(&rules, model, fields, &rt, &mut checks)?;
-    let partial_keys = check::unique_if(&conditional, model, fields, &rt, &mut checks)?;
+    let model_checks = check::expand(&rules, model, fields, &rt, &record, &mut checks)?;
+    let partial_keys = check::unique_if(&conditional, model, fields, &rt, &record, &mut checks)?;
     let mut create_fields = Vec::new();
     let mut patch_fields = Vec::new();
     let mut create_assign = Vec::new();
@@ -863,6 +863,12 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             private,
         } = Column::parse(field)?;
         for (rule, other) in period_rules {
+            if composite {
+                return Err(Error::new_spanned(
+                    rule,
+                    "calendar uniqueness needs a scalar model identity; use a database unique key for composite storage",
+                ));
+            }
             let Some(date_index) = fields
                 .named
                 .iter()
@@ -915,7 +921,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 "a composite storage model uses explicit values for actor and timestamps",
             ));
         }
-        if primary.contains(&key) && default.is_some() {
+        if primary.contains(&key) && (default.is_some() || factory.is_some() || db_now) {
             return Err(Error::new_spanned(
                 ident,
                 "supply every primary key field on create",
@@ -1203,6 +1209,9 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                     }
                     fn validator(field: &str) -> Option<#rt::FieldValidator> {
                         match field { #(#validators,)* _ => None }
+                    }
+                    fn insert_default(field: &str) -> Option<#rt::Result<#rt::Scalar>> {
+                        match field { #(#factories,)* _ => None }
                     }
                     fn text_rule(field: &str) -> Option<#rt::TextRule> {
                         match field { #(#text_rules,)* _ => None }

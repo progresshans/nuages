@@ -36,6 +36,10 @@ pub trait CompositeModel: Send + Sync + Sized + 'static {
     #[doc(hidden)]
     fn validator(field: &str) -> Option<crate::data::FieldValidator>;
     #[doc(hidden)]
+    fn insert_default(_field: &str) -> Option<Result<Scalar>> {
+        None
+    }
+    #[doc(hidden)]
     fn checks() -> Vec<CheckExpr> {
         Vec::new()
     }

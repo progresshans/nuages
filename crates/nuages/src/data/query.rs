@@ -1336,6 +1336,25 @@ mod batch;
 mod through;
 pub(super) use batch::{GROUP_BINDS, insert_with_target};
 
+// Factories run only on omitted values, inside the actual write unit.
+// The resulting assignments still pass ordinary storage validation.
+fn apply_factories<M>(
+    values: &mut Vec<Assignment<M>>,
+    fields: &'static [Field],
+    generate: fn(&str) -> Option<Result<Scalar>>,
+) -> Result<()> {
+    for field in fields.iter().filter(|field| field.factory) {
+        if !values.iter().any(|a| a.0.name == field.name) {
+            values.push(Assignment(
+                field,
+                Node::Literal(generate(field.name).ok_or(Error::Invalid(field.name))??),
+                PhantomData,
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn prepare_insert<M: Model>(
     values: &mut Vec<Assignment<M>>,
     organization: Option<Scope>,
@@ -1349,17 +1368,7 @@ fn prepare_insert<M: Model>(
             Some(_) => return Err(Error::Forbidden),
         }
     }
-    // Fill only absent slots. Explicit NULL is not an omitted value.
-    // Generated values still pass through normal bounds and validation.
-    for f in M::FIELDS.iter().filter(|f| f.factory) {
-        if !values.iter().any(|a| a.field().name == f.name) {
-            values.push(Assignment(
-                f,
-                Node::Literal(M::insert_default(f.name).ok_or(Error::Invalid(f.name))??),
-                PhantomData,
-            ));
-        }
-    }
+    apply_factories(values, M::FIELDS, M::insert_default)?;
     // Reject caller-supplied primary keys before inserting our own. An
     // integer key is left to the engine, including in multi-row inserts.
     validate(values, true)?;

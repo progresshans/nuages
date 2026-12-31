@@ -271,6 +271,15 @@ impl Table {
     }
 
     pub(super) fn from_composite<M: crate::data::CompositeModel>() -> Result<Self> {
+        if M::FIELDS
+            .iter()
+            .any(|f| M::PRIMARY.contains(&f.name) && f.generated_on_omission())
+        {
+            return Err(Error::Schema(format!(
+                "{} requires explicit values for every primary key member",
+                M::NAME
+            )));
+        }
         if M::PRIMARY.len() < 2 {
             return Err(Error::Schema(format!(
                 "{} needs at least two primary key fields",

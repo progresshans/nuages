@@ -86,12 +86,15 @@ fn mutation<M: CompositeModel>(
 
 pub(super) async fn save<M: CompositeModel>(
     key: Option<Vec<Scalar>>,
-    values: Vec<Assignment<M>>,
+    mut values: Vec<Assignment<M>>,
 ) -> Result<M> {
     access(TxMode::Write, async move |tx| {
         authorize::<M>(tx)?;
         tx.require_write()?;
         let updating = key.is_some();
+        if !updating {
+            super::super::apply_factories(&mut values, M::FIELDS, M::insert_default)?;
+        }
         let (sql, key) = mutation(tx.connection_mut().dialect(), key, &values)?;
         match sql.execute(tx.connection_mut()).await?.rows_affected() {
             0 if updating => return Err(Error::NotFound),

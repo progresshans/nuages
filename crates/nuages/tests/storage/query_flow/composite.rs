@@ -11,13 +11,21 @@ struct Warehouse {
 }
 
 #[derive(Model)]
-#[model(name = "rack.Bin", table = "rack_bin", primary_key(warehouse, number))]
+#[model(name = "rack.Bin", table = "rack_bin", primary_key(warehouse, number), check(number > 0))]
 struct Bin {
     #[column(native, on_delete = Restrict)]
     warehouse: UuidRef<Warehouse>,
     number: i64,
     #[column(default = "empty")]
     label: String,
+    #[column(default_fn = default_marker)]
+    marker: Option<i64>,
+    #[column(db_default = now())]
+    created: UtcDateTime,
+}
+
+fn default_marker() -> Option<i64> {
+    Some(17)
 }
 
 #[derive(Model)]
@@ -131,7 +139,24 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         let warehouse = UuidRef::new(owner.id);
         let bin = Bin::create([Bin::WAREHOUSE.set(warehouse), Bin::NUMBER.set(8)]).await?;
         assert_eq!(bin.label, "empty");
+        assert_eq!(bin.marker, Some(17));
+        assert!(bin.created > "2020-01-01T00:00:00Z".parse()?);
         assert_eq!(Bin::get((warehouse, 8)).await?.pk(), bin.pk());
+        let stamp = "2000-01-01T00:00:00Z".parse()?;
+        let manual = Bin::create([
+            Bin::WAREHOUSE.set(warehouse),
+            Bin::NUMBER.set(9),
+            Bin::MARKER.set(None),
+            Bin::CREATED.set(stamp),
+        ])
+        .await?;
+        assert_eq!((manual.marker, manual.created), (None, stamp));
+        let changed = Bin::update(manual.pk(), [Bin::LABEL.set("Full".into())]).await?;
+        assert_eq!((changed.marker, changed.created), (None, stamp));
+        assert!(matches!(
+            Bin::create([Bin::WAREHOUSE.set(warehouse), Bin::NUMBER.set(0)]).await,
+            Err(Error::Constraint)
+        ));
         assert!(matches!(
             Bin::create([
                 Bin::WAREHOUSE.set(UuidRef::new(UuidKey::new_v4()?)),

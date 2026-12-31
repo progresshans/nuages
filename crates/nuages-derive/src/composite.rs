@@ -49,3 +49,33 @@ pub(super) fn key(
     };
     Ok((model_key, input))
 }
+
+#[test]
+fn composite_keys_cannot_be_generated_or_silently_ignore_calendar_rules() {
+    for (key, payload) in [
+        ("default_fn = next_code", ""),
+        ("default = 1", ""),
+        ("db_default = now()", ""),
+        ("", "unique_for_date = date"),
+        ("", "unique_for_month = date"),
+        ("", "unique_for_year = date"),
+    ] {
+        let key = if key.is_empty() {
+            String::new()
+        } else {
+            format!("#[column({key})]")
+        };
+        let payload = if payload.is_empty() {
+            String::new()
+        } else {
+            format!("#[column({payload})]")
+        };
+        let definition = format!(
+            r#"
+            #[model(name = "stock.Tag", table = "tag", crate = "nuages", primary_key(code, batch))]
+            struct Tag {{ {key} code: i64, batch: i64, {payload} label: String, date: Date }}
+        "#
+        );
+        assert!(super::expand(syn::parse_str(&definition).unwrap()).is_err());
+    }
+}
