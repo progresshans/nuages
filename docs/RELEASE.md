@@ -1,6 +1,28 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p66-앱을-현행-개발판으로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#모델과-서비스-호출-이전) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## 모델 필드와 직원 작업 통합 검증
+
+[A–E 동작과 소비 앱](ROADMAP.md#지금) · [기존 앱 이관](UPGRADING.md#모델과-서비스-호출-이전) · [검토·일반 병합과 실행 비용](DELIVERY.md#ae-병렬-작업과-검사-비용) · [관리자 메모리 비교](ORM_PERFORMANCE.md#키-목록-조회와-관리자-전체-선택)
+
+[첫 통합 후보](https://github.com/progresshans/nuages/tree/a4ae36ef9e168111ff31fd5fbb15fd1cec3414b3)에서는 [수동 후보 검사](https://github.com/progresshans/nuages/actions/runs/52959311315)의 `release` 범위를 사용했다. 일반 PR은 경량 검사만 실행한다. 패키지 검사는 격리된 로컬 레지스트리에서 수행한다.
+
+**첫 실행의 전체 상태는 실패다.** [워크스페이스](https://github.com/progresshans/nuages/actions/runs/52959311315/job/163967979599)와 [Orchard](https://github.com/progresshans/nuages/actions/runs/52959311315/job/163967979907)에서 `i18n`을 함께 켰을 때 번역 키를 모으는 중 공유 참조에서 폼 설정을 꺼내려다 컴파일이 중단됐다. 두 실행은 DB 동작의 근거로 사용하지 않는다. [수정 PR](https://github.com/progresshans/nuages/pull/656)은 폼과 리소스가 설정을 빌려 주도록 했고, 파일 선택 목록의 경로를 번역 키에 노출하지 않는 검사와 관련 변경에서 기존 storage 실행에 `i18n`을 켜는 규칙을 추가했다.
+
+첫 소스에서 완료한 세 작업의 결과는 아래와 같다. 변경 후 소스와 구별한다.
+
+- [독립 설치](https://github.com/progresshans/nuages/actions/runs/52959311315/job/163967980042)는 macOS와 Rust 1.101.0에서 소스 묶음 세 개와 커밋에 고정한 Git 앱 한 개를 실행했다. 네 앱 모두 기존 설치에 덮어쓰기를 거부하고 소유권 검사를 통과했다. 최소 앱과 모듈을 붙인 API는 최초 이전 1회, 재적용 0회, 생성 201, 접근할 수 없는 상세 404, 오래된 변경 409와 정상 종료·재시작을 확인했다. Lantern은 재시작 후 비공개 상세와 알림 1건을 대조했다.
+- [격리된 패키지 설치](https://github.com/progresshans/nuages/actions/runs/52959311315/job/163967979999)에서 소스·CLI·매크로 파일의 체크섬과 의존성을 확인하고, 로컬 시험 레지스트리에서 CLI를 설치한 뒤 모듈이 있는 API를 빌드했다. 공개 배포는 실행하지 않았다.
+- [인터페이스](https://github.com/progresshans/nuages/actions/runs/52959311315/job/163967980093)에서 Board, Shop, Agenda, Supply와 주문 요청용으로 선택한 다섯 클라이언트를 재생성해 비교했다. 브라우저 계약 테스트 60개, 타입 검사, 번들 빌드와 전체 기능을 켠 Rust 문서 링크 검사가 통과했다.
+
+### 데이터와 API에서 확인할 경계
+
+- [기존 Agenda 입장권](../examples/agenda/tests/types/talk_upgrade.rs)은 유효 범위 밖의 정원이 남아 있으면 이전을 거절한다. 기존 행과 결제 12.34·19.99, 최초 이력 파일을 대조하고 원본 열을 수정한 후 같은 변경을 재개한다. 기존 배지를 다시 제시하면 같은 영수증을 받고 참석 횟수와 합계 32.33은 그대로여야 한다.
+- [Shop](../examples/shop/tests/commerce/upgrade.rs)의 기존 태그 연결·단가·수량, [생성 열 오류](../crates/nuages/tests/storage/resource_reads/generated.rs)와 [Books](../examples/books/examples/legacy_codes.rs)의 외부 복합 키 순서를 확인한다. 복합 키는 저장 전용 경로를 사용한다.
+- [이전 도중 한 단위 차이](../crates/nuages/src/data/migration/catalog/tests/managed/wide.rs)는 `WideDecimal<38, 30>`의 양 끝에서 확인한다. 일치하지 않는 값을 덮어쓰지 않고 구간을 되돌린다. 같은 정밀도와 스케일에서 기본 표현과 서버 표현을 바꿀 수 있다. 임의의 정밀도 축소는 지원하지 않는다.
+- PostgreSQL 배열과 구간은 해당 엔진에서만 지원한다. MySQL의 암시적 커밋 직후에는 [열 설명과 생성 식](../crates/nuages/src/data/migration/server/tests/created.rs), [이름 변경 후 제약](../crates/nuages/src/data/migration/default_tests.rs)을 대조한다.
+- [직원 액션](ADMIN.md#선택한-행에-일반-함수-실행하기)은 실행 시점의 권한과 대상을 다시 확인한다. 전체 선택 미리보기의 메모리 개선은 확정 후 콜백이 받는 전체 행의 메모리까지 제한하지 않는다.
 
 ## 모델과 관리자 통합 검증
 
