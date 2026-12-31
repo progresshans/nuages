@@ -30,6 +30,29 @@ struct Settings {
 - `validate`는 타입이 지정된 값에 대해 정적 오류 코드를 돌려주는 순수 함수다. 직접 쓰기와 입력 검사 모두에서 호출할 수 있으므로 DB 접속·메일 발송 등 부수 효과를 넣지 않는다. 폼에서 받은 값은 저장 시에도 확인한다. 임의의 SQL 식으로 이 검사를 우회할 수 없으며 DB 제약으로 보장할 규칙은 CHECK도 사용한다.
 - `error_messages`는 코드별 기본 설명을 지정한다. API는 오류 코드와 경로를 유지하고 설명을 `params.message`로 내보낸다. 화면은 해당 언어에서 번역한 문구를 우선한다. [동일 값의 입력과 직접 갱신](../crates/nuages/tests/storage/forms/fields.rs)을 비교한다. 표시·검증 설정은 저장 이력에 포함하지 않는다.
 
+## 날짜 기준 중복 검사
+
+```rust
+#[derive(Model)]
+#[model(name = "journal.Post", table = "journal_post")]
+struct Post {
+    id: Key<Self>,
+    #[column(unique_for_date = published)]
+    title: String,
+    #[column(unique_for_month = published)]
+    series: Option<String>,
+    #[column(unique_for_year = published)]
+    edition: i32,
+    published: UtcDateTime,
+}
+```
+
+날짜 또는 UTC 시각을 기준으로 문자열·정수의 중복을 확인한다. 날짜는 연월일, 월은 연도에 관계없이 월 번호, 연도는 달력 연도를 비교한다. 값이나 날짜가 NULL이면 건너뛴다. 같은 행을 제외하고 변경한 값 또는 날짜에 대해서만 비교한다.
+
+직원·API·HTML의 리소스 저장은 접근이 허용된 대상 안에서 같은 트랜잭션으로 검사한다. 중복이면 422를 반환하며 변경을 취소한다. 현재 사용자에게 숨겨진 필드나 행별 가림이 필요한 입력은 중복 조회로 우회하지 않는다. 일반 저장 모델에서는 `atomic` 안에서 생성·수정한 결과에 `row.validate_unique_periods().await?`를 호출할 수 있다. [생성·수정과 서비스에서의 실패 처리](../crates/nuages/tests/storage/forms/periods.rs)
+
+이 규칙은 [Django의 날짜별 검증](https://docs.djangoproject.com/en/6.1/ref/models/fields/#unique-for-date)처럼 동시 요청을 직렬화하는 DB 제약을 설치하지 않는다. 각 트랜잭션에 보이는 행을 검사하므로 업무에서 반드시 유일해야 하면 기간 키를 모델에 두고 데이터베이스의 복합 고유 제약으로 보장한다. 조건부 일괄 변경과 직접 SQL에 자동 적용하지 않는다.
+
 ## 입력받을 열 고르기
 
 ```rust

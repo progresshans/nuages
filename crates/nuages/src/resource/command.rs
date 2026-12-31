@@ -230,6 +230,33 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .map(|(tx, _)| tx)
     }
 
+    async fn check_periods(
+        &self,
+        tx: &mut crate::data::Transaction,
+        actor: &crate::auth::Actor,
+        row: &M,
+        prior: Option<&M>,
+    ) -> Result<()> {
+        if M::PERIODS.is_empty() {
+            return Ok(());
+        }
+        let access = Self::access(Some(actor), Some(row));
+        self.key_query(Some(actor))?
+            .validate_periods(tx.connection_mut(), row, prior, |field, calendar| {
+                if M::ROW_ACCESS.is_some()
+                    || [field, calendar].into_iter().any(|f| {
+                        !access.permits(f)
+                            || !self.model_scalar(f)
+                            || super::mask::affects::<M, Site>(f)
+                    })
+                {
+                    return Err(Error::Forbidden);
+                }
+                Ok(self.input_name(field))
+            })
+            .await
+    }
+
     pub(super) async fn stage_as(
         &self,
         mut tx: crate::data::Transaction,
@@ -277,6 +304,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     .collect::<Vec<_>>();
                 let row;
                 (tx, row) = self.writers.write(tx, &actor, values, None).await?;
+                self.check_periods(&mut tx, &actor, &row, None).await?;
                 (
                     row.id(),
                     "create",
@@ -540,6 +568,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         }
                         (action_name, submitted, updated, notify)
                     };
+                    self.check_periods(&mut tx, &actor, &updated, Some(&current))
+                        .await?;
                     // Compare the locked row against the actual stored values,
                     // including when a browser submits every control.
                     let mut fields = Vec::new();

@@ -3,6 +3,64 @@
 use nuages::prelude::*;
 use serde_json::json;
 
+#[tokio::test]
+async fn db_clock_upgrade_keeps_old_rows_and_never_calls_application_defaults() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn sequence() -> Result<i64> {
+        Ok(CALLS.fetch_add(1, Ordering::Relaxed) as i64 + 1)
+    }
+    #[derive(Model)]
+    #[model(name = "archive.Entry", table = "archive_entry")]
+    struct Before {
+        id: Key<Self>,
+        serial: i64,
+        created: UtcDateTime,
+    }
+    #[derive(Model)]
+    #[model(name = "archive.Entry", table = "archive_entry")]
+    struct Entry {
+        id: Key<Self>,
+        #[column(default_fn=sequence)]
+        serial: i64,
+        #[column(db_default=now())]
+        created: UtcDateTime,
+    }
+    let root = tempfile::tempdir()?;
+    let old = App::new("Archive").model::<Before>().project(root.path())?;
+    old.migrations().make()?;
+    old.migration_command("apply").await?;
+    let app = old.start().await?;
+    let stamp = "2001-01-01T00:00:00Z".parse()?;
+    app.scope(Before::create([
+        Before::SERIAL.set(99),
+        Before::CREATED.set(stamp),
+    ]))
+    .await?;
+    app.close().await;
+    let new = App::new("Archive").model::<Entry>().project(root.path())?;
+    new.migrations()
+        .make_with(&[Upgrade::literal_default::<Entry>("created")])?;
+    new.migration_command("apply").await?;
+    assert!(new.migrations().make()?.is_none());
+    let app = new.start().await?;
+    app.scope(async {
+        let old = Entry::query().one().await?;
+        assert_eq!((old.serial, old.created), (99, stamp));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        let current = Entry::create([]).await?;
+        assert_eq!(current.serial, 1);
+        assert!(current.created > stamp);
+        let explicit = Entry::create([Entry::SERIAL.set(50)]).await?;
+        assert_eq!(explicit.serial, 50);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        Ok(())
+    })
+    .await?;
+    app.close().await;
+    Ok(())
+}
+
 #[derive(Model)]
 #[model(name = "publishing.Stamp", table = "publishing_stamp")]
 struct ExistingStamp {
