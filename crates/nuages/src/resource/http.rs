@@ -335,6 +335,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             } else {
                 input::only(&ctx.query, &["pick", "page"])?;
             }
+        } else if admin && matches!(view, View::Edit) && ctx.query.contains_key("inline") {
+            input::only(&ctx.query, &["inline", "page"])?;
+            ctx.page()?;
+            if !self
+                .inlines(true)
+                .any(|group| group.parent_paging() && ctx.query["inline"] == group.name())
+            {
+                return Err(Error::Invalid("inline page"));
+            }
         } else if deleting {
             input::only(
                 &ctx.query,

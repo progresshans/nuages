@@ -1,16 +1,18 @@
 //! Staff labels have a finite, declared target. Bind the typed reference
 //! once and fetch only its selected text for the current page's distinct IDs.
 use super::{
-    Actor, AdminRegistration, Field, HasColumns, Model, Permission, Policy, RecordKey, Resource,
+    AdminRegistration, EditorKey, Field, HasColumns, Model, Policy, RecordKey, Resource, StaffRow,
 };
 use crate::{
-    Error, ObjectId, Result,
+    Error, ObjectId, Permission, Result,
+    auth::Actor,
     data::{
         Filter, Ordered, Projected, QuerySet,
         paths::{FieldPath, LabelPath, Path},
         read_column,
     },
     db::Conn,
+    resource::picker::Picker,
     resource::read::Visible,
 };
 use futures_util::future::BoxFuture;
@@ -24,6 +26,7 @@ type Values = BTreeMap<ObjectId, Value>;
 
 pub(in crate::resource) struct Reference {
     pub path: LabelPath,
+    pub(super) picker: Option<Picker>,
     pub target: TypeId,
     pub target_name: &'static str,
     pub allowed: fn(&Actor) -> bool,
@@ -48,22 +51,61 @@ impl<M: HasColumns> AdminRegistration<'_, M> {
         T: Ordered<Bound = String> + 'static,
         FieldPath<P, T, I>: Projected<M>,
     {
-        let path = select(M::filter_columns());
-        let label = LabelPath::new(path).map_err(|_| {
-            Error::Schema(format!(
-                "{}: related requires a visible text field on a single unscoped foreign key",
-                M::NAME
-            ))
-        });
-        self.options.references.push(label.map(|path| Reference {
-            path,
-            target: TypeId::of::<P::Target>(),
-            target_name: P::Target::NAME,
-            allowed: |actor| actor.can_model::<P::Target>(Permission::View),
-            read: read::<P::Target, T>,
-        }));
+        self.options
+            .references
+            .push(reference(select(M::filter_columns())));
         self
     }
+}
+
+impl<M: HasColumns> AdminRegistration<'_, M>
+where
+    M::Id: EditorKey<M>,
+{
+    /// Display, search and assign a related model through its staff label.
+    /// The target needs an independent editor and the operator must have
+    /// View on both models. Selection is rechecked under lock on submission.
+    pub fn autocomplete<P, T, const I: usize>(
+        self,
+        select: impl FnOnce(&M::Filters) -> FieldPath<P, T, I>,
+    ) -> Self
+    where
+        P: Path<Root = M>,
+        T: Ordered<Bound = String> + 'static,
+        FieldPath<P, T, I>: Projected<M>,
+        <P::Target as Model>::Id: EditorKey<P::Target>,
+    {
+        let result = reference(select(M::filter_columns())).and_then(|mut link| {
+            let field = StaffRow::<M>::field(link.path.via.name)?;
+            let label = StaffRow::<P::Target>::field(link.path.label.name)?;
+            link.picker = Some(Picker::staff::<StaffRow<P::Target>>(field, label));
+            Ok(link)
+        });
+        self.options.references.push(result);
+        self
+    }
+}
+
+fn reference<P, T, const I: usize>(path: FieldPath<P, T, I>) -> Result<Reference>
+where
+    P: Path,
+    T: Ordered<Bound = String> + 'static,
+    FieldPath<P, T, I>: Projected<P::Root>,
+{
+    let path = LabelPath::new(path).map_err(|_| {
+        Error::Schema(format!(
+            "{}: related requires a visible text field on a single unscoped foreign key",
+            P::Root::NAME
+        ))
+    })?;
+    Ok(Reference {
+        path,
+        picker: None,
+        target: TypeId::of::<P::Target>(),
+        target_name: P::Target::NAME,
+        allowed: |actor| actor.can_model::<P::Target>(Permission::View),
+        read: read::<P::Target, T>,
+    })
 }
 
 fn read<'a, T: Model, V: Ordered<Bound = String> + 'static>(

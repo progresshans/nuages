@@ -609,7 +609,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     fn can_create(&self, actor: Option<&Actor>) -> bool {
-        !self.read_only && actor.is_some_and(M::can_create)
+        !self.read_only
+            && actor.is_some_and(M::can_create)
+            && (self.standalone.is_none()
+                || M::FIELDS.iter().all(|f| {
+                    f.kind.is_key()
+                        || f.kind == Kind::Revision
+                        || f.from_actor
+                        || !f.required_on_create()
+                        || self.rules.options(f).writable(f, true)
+                }))
     }
 
     fn access(actor: Option<&Actor>, row: Option<&M>) -> FieldAccess<M> {
@@ -918,6 +927,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .entry(M::NAME)
                 .or_default()
                 .push(resource.clone());
+        }
+        // Implicit inline children have staff permissions and history but
+        // no independent URLs or parent selector. Only the parent's group
+        // can supply an authorized parent key.
+        if resource
+            .standalone
+            .as_ref()
+            .is_some_and(|owner| owner.inline_only)
+        {
+            return Ok(resource);
         }
         registry.sites.register(&resource)?;
         resource.register_admin_pages(registry)?;

@@ -135,6 +135,44 @@ admin.register::<Category>().list(|c| c.name);
 
 이 선언은 한 외래키로 도달하는 일반 문자열 열을 사용한다. 관계 선택 입력을 추가하거나 JSON API의 필드를 바꾸지 않는다. 조직, 동적 행 정책이나 선택 가능한 대상 목록이 필요하면 기존 `Resource`의 `membership`, `nested`와 `picker`를 사용한다. [권한 회수와 일괄 읽기 검증](../crates/nuages/tests/storage/admin/standalone/references.rs)
 
+### 검색해서 참조를 고르고 하위 행 편집하기
+
+[Books 서가 관리](../examples/books/src/shelves.rs)는 서가 위치를 검색하고 구획을 같은 폼에서 저장한다. 모델에는 별도 공개 스키마가 필요 없다.
+
+```rust
+pub fn register(admin: &mut AdminSite) {
+    admin.register::<Room>().search(|r| r.label);
+    admin.register::<Shelf>()
+        .list(|s| (s.id, s.code))
+        .search(|s| s.code)
+        .autocomplete(|s| s.room.label)
+        .inline::<Section>();
+}
+```
+
+`autocomplete`는 한 번 지정한 참조와 이름을 목록·검색·필터·정렬과 입력 선택기에 사용한다. 읽기 전용 이름만 필요할 때는 `.related(...)`를 쓴다. 대상의 독립 편집기에 이름 열이 보여야 하며 현재 직원이 양쪽 모델을 조회할 수 있어야 한다. 새 값을 저장할 때도 같은 트랜잭션에서 유효한 대상인지 다시 검사한다. 비공개 참조와 라벨을 선택할 수 없다. 조직이나 업무 정책이 있는 대상에는 [명시적인 리소스 선택기](../crates/nuages/src/resource/picker.rs)와 기존 관계 규칙을 사용한다.
+
+`inline::<Section>()`은 부모를 가리키는 필수 참조 한 개를 찾는다. 하위 모델의 테이블 이름이 폼 그룹 이름이 된다. 하위 행을 추가·수정할 수 있고 추가용 빈 행은 하나다. 부모와 자식은 모두 `Revision`이 필요하다. 독립 하위 편집기는 직접 접근하는 목록·생성 경로를 열지 않는다. 한 페이지를 넘는 기존 행은 같은 부모 수정 화면의 이전·다음 링크로 조회한다. 페이지 이동 전에는 수정한 값을 먼저 저장한다. 폼에서 부모 키를 임의로 교체할 수 없다.
+
+그룹 이름과 참조, 삭제 여부를 고르려면 `inline_named`를 쓴다. `inline_with`는 별도 정책이 있는 자식 리소스와 해당 관리 화면을 연결한다. 두 메서드 모두 `admin.register`와 `admin.resource`에서 쓸 수 있다.
+
+```rust
+admin.register::<Shelf>().inline_named(
+    "sections",
+    Section::SHELF,
+    ChildWrites::new().create().update().delete().extra(2),
+);
+
+admin.resource(BATCHES).inline_with(
+    "lines",
+    Line::BATCH,
+    Resource::<Line>::new().default_admin(),
+    ChildWrites::new().create().update(),
+);
+```
+
+하위 모델의 추가·수정·삭제 권한을 각각 확인한다. 자식의 검증, 버전 확인, 저장 또는 감사 기록이 실패하면 부모의 변경도 취소한다. [실제 서가 등록·권한 회수·실패 복구](../examples/books/tests/library/shelves.rs) · [명명한 그룹과 자식 권한](../crates/nuages/tests/storage/admin/standalone/children.rs) · [보호된 하위 리소스](../crates/nuages/tests/storage/inline.rs)
+
 ### 권한과 변경 이력
 
 직원 자격과 모델 작업 권한은 따로 부여한다. 직원 등록만으로는 모델에 접근할 수 없다. 예를 들어 기존 직원에게 조회와 수정만 허용하려면 다음을 실행한다.
