@@ -295,6 +295,17 @@ async fn same_child(tx: &mut Transaction, schedule: &Schedule) -> Result<()> {
     assert_eq!(tx.keys(&excluded).await?, schedule.ids);
     let negated = Show::filter(|s| s.tickets.valid & !s.tickets.seat.eq(2));
     assert_eq!(tx.keys(&negated).await?, [preview, closing]);
+    // Closing has a valid ticket for seat 6 but its priority is NULL.
+    // Negating UNKNOWN still yields UNKNOWN. Exclusion keeps non-matches.
+    let local_null =
+        Show::filter(|s| !(s.priority.eq(Some(1)) & s.tickets.valid & s.tickets.seat.eq(6)));
+    assert_eq!(tx.keys(&local_null).await?, [opening, preview, workshop]);
+    let excluded_null =
+        Show::exclude(|s| s.priority.eq(Some(1)) & s.tickets.valid & s.tickets.seat.eq(6));
+    assert_eq!(tx.keys(&excluded_null).await?, schedule.ids);
+    let mixed_null =
+        Show::filter(|s| !((s.priority.eq(Some(1)) | s.tickets.seat.eq(2)) & s.tickets.valid));
+    assert_eq!(tx.keys(&mixed_null).await?, [workshop]);
     // Mixed OR must share the ticket when the other arm fails. A parent
     // with no ticket can still qualify on its own fields.
     let mixed = Show::filter(|s| s.tickets.valid & (s.tickets.seat.eq(2) | s.name.eq("Closing")));

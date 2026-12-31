@@ -18,6 +18,7 @@ struct Step<'a> {
 struct Bindings<'a> {
     steps: Vec<Step<'a>>,
     preserve_missing: bool,
+    local_terms: bool,
 }
 
 fn matches_null(test: &Expr) -> bool {
@@ -66,9 +67,9 @@ impl<'a> Bindings<'a> {
                     test.check_subquery(Some(last.read))?;
                 }
             }
-            // In particular, explicit any/none/count and subqueries must
-            // not contribute their own child bindings to this expression.
-            _ => {}
+            // Explicit quantifiers and subqueries do not contribute their
+            // own bindings. An outer-row term may have SQL UNKNOWN truth.
+            _ => self.local_terms = true,
         }
         Ok(())
     }
@@ -123,6 +124,11 @@ impl<'a> Bindings<'a> {
                     level = next;
                 }
                 predicate(sql, dialect, org, test, level)?;
+                if self.local_terms && parent != 0 && rest.is_empty() {
+                    // A related test means "a matching child exists". A
+                    // child's UNKNOWN is a non-match, unlike a local NULL.
+                    sql.push(" IS TRUE");
+                }
                 for _ in rest {
                     sql.push(")");
                 }
@@ -154,7 +160,16 @@ pub(in crate::data::query) fn render(
         return plan.condition(sql, dialect, org, expr, root);
     };
 
-    sql.push("EXISTS (SELECT 1 FROM ");
+    if plan.local_terms {
+        // TRUE IN preserves UNKNOWN when a parent comparison is NULL
+        // and no other child makes the condition TRUE. EXISTS would
+        // give FALSE instead, changing a surrounding SQL NOT.
+        sql.push("TRUE IN (SELECT ");
+        plan.condition(sql, dialect, org, expr, root)?;
+        sql.push(" FROM ");
+    } else {
+        sql.push("EXISTS (SELECT 1 FROM ");
+    }
     if plan.preserve_missing {
         // A missing path can satisfy IS NULL or another arm of an OR.
         // Seed one row even when the first relation is absent.
@@ -163,7 +178,6 @@ pub(in crate::data::query) fn render(
             step.edge
                 .left_join(sql, dialect, org, root + step.parent, root + i + 1)?;
         }
-        sql.push(" WHERE ");
     } else {
         // Every binding in a positive conjunction is required.
         let level = root + first + 1;
@@ -176,9 +190,15 @@ pub(in crate::data::query) fn render(
         }
         sql.push(" WHERE ");
         anchor.edge.link(sql, dialect, org, root, level)?;
-        sql.push(" AND ");
     }
-    plan.condition(sql, dialect, org, expr, root)?;
+    if !plan.local_terms {
+        sql.push(if plan.preserve_missing {
+            " WHERE "
+        } else {
+            " AND "
+        });
+        plan.condition(sql, dialect, org, expr, root)?;
+    }
     sql.push(")");
     Ok(())
 }
