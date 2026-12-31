@@ -354,7 +354,10 @@ impl Registry {
         }
         // Only apps using a UUID and an effect ledger need the mapping.
         // Model primary and foreign keys always store the UUID itself.
-        let audit = self.commands || self.audit_scopes || self.models.values().any(|m| m.audit);
+        let audit = self.commands
+            || self.resource_audit
+            || self.audit_scopes
+            || self.models.values().any(|m| m.audit);
         #[cfg(feature = "images")]
         let attachments = !self.image_options.is_empty();
         #[cfg(not(feature = "images"))]

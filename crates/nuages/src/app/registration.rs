@@ -35,9 +35,14 @@ impl Registry {
                 M::NAME
             )));
         }
+        if !self.independent && !model.protected {
+            // Retain the declaration responsible for closing direct access.
+            model.policy_site = Some((site, self.origin));
+        }
         model.policy_site.get_or_insert((site, self.origin));
-        model.staff_permissions = M::STAFF_PERMISSIONS;
-        model.audit |= M::STAFF_PERMISSIONS;
+        model.protected |= !self.independent;
+        model.staff_permissions |= M::STAFF_PERMISSIONS;
+        model.audit |= !self.independent && M::STAFF_PERMISSIONS;
         Ok(())
     }
     pub(crate) fn model<M: Model>(&mut self) -> Result<()> {
@@ -59,6 +64,7 @@ impl Registry {
                 rust_name: M::RUST_NAME,
                 projectable: M::COLUMNS,
                 policy_site: None,
+                protected: false,
                 staff_permissions: false,
                 explicit_model: None,
                 reports: Default::default(),
@@ -114,11 +120,36 @@ impl App {
             Ok(())
         })
     }
+    /// Protect this model and its nested resources against direct ORM access.
+    /// All reads and changes must continue through the registered policies.
     #[track_caller]
     pub fn mount<M: Policy<Site>, Site: 'static>(self, resource: Resource<M, Site>) -> Self {
+        self.install_resource(resource, false)
+    }
+
+    /// Install an HTTP surface without changing the model's storage contract.
+    ///
+    /// The resource's policy, schema, field masks and membership checks still
+    /// apply to its routes and named reports. Direct ORM access is for trusted
+    /// application code and does not apply the HTTP policy. A required audit
+    /// or any [App::mount] on this model continues to disallow direct access.
+    #[track_caller]
+    pub fn resource<M: Policy<Site>, Site: 'static>(self, resource: Resource<M, Site>) -> Self {
+        self.install_resource(resource, true)
+    }
+
+    #[track_caller]
+    fn install_resource<M: Policy<Site>, Site: 'static>(
+        self,
+        resource: Resource<M, Site>,
+        independent: bool,
+    ) -> Self {
         self.register("model", M::NAME, |registry| {
             let previous = registry.requires_accounts;
-            resource.install(registry)?;
+            registry.independent = independent;
+            let result = resource.install(registry);
+            registry.independent = false;
+            result?;
             if !previous && registry.requires_accounts {
                 registry.account_model = Some((M::NAME, registry.origin));
             }
