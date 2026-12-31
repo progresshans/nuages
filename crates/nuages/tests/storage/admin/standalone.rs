@@ -10,6 +10,10 @@ struct Title {
     text: String,
     #[column(private)]
     editor_secret: Option<String>,
+    #[column(auto_now_add)]
+    first_saved: UtcDateTime,
+    #[column(auto_now)]
+    last_saved: UtcDateTime,
 }
 
 fn admin(site: &mut AdminSite) {
@@ -55,6 +59,18 @@ async fn one_line_installs_staff_crud_and_history_without_changing_direct_access
     let form = editor.get(add).await?.expect_status(200);
     assert!(form.text()?.contains("name=\"text\""));
     assert!(!form.text()?.contains("editor_secret"));
+    assert!(!form.text()?.contains("name=\"first_saved\""));
+    assert!(!form.text()?.contains("name=\"last_saved\""));
+    editor
+        .post_form(
+            add,
+            &[
+                ("first_saved", "2000-01-01T00:00:00Z"),
+                ("text", "injected"),
+            ],
+        )
+        .await?
+        .expect_status(403);
     editor
         .post_form(add, &[("editor_secret", "hidden"), ("text", "injected")])
         .await?
@@ -66,6 +82,7 @@ async fn one_line_installs_staff_crud_and_history_without_changing_direct_access
     let key = Key::<Title>::new(1)?;
     let stored = app.scope(Title::get(key)).await?;
     assert_eq!(stored.text, "Original");
+    assert_eq!(stored.first_saved, stored.last_saved);
     assert!(stored.editor_secret.is_none());
     app.scope(Title::update(
         key,
@@ -86,6 +103,8 @@ async fn one_line_installs_staff_crud_and_history_without_changing_direct_access
         .expect_status(303);
     let changed = app.scope(Title::get(key)).await?;
     assert_eq!(changed.text, "Changed");
+    assert_eq!(changed.first_saved, stored.first_saved);
+    assert!(changed.last_saved >= stored.first_saved);
     assert_eq!(
         changed.editor_secret.as_deref(),
         Some("admin must not see this")

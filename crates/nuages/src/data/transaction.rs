@@ -371,8 +371,20 @@ impl Transaction {
     pub async fn insert_many<M: Model>(&mut self, rows: Vec<Vec<Assignment<M>>>) -> Result<usize> {
         self.require_write()?;
         self.authorize::<M>()?;
+        self.insert_group(rows, None, query::clock::WriteTime::creation::<M>()?)
+            .await
+    }
+
+    // The public entry point owns authorization and one clock sample.
+    // Multiple MySQL insert savepoints belong to that same logical batch.
+    async fn insert_group<M: Model>(
+        &mut self,
+        rows: Vec<Vec<Assignment<M>>>,
+        target: Option<&query::Unique<M>>,
+        clock: query::clock::WriteTime,
+    ) -> Result<usize> {
         self.rollback_only = true;
-        let n = query::insert_many(&mut self.inner, rows, self.scope).await?;
+        let n = query::insert_with_target(&mut self.inner, rows, self.scope, target, clock).await?;
         self.rollback_only = false;
         #[cfg(feature = "cache")]
         if n > 0 {

@@ -1,6 +1,6 @@
 use super::{
     Assignment, Dialect, Error, Model, QuerySet, Result, Transaction,
-    query::{self, Unique},
+    query::{self, Unique, clock::WriteTime},
 };
 use crate::data::{Filter, Selection};
 
@@ -113,18 +113,14 @@ impl Transaction {
             return Ok(0);
         }
         self.savepoint(async |tx| {
+            let clock = WriteTime::creation::<M>()?;
             if tx.inner.dialect() == Dialect::MySql {
                 // The fallback nests group and row savepoints inside this
                 // one. Keep that driver future out of the enclosing frame,
                 // with one allocation for the batch rather than per row.
-                return Box::pin(tx.mysql_batch(rows, &target)).await;
+                return Box::pin(tx.mysql_batch(rows, &target, clock)).await;
             }
-            let n = query::insert_with_target(&mut tx.inner, rows, tx.scope, Some(&target)).await?;
-            #[cfg(feature = "cache")]
-            if n > 0 {
-                tx.cache_changed::<M>();
-            }
-            Ok(n)
+            tx.insert_group(rows, Some(&target), clock).await
         })
         .await
     }
@@ -137,6 +133,7 @@ impl Transaction {
         &mut self,
         rows: Vec<Vec<Assignment<M>>>,
         target: &Unique<M>,
+        clock: WriteTime,
     ) -> Result<usize> {
         let width = (query::GROUP_BINDS / M::FIELDS.len()).max(1);
         let mut count = 0;
@@ -144,7 +141,7 @@ impl Transaction {
         while rows.len() > 0 {
             let group: Vec<_> = rows.by_ref().take(width).collect();
             match self
-                .savepoint(async |tx| tx.insert_many(group.clone()).await)
+                .savepoint(async |tx| tx.insert_group(group.clone(), None, clock).await)
                 .await
             {
                 Ok(n) => count += n,

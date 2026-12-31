@@ -259,12 +259,35 @@ pub struct Field {
     pub target_columns: &'static [&'static str],
     pub on_delete: Option<OnDelete>,
     pub from_actor: bool,
+    /// Set by the ORM clock. This does not install a database default.
+    pub timestamp: Option<AutoTimestamp>,
     pub label: &'static str,
     pub multiline: bool,
     pub readable: bool,
     pub create: bool,
     pub update: bool,
     pub related: &'static [&'static str],
+}
+
+/// Application-managed UTC timestamps. The physical column remains a
+/// non-null UtcDateTime, including when a service adopts this on an old field.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name="blog.Post",table="blog_post")]
+/// struct Post {
+///     id: Key<Self>,
+///     #[column(auto_now)]
+///     modified: Option<UtcDateTime>,
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoTimestamp {
+    /// `#[column(auto_now_add)]` on insert only.
+    Created,
+    /// `#[column(auto_now)]` on insert and update.
+    Modified,
 }
 
 impl Kind {
@@ -342,6 +365,7 @@ impl Field {
             target_columns: &[],
             on_delete: None,
             from_actor: false,
+            timestamp: None,
             label: name,
             multiline: false,
             readable: false,
@@ -353,7 +377,10 @@ impl Field {
 
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
-        !self.nullable && self.default.is_none() && self.literal_default.is_none()
+        !self.nullable
+            && self.default.is_none()
+            && self.literal_default.is_none()
+            && self.timestamp.is_none()
     }
 
     /// The declared insert default in its wire representation. Respect field

@@ -16,6 +16,7 @@ use super::snapshot;
 use super::through;
 use nuages::prelude::*;
 
+mod automatic;
 mod bounds;
 mod current;
 #[cfg(feature = "html")]
@@ -44,6 +45,7 @@ fn run(url: Option<String>) -> Result<()> {
         .map_or("sqlite", |(scheme, _)| scheme);
     let configured = |published, masks| {
         let app = App::new("Sessions").accounts(Accounts::username());
+        let app = automatic::register(app);
         let app = bounds::register(app, published);
         let app = comparisons::register(app);
         let app = expr_update::register(app);
@@ -102,6 +104,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| relations::exercise(&app, root.path()))?;
     steps.run(|| through::exercise(&app))?;
     steps.run(|| unique::exercise(&app))?;
+    steps.run(|| automatic::exercise(&app))?;
     steps.run(|| current::exercise(&app))?;
     let (offers, memos) = steps.run(|| listing::exercise(&app))?;
     steps.run(|| nested_reads::exercise(&app, &directory))?;

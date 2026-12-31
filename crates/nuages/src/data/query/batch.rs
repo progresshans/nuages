@@ -115,7 +115,14 @@ pub(in crate::data) async fn insert_many<M: Model>(
     rows: Vec<Vec<Assignment<M>>>,
     organization: Option<Scope>,
 ) -> Result<usize> {
-    insert_with_target(conn, rows, organization, None).await
+    insert_with_target(
+        conn,
+        rows,
+        organization,
+        None,
+        clock::WriteTime::creation::<M>()?,
+    )
+    .await
 }
 
 pub(in crate::data) async fn insert_with_target<M: Model>(
@@ -123,11 +130,12 @@ pub(in crate::data) async fn insert_with_target<M: Model>(
     mut rows: Vec<Vec<Assignment<M>>>,
     organization: Option<Scope>,
     conflict: Option<&Unique<M>>,
+    clock: clock::WriteTime,
 ) -> Result<usize> {
     // Preserve which columns are absent, including per-row DB defaults.
     // Adjacent rows with the same column set can share an INSERT.
     for row in &mut rows {
-        let _ = prepare_insert(row, organization)?;
+        let _ = prepare_insert(row, organization, clock)?;
         row.sort_unstable_by_key(|v| v.0.name);
     }
     let mut total = 0;

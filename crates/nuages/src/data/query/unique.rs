@@ -21,7 +21,11 @@ impl<M: Model> Unique<M> {
             if M::SCOPE == Some(field.name) {
                 return Err(Error::Forbidden);
             }
-            if field.kind.is_key() || field.kind == Kind::Revision || !names.insert(field.name) {
+            if field.kind.is_key()
+                || field.kind == Kind::Revision
+                || field.timestamp.is_some()
+                || !names.insert(field.name)
+            {
                 return Err(Error::Invalid(field.name));
             }
         }
@@ -192,7 +196,12 @@ impl<M: Model> Unique<M> {
         if self.update {
             let assignments = columns
                 .iter()
-                .filter(|f| !f.kind.is_key() && M::SCOPE != Some(f.name) && !self.is_key(f))
+                .filter(|f| {
+                    !f.kind.is_key()
+                        && M::SCOPE != Some(f.name)
+                        && !self.is_key(f)
+                        && f.timestamp != Some(crate::data::AutoTimestamp::Created)
+                })
                 .map(|f| {
                     let column = ident(f.column);
                     format!("{column} = excluded.{column}")
