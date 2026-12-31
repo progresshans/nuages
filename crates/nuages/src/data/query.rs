@@ -757,7 +757,10 @@ impl<M: Entity> QuerySet<M> {
     crate::data::column_selectors!(M);
 
     // Even an EXISTS nested under OR or NOT can reveal protected rows.
-    pub(super) fn check_dependencies(&self, storage: &HashSet<TypeId>) -> Result<()> {
+    pub(super) fn check_dependencies(&self, storage: &HashSet<TypeId>) -> Result<()>
+    where
+        M: Model,
+    {
         if !self.all_relations(|model, _| storage.contains(&model)) {
             return Err(Error::Forbidden);
         }
