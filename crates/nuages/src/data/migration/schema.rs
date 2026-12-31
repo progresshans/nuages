@@ -276,6 +276,17 @@ impl Table {
             )));
         }
         for field in fields {
+            if let Some(crate::data::TextFormat::Choices(choices)) = field.text_format
+                && (field.multiline
+                    || choices
+                        .iter()
+                        .any(|(value, _)| field.validate_text(value).is_err()))
+            {
+                return Err(Error::Schema(format!(
+                    "{name}.{} needs single-line choices that fit the column",
+                    field.name
+                )));
+            }
             if let Some(LiteralDefault::Text(value)) = field.literal_default
                 && let Some(rule) = M::text_rule(field.name)
                 && !rule.accepts_stored(value)

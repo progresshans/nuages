@@ -104,6 +104,7 @@ pub use values::ValueRows;
 
 #[doc(hidden)]
 pub use serde_json::Value as Json;
+pub use text_rule::TextFormat;
 #[doc(hidden)]
 pub use text_rule::TextRule;
 #[doc(hidden)]
@@ -251,6 +252,7 @@ pub struct Field {
     pub unique: bool,
     pub default: Option<bool>,
     pub literal_default: Option<LiteralDefault>,
+    pub text_format: Option<TextFormat>,
     pub max_len: Option<usize>,
     pub min: Option<i64>,
     pub target: Option<&'static str>,
@@ -334,6 +336,7 @@ impl Field {
             unique: false,
             default: None,
             literal_default: None,
+            text_format: None,
             max_len: None,
             min: None,
             target: None,

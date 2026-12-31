@@ -1,5 +1,6 @@
 //! Derive the storage description, typed handles and selected inputs together.
 mod check;
+mod choices;
 mod load;
 mod named;
 mod paths;
@@ -97,8 +98,9 @@ pub fn queryset(model: TokenStream, input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Give an application's scalar newtype the storage, input and wire
-/// representation of its single field. The wrapper retains its Rust type.
+/// Use a scalar newtype or a unit enum as a model field. Text wrappers
+/// accept `#[model_field(email)]` and `#[model_field(slug)]`; enum variants
+/// can declare a stable wire `value` and a display `label`.
 #[proc_macro_derive(ModelField, attributes(model_field))]
 pub fn derive_field(input: TokenStream) -> TokenStream {
     field_value(parse_macro_input!(input as DeriveInput))
@@ -107,6 +109,9 @@ pub fn derive_field(input: TokenStream) -> TokenStream {
 }
 
 fn field_value(input: DeriveInput) -> Result<Tokens> {
+    if let Data::Enum(data) = &input.data {
+        return choices::expand(&input, data);
+    }
     const SHAPE: &str =
         "ModelField requires a concrete single-field tuple struct, such as struct Sku(String);";
     let name = &input.ident;
@@ -125,6 +130,7 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
     let mut seen = BTreeSet::new();
     let mut normalize = quote!(None);
     let mut validate = quote!(None);
+    let mut format = None;
     let mut raw_max_len = None;
     let mut canonical_input = None;
     let mut trim = false;
@@ -136,6 +142,16 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
         attr.parse_nested_meta(|meta| {
             match option_name(&meta, &mut seen)?.as_str() {
                 "trim" => trim = true,
+                "email" | "slug" => {
+                    if format.is_some() {
+                        return Err(meta.error("choose email or slug"));
+                    }
+                    format = Some(if meta.path.is_ident("email") {
+                        quote!(.with_format(#rt::TextFormat::Email))
+                    } else {
+                        quote!(.with_format(#rt::TextFormat::Slug))
+                    });
+                }
                 "normalize" => {
                     let path: Path = meta.value()?.parse()?;
                     normalize = quote!(Some(#path));
@@ -156,7 +172,7 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
                         Some(meta.value()?.parse::<LitInt>()?.base10_parse::<usize>()?);
                 }
                 _ => return Err(meta.error(
-                    "expected trim, normalize, validate, raw_max_len or canonical_input_max_len",
+                    "expected email, slug, trim, normalize, validate, raw_max_len or canonical_input_max_len",
                 )),
             }
             Ok(())
@@ -184,7 +200,8 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
             None => quote!(),
         };
         let raw = raw_max_len.map_or_else(|| quote!(None), |n| quote!(Some(#n)));
-        let rule = quote!(#rt::TextRule::new(#raw, #trim, #normalize, #validate)#allow_canonical);
+        let rule =
+            quote!(#rt::TextRule::new(#raw, #trim, #normalize, #validate)#allow_canonical #format);
         // Using String directly also accepts aliases, and prevents adding
         // an unrelated text codec to a non-text or already wrapped value.
         quote_spanned! {inner.span()=>
@@ -830,6 +847,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 __nuages_field.unique = #unique;
                 __nuages_field.default = #boolean;
                 __nuages_field.literal_default = #literal;
+                if let Some(rule) = #store::TEXT_RULE {
+                    __nuages_field.text_format = rule.format;
+                }
                 __nuages_field.max_len = #max_len;
                 __nuages_field.min = #min;
                 __nuages_field.target = #store::TARGET;

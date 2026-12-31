@@ -296,10 +296,15 @@ impl Rules {
     }
 
     pub(crate) fn options(&self, f: &Field) -> FieldOptions {
-        self.columns
+        let mut options = self
+            .columns
             .get(f.name)
             .map(|(_, r)| *r)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !options.no_read && (options.writable(f, true) || options.writable(f, false)) {
+            options.control.inherit_choices(f);
+        }
+        options
     }
     pub(crate) fn name(&self, f: &Field) -> &'static str {
         self.options(f).alias.unwrap_or(f.name)
@@ -397,7 +402,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ));
                 }
             }
-            options.control.validate(
+            let mut control = options.control;
+            if (create || update) && !options.no_read && !self.read_only {
+                control.inherit_choices(f);
+            }
+            control.validate(
                 &options.descriptor(f, false, self.is_nested(f)),
                 options.trim,
                 M::text_rule(f.name),

@@ -5,6 +5,16 @@ pub(super) const ORDERS: &str = "purchasing.items";
 const APPROVE: Action = Action::named("supply.approve");
 const REJECT: Action = Action::named("supply.reject");
 
+#[derive(ModelField, PartialEq)]
+pub(super) enum Status {
+    #[model_field(value = "pending", label = "대기")]
+    Pending,
+    #[model_field(value = "approved", label = "승인")]
+    Approved,
+    #[model_field(value = "rejected", label = "반려")]
+    Rejected,
+}
+
 #[derive(Model)]
 #[model(name = "supply.Purchase", table = "supply_purchase", audit = Required)]
 #[schema(fields(
@@ -27,7 +37,7 @@ pub(super) struct Purchase {
     #[column(label = "신청자", from_actor, on_delete = Restrict)]
     requester: Ref<User>,
     #[column(label = "처리 상태", max_len = 16, default = "pending")]
-    status: String,
+    status: Status,
     version: Revision,
 }
 
@@ -42,7 +52,7 @@ impl Policy for Purchase {
 
     fn allows(&self, actor: &Actor, action: Action) -> bool {
         manager(actor)
-            && self.status == "pending"
+            && self.status == Status::Pending
             && matches!(action, Action::Edit | APPROVE | REJECT)
     }
 
@@ -58,7 +68,7 @@ impl Policy for Purchase {
 // The stock desk only needs the number. The purchasing download groups the
 // same filtered rows on its already authorized staff snapshot.
 pub(super) async fn pending_queue<S: ReadScope<Purchase>>(orders: S) -> Result<(i64, S)> {
-    let mut queue = orders.filter(|p| p.status.eq("pending"));
+    let mut queue = orders.filter(|p| p.status.eq(Status::Pending));
     Ok((queue.count().await?, queue))
 }
 
@@ -90,10 +100,10 @@ pub(super) fn orders() -> Resource<Purchase> {
         .nested(Purchase::PRODUCT, inventory::card())
         .search(Purchase::SUPPLIER)
         .action(APPROVE, "approve", |_| {
-            Ok(vec![Purchase::STATUS.set("approved".into())])
+            Ok(vec![Purchase::STATUS.set(Status::Approved)])
         })
         .action(REJECT, "reject", |_| {
-            Ok(vec![Purchase::STATUS.set("rejected".into())])
+            Ok(vec![Purchase::STATUS.set(Status::Rejected)])
         })
         .admin(
             Admin::at("/admin/purchases/")
