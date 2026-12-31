@@ -49,7 +49,7 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
   {% elif field.widget == 'password' %}
   <input type="password" {{ attrs }}>
   {% else %}
-  <input type="{{ 'email' if field.widget == 'email' else 'text' }}" {{ attrs }} value="{{ value if value is not none else '' }}" dir="auto"{% if name == 'username' %} autocapitalize="none" spellcheck="false"{% endif %}>
+  <input type="{{ field.widget if field.widget in ['email', 'url'] else 'text' }}" {{ attrs }} value="{{ value if value is not none else '' }}" dir="auto"{% if name == 'username' %} autocapitalize="none" spellcheck="false"{% endif %}>
   {% endif %}
   {% if issues or field.help or password_help or keep_help or choice_help %}
   <div id="{{ id }}-info">
