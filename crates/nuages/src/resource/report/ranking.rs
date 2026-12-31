@@ -65,7 +65,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         ChildSite: 'static,
         S: Columns<M>,
     {
-        let window = page.window(self.resource.size)?;
+        let window = page.window(self.page_size())?;
         let child = count.handle.read(tx)?.source.resource;
         if self.columns.is_none()
             || !self.resource.admin_allows(self.actor)

@@ -79,7 +79,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
     ) -> Result<Page<S::Output>> {
         let source = self.value_source(distinct);
         let projection = source.checked_projection(columns, distinct)?;
-        let window = window.checked(source.resource.size)?;
+        let window = window.checked(source.page_size())?;
         projection
             .window_on(&source.query, conn, window, distinct)
             .await
@@ -140,7 +140,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         let cursor = self.query.resource_cursor(
             key,
             after,
-            self.resource.size,
+            self.page_size(),
             (self.resource.name, self.actor.map(|actor| actor.id)),
             self.check_fields(false)?,
         )?;
@@ -172,7 +172,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         group.check_modifiers(check)?;
         match page {
             Some(request) => {
-                let window = request.window(self.resource.size)?;
+                let window = request.window(self.page_size())?;
                 group
                     .page_on(&self.query, db, bound, window.number, window.size)
                     .await

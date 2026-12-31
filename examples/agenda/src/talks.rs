@@ -208,14 +208,16 @@ pub(super) fn register(app: App) -> App {
 /// the staff role that operates the scanner. Never include a badge in an
 /// admin list, detail, search, or edit form.
 #[cfg(feature = "html")]
-pub fn admission_desk(site: &mut AdminSite) {
-    site.register::<Talk>()
+pub fn admission_desk(admin: &mut AdminSite) {
+    admin
+        .register::<Talk>()
         .at("/admin/talks/")
         .label("입장 대상 발표")
         .list(|t| (t.id, t.title, t.track))
         .search(|t| t.title)
         .read_only();
-    site.register::<Admission>()
+    admin
+        .register::<Admission>()
         .at("/admin/admissions/")
         .label("입장 내역")
         .list(|a| (a.id, a.paid_usd))

@@ -91,7 +91,7 @@ let current = app.audit_key::<Notice>(Notice::ADMIN_RESOURCE, id).await?;
 
 [기존 소스](https://github.com/progresshans/nuages/tree/c4bf372ee30cc1a2181d1beb3dd3bf6d10222f89)에서 옮길 때 먼저 [로그인 설정](#로그인-실패-제한과-용량-설정-옮기기)을 확인한다. CLI와 앱을 같은 버전으로 맞추고 `nuages check --deploy --format json`의 `password_capacity`를 배포 대상에서 읽는다. [동시 로그인 측정](LOAD.md#로그인-수용량-변경-전후)은 서버별 적정값을 보장하지 않는다.
 
-- **경로**. 기존 `.api(path)`, `.pages(path)`와 `.admin(Admin::at(path))`를 유지할 수 있다. [경로 관례](WEB.md#리소스-이름에서-기본-주소-만들기)로 바꾸기 전 실제 리소스 이름, 조직 인자와 `describe`의 경로·작업 ID를 대조한다. `admin_site`의 주소는 관리자 디렉터리만 바꾼다.
+- **경로**. 기존 `.api(path)`, `.pages(path)`와 `.admin(Admin::at(path))`를 유지할 수 있다. [경로 관례](WEB.md#리소스-이름에서-기본-주소-만들기)로 바꾸기 전 실제 리소스 이름, 조직 인자와 `describe`의 경로·작업 ID를 대조한다. `admin_site`와 조직별 `admin_site_for`의 주소가 기본 편집기에도 적용된다. 예전 편집기 주소를 유지하려면 `Admin::at(...)` 또는 `admin.register::<Book>().at(...)`을 명시한다. 이전 URL에서 자동 리디렉션하지 않는다.
 - **관계**. 기존 `nested_with_picker`와 새 `nested`에 전달한 `RelationView`는 같은 선택·권한 검사를 사용한다. [Lantern의 주제 선택](FIRST_APP.md#2-입력-조회-권한을-한-번씩-정하기)을 참고한다.
 - **보고서**. 명시적인 읽기 스냅샷을 위해 서비스 명령을 활성화할 필요가 없다. 단, 기존 앱에서 `.commands()`를 제거할 때는 서비스 핸들러·암묵적 조회·작업·감사와 `migrations check`를 먼저 확인한다. 명령 기능은 효과 이력과 작업 테이블을 등록할 수 있다. 기존 이력을 임의로 제거하지 않는다.
 - **브라우저**. 429 또는 503에 `Retry-After`가 있으면 [공통 클라이언트](../examples/react/wire.js)의 `Problem.retry_after`로 읽을 수 있다. 없을 때는 속성도 생략한다. 쓰기와 로그인을 자동으로 재전송하지 않는다.

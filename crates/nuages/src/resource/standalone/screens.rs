@@ -1,6 +1,6 @@
 //! Custom presentations consume a scoped page. The application doesn't
 //! need to name the editor's internal row type or reconstruct user grants.
-use super::{Actor, AdminRegistration, EditorKey, Model, Resource, StaffRow};
+use super::{Actor, AdminRegistration, Policy, Resource};
 use crate::{Context, Response, Result, data::Page as Rows};
 use serde_json::Value;
 use std::sync::Arc;
@@ -20,10 +20,10 @@ pub(super) struct Page {
 }
 
 impl Page {
-    pub(super) fn attach<M: Model>(self, resource: Resource<StaffRow<M>>) -> Resource<StaffRow<M>>
-    where
-        M::Id: EditorKey<M>,
-    {
+    pub(super) fn attach<M: Policy<Site>, Site: 'static>(
+        self,
+        resource: Resource<M, Site>,
+    ) -> Resource<M, Site> {
         let Self {
             slug,
             label,
@@ -47,7 +47,7 @@ impl Page {
     }
 }
 
-impl<M> AdminRegistration<'_, M> {
+impl<M, K> AdminRegistration<'_, M, K> {
     /// Add a GET-only rendering of one page of visible administrator columns.
     /// The supplied predicate further restricts both menu and direct access.
     /// The callback may render a template or return a download.

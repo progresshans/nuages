@@ -75,6 +75,7 @@ impl<M: Policy<Site>, Site: 'static> Entry for Resource<M, Site> {
 #[derive(Default)]
 pub(crate) struct Sites {
     homes: BTreeMap<Root, (String, Option<PathKind>)>,
+    pub(super) bindings: BTreeMap<&'static str, super::standalone::Binding>,
     entries: BTreeMap<Root, Vec<(&'static str, Arc<dyn Entry>)>>,
     // Resolve after all modules have run so a parent may be registered first.
     staff_columns: BTreeMap<TypeId, Vec<&'static str>>,
@@ -133,6 +134,11 @@ impl App {
 pub(crate) type HomeLinks = BTreeMap<Root, String>;
 
 impl Sites {
+    pub(super) fn base<M: Model>(&self) -> Result<&str> {
+        let root = M::SCOPE.map(M::field).transpose()?.and_then(|f| f.target);
+        Ok(self.homes.get(&root).map_or("/admin/", |(base, _)| base))
+    }
+
     pub(super) fn register<M: Policy<Site>, Site: 'static>(
         &mut self,
         resource: &Arc<Resource<M, Site>>,

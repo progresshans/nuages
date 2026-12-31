@@ -1,5 +1,6 @@
 //! A staff-only surface that shares policies with the public service.
 mod actions;
+mod bindings;
 mod computed;
 mod editorial;
 mod fields;

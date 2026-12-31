@@ -149,19 +149,20 @@ async fn default_surfaces_share_the_resource_and_enforce_staff_access() -> Resul
         json!([
             "/api/items/3/",
             "/items/",
-            "/admin/items/",
+            "/staff/items/",
             "/past/",
             "/staff/past/"
         ])
     );
     guest.get("/items/").await?.expect_status(200);
-    guest.get("/admin/items/").await?.expect_status(401);
+    guest.get("/admin/items/").await?.expect_status(404);
+    guest.get("/staff/items/").await?.expect_status(401);
     let user = app.test_user("supervisor").await?;
     let mut member = user.login().await?;
-    member.get("/admin/items/").await?.expect_status(403);
+    member.get("/staff/items/").await?.expect_status(403);
     app.auth()?.set_staff(user.id(), true).await?;
     let mut staff = user.login().await?;
-    staff.get("/admin/items/").await?.expect_status(200);
+    staff.get("/staff/items/").await?.expect_status(200);
     let directory = staff.get("/staff/").await?.expect_status(200);
     assert!(directory.text()?.contains("Published"));
     app.close().await;

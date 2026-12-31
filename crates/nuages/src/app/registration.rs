@@ -108,7 +108,40 @@ impl Registry {
     }
 }
 
+// Keep resources typed until all modules have declared the staff directory
+// and its handle bindings. They are installed once, in declaration order,
+// before any diagnostics, schema inspection, or route indexing.
+pub(super) struct Mount {
+    origin: Registration,
+    kind: &'static str,
+    name: &'static str,
+    bind: Box<dyn FnOnce(&mut Registry) -> Result<()> + Send + Sync>,
+}
+
 impl App {
+    pub(crate) fn defer_mount(
+        mut self,
+        origin: Registration,
+        kind: &'static str,
+        name: &'static str,
+        bind: impl FnOnce(&mut Registry) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.resources.push(Mount {
+            origin,
+            kind,
+            name,
+            bind: Box::new(bind),
+        });
+        self
+    }
+
+    pub(super) fn bind_resources(mut self) -> Self {
+        for mount in std::mem::take(&mut self.resources) {
+            self = self.register_at(mount.origin, mount.kind, mount.name, mount.bind);
+        }
+        self
+    }
+
     #[track_caller]
     pub(super) fn register(
         self,
@@ -183,7 +216,8 @@ impl App {
         resource: Resource<M, Site>,
         independent: bool,
     ) -> Self {
-        self.register("model", M::NAME, |registry| {
+        self.defer_mount(Registration::caller(), "model", M::NAME, move |registry| {
+            let resource = resource.bind_admin(&mut registry.sites)?;
             let previous = registry.requires_accounts;
             registry.independent = independent;
             let result = resource.install(registry);
