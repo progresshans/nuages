@@ -2,9 +2,9 @@
 
 ## 모델에서 입력과 출력으로
 
-[자동 시각](MODEL_FIELDS.md) · [텍스트와 열거형](TEXT_FIELDS.md) · [생성과 수정 폼](MODEL_FORMS.md) · [작업별 응답](API.md#하나의-api에서-작업별-응답-선택하기) · [관리자](ADMIN.md)
+[저장 필드·기본값](MODEL_FIELDS.md) · [텍스트와 열거형](TEXT_FIELDS.md) · [생성과 수정 폼](MODEL_FORMS.md) · [작업별 응답](API.md#하나의-api에서-작업별-응답-선택하기) · [관리자](ADMIN.md)
 
-[C 단계](ROADMAP.md#지금)에서 모델 이름·저장 타입·기본값·NULL·관계·제약은 한 번 정의한다. 등록된 스키마는 입출력의 방향과 표현을 결정한다. 공통 외부 필드는 `fields`에 한 번 적고 read_only·write_only·create_only·update_only로 차이만 명시한다. 내부 조회에 read_all을 쓰는 선택과 고정된 외부 스키마를 구분한다. 추가 열이 기존 공개·수정 목록에 들어가지 않게 한다.
+[모델 선언](ROADMAP.md#지금)에서 이름·저장 타입·기본값·NULL·관계·제약은 한 번 정의한다. 등록된 스키마는 입출력의 방향과 표현을 결정한다. 공통 외부 필드는 `fields`에 한 번 적고 read_only·write_only·create_only·update_only로 차이만 명시한다. 내부 조회에 read_all을 쓰는 선택과 고정된 외부 스키마를 구분한다. 추가 열이 기존 공개·수정 목록에 들어가지 않게 한다.
 
 | 사례 | 확인할 계약 |
 |---|---|
@@ -20,7 +20,7 @@
 
 Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 `Article.title`의 타입과 길이를 한 번만 선언한다. ORM과 마이그레이션은 열 정의를, 폼과 JSON은 입력 검증 규칙을, 관리자는 제목 레이블을 같은 선언에서 얻는다. 저장할 수 있는 값, 클라이언트가 제출할 수 있는 값, 현재 사용자가 볼 수 있는 값은 구분한다.
 
-**현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 중간 모델을 통한 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
+**현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 기존 연결 테이블을 사용하는 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
 
 ## 모델에서 조회하고 실행하기
 
@@ -221,7 +221,8 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 - `id: Key<Self>`는 양의 64비트 자동 증가 정수다. `id: UuidKey<Self>`를 선언하면 Nuages가 새 행마다 UUIDv4를 발급한다. `Model::Id`와 `RecordKey<M>`는 모델별 키 타입을 보존한다. `Key<Article>`과 `Key<User>`는 타입이 다르다. 키의 복사 가능성과 비교는 저장 표현에 달려 있다. `String`을 갖는 모델 때문에 정수 키를 다시 전달할 수 없게 만들지 않는다. 공개 키의 재사용과 이전은 [발급 이력](DATABASES.md) 규칙을 따른다.
 - 정수 키를 가리킬 때는 `Ref<T>`, UUID 키를 가리킬 때는 `UuidRef<T>`를 선언한다. 두 참조 모두 키만 가진다. 관계 접근만으로 DB에 접속하지 않는다. 조회하지 않은 값은 허용된 null로 가장하지 않는다.
 - [일대일 관계](RELATION_PATHS.md#일대일-관계-양쪽에서-읽기)는 `OneToOne<T>`와 `has_one`으로 선언한다. 대상 모델에 맞는 정수·UUID 참조를 저장하며 DB에서 중복을 막는다. 일반 참조에 고유 제약이 이미 있으면 같은 저장 형식으로 전환할 수 있다. [가입 프로필](../crates/nuages/tests/storage/login/profile.rs)의 `OneToOne<User>`도 생성 시 로그인한 계정의 키를 사용한다.
-- 현재 저장 타입은 `Key<M>`, `Ref<T>`, [`UuidKey<M>`, `UuidRef<T>`](DATABASES.md#uuid-키와-기존-정수-앱), `String`, `bool`, `i64`, `Date`, `LocalTime`, `UtcDateTime`, `Decimal<P, S>`, [`JsonDocument`](DATABASES.md#json-문서와-없는-값), `Revision`과 일반 필드의 `Option<T>`다. 두 종류의 참조에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 각 계정 참조에서 공개할 `id`·`username`을 선택한다. [신청자와 검토자](../crates/nuages/tests/storage/nested_reads.rs)처럼 복수 참조나 미지정 검토자도 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
+- 저장 열은 `String`, `bool`, `i64`, `Date`, `LocalTime`, `UtcDateTime`, [`JsonDocument`](DATABASES.md#json-문서와-없는-값), `Revision`과 일반 필드의 `Option<T>`를 지원한다. [정수의 범위, 유한한 실수, 바이트와 고정소수점](MODEL_FIELDS.md), [일반 UUID·IP·기간과 문자 형식](TEXT_FIELDS.md#기본-타입을-선택할-때)에서 값에 맞는 타입을 고른다. [PostgreSQL 배열과 구간](MODEL_FIELDS.md#postgresql-전용-배열과-구간)은 해당 엔진에서만 쓴다.
+- 단일 키는 `Key<M>`와 [`UuidKey<M>`](DATABASES.md#uuid-키와-기존-정수-앱)다. `Ref<T>`와 `UuidRef<T>`에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 각 계정 참조에서 공개할 `id`·`username`을 선택한다. [신청자와 검토자](../crates/nuages/tests/storage/nested_reads.rs)처럼 복수 참조나 미지정 검토자도 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
 
 다음은 관계를 확장할 때도 적용할 규칙이다.
 

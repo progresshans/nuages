@@ -18,7 +18,7 @@ struct Acquisition {
 }
 ```
 
-기존 기본 표현을 유지하려면 속성을 생략한다. 다른 필드에는 영향을 주지 않는다. SQLite에서는 해당 속성을 이력에 기록하고 이전과 같은 정수 단위를 사용한다. 서버에서 한 번 정한 타입을 앱 시작 설정으로 바꿀 수 없다.
+기존 기본 표현을 유지하려면 속성을 생략한다. 다른 필드에는 영향을 주지 않는다. SQLite에서는 해당 속성을 이력에 기록하고 각 타입의 기본 표현을 사용한다. 서버에서 한 번 정한 타입을 앱 시작 설정으로 바꿀 수 없다.
 
 | Rust 값 | PostgreSQL | MySQL | SQLite와 기본 표현 |
 | --- | --- | --- | --- |
@@ -27,11 +27,12 @@ struct Acquisition {
 | `LocalTime` | `TIME(6)` | `TIME(6)` | 자정부터의 마이크로초 |
 | `UtcDateTime` | `TIMESTAMPTZ(6)` | `DATETIME(6)` | Unix 시각의 마이크로초 |
 | `Decimal<P, S>` | `NUMERIC(P,S)` | `DECIMAL(P,S)` | 10의 S승을 곱한 정수 |
+| `WideDecimal<P, S>` | `NUMERIC(P,S)` | `DECIMAL(P,S)` | 정렬 가능한 P+1자리 숫자 문자열 |
 | `UuidKey<Self>`, `UuidRef<Parent>` | `UUID` | 소문자와 하이픈을 포함한 `VARCHAR(36)` | 동일한 표기의 텍스트 |
 | `JsonDocument` | `JSONB` | `JSON` | 문서 텍스트 |
 
 - MySQL의 날짜와 UTC 날짜·시각은 [서버에서 지원하는 범위](https://dev.mysql.com/doc/refman/8.4/en/datetime.html)에 맞춰 1000년부터 허용한다. 이보다 이른 값이 필요하면 기본 표현을 사용한다. MySQL의 `DATETIME(6)`에는 UTC의 날짜와 시각을 넣는다. SQL로 읽을 때도 현지 시간대가 적용된 것으로 해석하지 않는다. PostgreSQL의 `TIMESTAMPTZ`는 접속 도구의 세션 시간대에 따라 다르게 보일 수 있다.
-- 시각은 자정 이상 다음 자정 미만이다. 금액은 총 1~18자리 범위를 유지한다. 입력·출력 때 부동소수점 초나 금액을 거치지 않는다. 통화는 앱이 구분한다.
+- 시각은 자정 이상 다음 자정 미만이다. `Decimal`은 1~18자리, [WideDecimal](MODEL_FIELDS.md#38자리까지의-고정소수점)은 1~38자리다. MySQL 네이티브 소수 자릿수는 30까지다. [MySQL의 DECIMAL 저장 크기](https://dev.mysql.com/doc/refman/8.4/en/storage-requirements.html#data-types-storage-reqs-numeric)는 정수부와 소수부를 따로 계산한다. [인덱스 사전 검사](../crates/nuages/src/data/migration/server/plan.rs)도 이 크기와 일반 열의 최대 바이트 수를 구분한다. 입력·출력 때 부동소수점 초나 금액을 거치지 않는다. 통화는 앱이 구분한다.
 - [저장 경계](../crates/nuages/src/data/native.rs)는 비교할 값을 DB 타입으로 바꾼다. 일반 동등·범위 조건에서 열 자체에 변환 함수를 씌우지 않는다. 계산과 그룹 키는 논리 단위로 바꾸므로 인덱스를 사용하는지는 실제 데이터와 실행 계획으로 확인한다.
 - 같은 논리 타입의 원래 열과 새 열을 조회에서 비교할 수 있다. 두 표현을 섞는 모델 CHECK와 네이티브 열의 제자리 정밀도 변경은 허용하지 않는다. 필수 열로 즉시 추가할 수 없을 때는 아래 순서를 따른다.
 - [외부 테이블의 네이티브 매핑](EXISTING_DATABASES.md#서버-db의-네이티브-열-읽기)은 별도 모델에 명시하는 읽기 전용 선택이다. 관리할 모델을 그 경로에 다시 등록하지 않는다.

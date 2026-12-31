@@ -54,7 +54,7 @@
 | C7 | [중첩 DTO](MODELS.md#관계까지-포함하는-사용자-정의-dto)는 고정된 타입으로 생성한다. 계정에 따라 필드가 달라지는 Board는 [권한을 검사한 결과](../examples/board/tests/flows/discussion.rs)와 집계에 이름을 붙여 조합한다. |
 | C8 | [공통 입력과 명세](WEB.md)를 HTML·JSON에서 검증하고 [선택한 브라우저 계약](../examples/react/README.md)의 필수·반복 쿼리, 키, 빈 값과 TypeScript 선언을 확인한다. |
 | C9 | [Books 저자](../examples/books/src/authors.rs)·[대출](../examples/books/src/loans.rs)·[예약](../examples/books/src/holds.rs)과 [Supply 재고 이동](../examples/supply/src/inventory/movements.rs)의 수동 응답 명세를 타입에서 만든다. |
-| D1 | `site.register::<Book>();`으로 [기본 편집기](ADMIN.md#한-줄로-직원용-편집기-등록)를 등록한다. [Books](../examples/books/src/admin.rs)에서는 저자 편집기를 커스터마이즈했다. |
+| D1 | `admin.register::<Book>();`으로 [기본 편집기](ADMIN.md#한-줄로-직원용-편집기-등록)를 등록한다. [Books](../examples/books/src/admin.rs)에서는 저자 편집기를 커스터마이즈했다. |
 | D2 | [기본 CRUD](../crates/nuages/tests/storage/admin/standalone.rs)는 편집 가능 열을 추론한다. [Books의 이름 교정](../examples/books/tests/library/reading.rs)은 서비스와 입력 규칙을 공유한다. |
 | D3 | [직원 및 그룹 권한](SECURITY.md#직원별-권한을-지정하는-방법)을 모델별로 확인한다. 읽기 전용 화면과 관련 모델의 조회 권한을 구분한다. |
 | D4 | [변경·삭제와 이력](../crates/nuages/tests/storage/admin/standalone/operations.rs)을 함께 커밋하거나 롤백한다. 단순 조회는 기록하지 않는다. |
