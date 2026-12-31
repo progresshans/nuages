@@ -121,6 +121,8 @@ async fn correct_byline(
 ) -> Result<()> {
     let base = "/admin/library/author/";
     let export = "/admin/library/author/pages/bylines/";
+    let export_link = format!(r#"href="{export}""#);
+    let offers_export = |html: &str| html.replace("&#x2f;", "/").contains(&export_link);
     let author: i64 = credit["author_id"].as_str().unwrap().parse().unwrap();
     let change = format!("{base}{author}/change/");
     // The library operation and the model-specific staff grants are independent.
@@ -162,7 +164,7 @@ async fn correct_byline(
     assert_eq!(private["items"][0]["name"], "Robin Jones");
     assert_eq!(private["items"][0]["author_id"], credit["author_id"]);
     let page = editor.get(base).await?.expect_status(200);
-    assert!(page.text()?.contains(export));
+    assert!(offers_export(page.text()?));
     let data = editor.get(export).await?.expect_status(200).json()?;
     let rows = data["items"].as_array().unwrap();
     assert!(
@@ -188,7 +190,7 @@ async fn correct_byline(
         .await?;
     let mut reader_only = account.login().await?;
     let page = reader_only.get(base).await?.expect_status(200);
-    assert!(!page.text()?.contains(export));
+    assert!(!offers_export(page.text()?));
     reader_only.get(export).await?.expect_status(403);
     reader_only
         .post_form(&change, &[("name", "Revoked")])
