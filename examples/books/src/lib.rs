@@ -10,6 +10,8 @@ mod press;
 mod publisher_links;
 pub mod quotes;
 mod reconcile_publishers;
+#[cfg(feature = "html")]
+pub mod shelves;
 mod split_publishers;
 
 use nuages::prelude::*;
@@ -21,6 +23,13 @@ struct Empty {}
 
 pub fn app() -> App {
     loans::register(with_authors())
+}
+
+/// Optional staff-only location catalog. The personal book policy and
+/// public library endpoints stay unchanged.
+#[cfg(feature = "html")]
+pub fn with_shelves() -> App {
+    app().admin(shelves::register)
 }
 
 /// Add an audited acquisition register to a new or existing library.

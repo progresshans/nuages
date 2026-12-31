@@ -509,3 +509,14 @@ Books가 설치된 프로젝트 루트에서 실제 출판사 ID를 넣어 `nuag
 ## 적용 전후의 키와 참조 확인
 
 `nuages migrations constraints`로 선언된 물리 열·고유 키·인덱스와 참조 대상부터 확인한다. 이 단계는 DB에 접속하지 않는다. `nuages migrations apply` 이후 `nuages migrations constraints --verify`를 실행하면 설치된 DB와 등록한 이력을 검사한다. [제약 목록과 한계](../../docs/DATABASES.md#선언한-제약과-설치된-제약-확인하기)를 참고한다. 외부에서 읽기만 하는 테이블은 앱이 관리하는 모델의 검증 범위에 추가되지 않는다.
+
+
+## 선택 기능으로 서가와 구획 관리하기
+
+HTML 앱에서 `books_app::with_shelves()`을 사용하고 마이그레이션을 생성·적용한다. [서가 모듈](src/shelves.rs)은 기존 대출과 비공개 도서 정책을 건드리지 않고 열람실, 서가, 구획을 등록한다.
+
+1. 시설 담당자에게 `library.Room`의 조회·추가 권한을 주고 `/admin/library/room/`에서 열람실을 등록한다.
+2. 서가 담당자에게 열람실 조회와 `library.Shelf`·`library.Section`의 조회·추가·수정 권한을 준다.
+3. `/admin/library/shelf/add/`에서 열람실을 검색해 고른 뒤 서가 코드와 첫 구획을 저장한다. 이후 편집 화면에서 구획을 더하거나 이름을 바꾼다.
+
+직원용 구획 관리는 별도 URL을 열지 않는다. [소비 앱 검사](tests/library/shelves.rs)는 검색 결과, 저장한 참조, 부모와 자식의 이력, 구획 검증 실패와 열람실 조회 권한 회수까지 확인한다.

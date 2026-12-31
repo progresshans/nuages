@@ -166,6 +166,21 @@ async fn only_authorized_current_covers_are_visible_across_replacement_and_publi
         .await?
         .expect_status(200);
     editor.get(&cover).await?.expect_status(200);
+    #[cfg(feature = "html")]
+    {
+        let admin = format!("/admin/articles/{}/", draft["id"].as_str().unwrap());
+        let preview = format!(
+            "{admin}cover/{}/thumb/",
+            final_cover["id"].as_str().unwrap()
+        );
+        let detail = editor.get(&admin).await?.expect_status(200);
+        let html = detail.text()?.replace("&#x2f;", "/");
+        assert!(html.contains(&preview));
+        assert!(html.contains(&format!("action=\"{admin}cover/\"")));
+        // The author can edit the draft but has no staff permissions.
+        author.get(&preview).await?.expect_status(403);
+        editor.get(&preview).await?.expect_status(200);
+    }
     let published = editor
         .post_json(&format!("{article}publish/"), json!({"version":5}))
         .await?

@@ -7,6 +7,15 @@ mod organization;
 #[cfg(feature = "sqlite")]
 mod recovery;
 
+#[cfg(all(feature = "sqlite", feature = "html"))]
+mod staff;
+
+#[cfg(all(feature = "sqlite", feature = "html"))]
+#[tokio::test]
+async fn local_documents_and_covers_stay_on_the_staff_site() -> Result<()> {
+    staff::exercise().await
+}
+
 #[derive(Model)]
 #[model(name="desk.Entry",table="desk_entry",audit=Required)]
 #[schema(fields(id, title, visible, revision))]
