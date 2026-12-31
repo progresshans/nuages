@@ -30,6 +30,10 @@ projection! {
     Schedule for Performance { day, doors_at, starts_at, fee_usd }
 }
 
+// List pages do not need the full seating document. It remains editable
+// and appears in detail, create, update and administrator responses.
+schema!(PerformanceCard for Performance, fields(id, event, day, doors_at, starts_at, fee_usd, version), read_only);
+
 impl Policy for Performance {
     fn scope(actor: Option<&Actor>) -> Filter<Self> {
         editor_scope(actor)
@@ -63,6 +67,7 @@ pub(super) fn resource() -> Resource<Performance> {
     let shows = Resource::new()
         .name("agenda.performances")
         .api("/api/performances/")
+        .list_as::<PerformanceCard>()
         .view(
             Route::list(
                 "agenda.performance_day",

@@ -24,6 +24,7 @@ mod nested;
 mod operation_ids;
 mod organization;
 mod permission;
+mod responses;
 pub use permission::Permission;
 mod picker;
 pub use picker::RelationView;
@@ -382,6 +383,7 @@ pub struct Resource<M, Site = ()> {
     notify: Vec<Action>,
     tasks: Vec<(Action, crate::tasks::TaskKey)>,
     projection: Option<&'static [&'static str]>,
+    responses: responses::Responses,
     nested: Vec<nested::Nested>,
     rules: Arc<Rules>,
     writers: write_view::Writers<M>,
@@ -428,6 +430,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             notify: vec![],
             tasks: vec![],
             projection: None,
+            responses: responses::Responses::default(),
             nested: Vec::new(),
             rules: Arc::default(),
             writers: write_view::Writers::default(),
@@ -624,6 +627,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             ));
         }
         self.validate_schema()?;
+        self.validate_responses()?;
         self.validate_order()?;
         self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;

@@ -376,6 +376,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             text_rule: M::text_rule,
             rules: self.rules.clone(),
             projection: self.projection,
+            output: None,
             children: Arc::new(self.inlines(false).map(|group| group.contract()).collect()),
             nested: Arc::new(
                 self.nested

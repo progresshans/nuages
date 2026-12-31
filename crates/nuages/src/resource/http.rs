@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use axum::http::Method;
 use serde_json::{Value, json};
 
+use super::responses::Operation as Output;
 use super::{
     Action, Policy, Resource, actions::Batch, admin_page::ListPage, command::Mutation,
     listing::Inputs, organization::Read,
@@ -112,7 +113,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let route = attach(base, Format::Api, false);
             let fields = self.description();
             let spec = Operation::List {
-                fields: fields.clone(),
+                fields: self.responses.describe(fields.clone(), Output::List),
                 parameters: self.list_parameters(),
             };
             registry.endpoints.extend([
@@ -122,7 +123,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "{id}/",
                     "detail",
                     Empty,
-                    Some(Operation::Detail(fields.clone())),
+                    Some(Operation::Detail(
+                        self.responses.describe(fields.clone(), Output::Detail),
+                    )),
                     V::Detail,
                 ),
             ]);
@@ -140,7 +143,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         "",
                         "create",
                         Json,
-                        Some(Operation::Create(fields.clone(), hidden)),
+                        Some(Operation::Create(
+                            self.responses.describe(fields.clone(), Output::Create),
+                            hidden,
+                        )),
                         V::Create,
                     ),
                     route(
@@ -148,7 +154,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         "{id}/",
                         "update",
                         Json,
-                        Some(Operation::Update(fields.clone())),
+                        Some(Operation::Update(
+                            self.responses.describe(fields.clone(), Output::Update),
+                        )),
                         V::Update,
                     ),
                     route(
@@ -167,7 +175,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         &path,
                         op.slug,
                         Json,
-                        Some(Operation::Action(fields.clone())),
+                        Some(Operation::Action(
+                            self.responses.describe(fields.clone(), Output::Detail),
+                        )),
                         V::Transition(op.action),
                     ));
                 }
@@ -747,7 +757,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if !ctx.form {
             let actor = ctx.actor();
             let value = self
-                .projected_get(db, actor, &self.query(actor)?, &Inputs::default(), id, None)
+                .projected_get(
+                    db,
+                    actor,
+                    &self.query(actor)?,
+                    &Inputs::default(),
+                    id,
+                    self.responses.columns(Output::Detail),
+                )
                 .await?;
             return ctx.json(value);
         }
@@ -792,7 +809,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let db = read.connection();
         if !ctx.form {
             let value = self
-                .projected_page(db, ctx.actor(), &query, &inputs, window, None)
+                .projected_page(
+                    db,
+                    ctx.actor(),
+                    &query,
+                    &inputs,
+                    window,
+                    self.responses.columns(Output::List),
+                )
                 .await?;
             return ctx.json(value.into_json());
         }

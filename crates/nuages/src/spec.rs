@@ -26,6 +26,7 @@ pub(crate) struct Fields {
     pub model: &'static [Field],
     pub text_rule: fn(&str) -> Option<TextRule>,
     pub projection: Option<&'static [&'static str]>,
+    pub output: Option<&'static [&'static str]>,
     pub rules: Arc<crate::resource::Rules>,
     pub nested: Arc<BTreeMap<&'static str, Fields>>,
     pub children: Arc<Vec<Children>>,
@@ -45,6 +46,7 @@ impl Fields {
             model,
             text_rule: |_| None,
             projection: None,
+            output: None,
             rules: Arc::default(),
             nested: Arc::default(),
             children: Arc::default(),
@@ -480,6 +482,13 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
     let mut required = Vec::new();
     let mut changes = Vec::new();
     for source in fields.iter() {
+        if shape == Shape::Read
+            && fields
+                .output
+                .is_some_and(|names| !names.contains(&source.name))
+        {
+            continue;
+        }
         let options = fields.rules.options(source);
         let nested = fields.nested.get(source.name);
         let name = if shape == Shape::Read {
@@ -549,7 +558,7 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
             required.push(name);
         }
     }
-    if shape == Shape::Read {
+    if shape == Shape::Read && fields.output.is_none() {
         for (name, label) in fields.rules.computed_texts() {
             properties.insert(
                 name.into(),

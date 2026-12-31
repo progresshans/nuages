@@ -101,6 +101,18 @@ async fn calendar(app: &Application, client: &mut Client, event: &str) -> Result
         ["properties"];
     assert_eq!(fields["seating"]["type"], json!(["object", "null"]));
     assert_eq!(fields["seating"]["required"], json!(["value"]));
+    let items = &spec["paths"][url]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        ["properties"]["items"]["items"]["properties"];
+    assert!(items.get("version").is_some() && items.get("seating").is_none());
+    let cards = client.get(url).await?.expect_status(200).json()?;
+    let matching = cards["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(matching["version"], changed["version"]);
+    assert!(matching.get("seating").is_none() && changed.get("seating").is_some());
     assert_eq!(fields["fee_usd"]["format"], "decimal");
     assert_eq!(fields["fee_usd"]["x-precision"], 18);
     assert_eq!(fields["fee_usd"]["x-scale"], 2);

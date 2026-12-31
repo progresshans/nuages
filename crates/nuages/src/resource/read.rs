@@ -117,7 +117,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: Option<&Actor>,
         columns: Option<&[&Field]>,
     ) -> Option<ReadColumns<M>> {
-        if !self.read_only
+        if (!self.read_only && columns.is_none())
             || mask::rule::<M, Site>().is_some()
             || !self.nested.is_empty()
             || self.has_pickers()
