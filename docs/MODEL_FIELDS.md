@@ -53,6 +53,25 @@ struct Entry {
 
 이미 있는 필수 `UtcDateTime`에 옵션을 추가해도 테이블과 기존 이력 지문은 그대로다. 필수 열을 새로 추가한다면 기존 데이터에 어떤 시각을 부여할지 결정하고 단계별로 이전한다. [Agenda 문의](../examples/agenda/src/inquiries.rs)는 재제출을 판별하는 입력과 서버가 기록하는 시각을 분리한다. [구버전 행과 보호된 입력](../crates/nuages/tests/storage/defaults.rs) · [일괄 쓰기와 충돌 갱신](../crates/nuages/tests/storage/query_flow/automatic.rs)
 
+## 부동소수점과 바이트
+
+```rust
+#[derive(Model)]
+#[model(name = "sensor.Sample", table = "sensor_sample")]
+#[schema(fields(id, reading, packet))]
+struct Sample {
+    id: Key<Self>,
+    reading: f64,
+    packet: Option<Binary>,
+}
+```
+
+`reading`은 JSON 숫자와 HTML 숫자 입력을 받아 SQLite REAL, PostgreSQL DOUBLE PRECISION, MySQL DOUBLE에 저장한다. 유한한 값만 허용하고 양수·음수 0은 같은 값으로 비교한다. 측정값과 금액의 오차 요구가 다르다. 정확한 계산은 고정소수점 타입을 쓴다.
+
+`Binary::new([0, 255])`는 실제 바이트를 BLOB, BYTEA, LONGBLOB으로 저장한다. 노출할 때 스키마에 명시한다. 문자열 `"00ff"`로 전송하고 빈 바이트 `""`와 SQL NULL을 구분한다. 바이트열 자체에 대한 이식 가능한 인덱스나 고유 키를 제공하지 않는다. 파일 수명 주기와 다운로드 권한이 필요한 경우에는 [첨부 저장소](FILES.md)를 사용한다.
+
+[세 DB에서 실행할 검사](../crates/nuages/tests/storage/query_flow/physical.rs)는 정렬, 0, 자리 표시자, 범위 밖 숫자, NUL을 포함한 바이트와 빈 값에 같은 계약을 사용한다. 기존 테이블 초안은 64비트 실수로 확인할 수 있는 열만 f64로 선택한다. PostgreSQL REAL은 별도의 단정밀도 타입이다.
+
 ## 정수의 범위와 저장 열
 
 [Agenda 접수](../examples/agenda/src/talks.rs)는 정원과 남은 좌석을 `u32`로 선언한다. 확인할 때는 [입력·저장·집계 및 넘침 검사](../crates/nuages/tests/storage/forms/bounded.rs)를 참고한다.

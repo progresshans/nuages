@@ -33,7 +33,7 @@ pub(super) fn expected(input: &Fields, form: bool, name: Option<&str>) -> Result
 fn blank_choice(field: &Field) -> bool {
     // A link cannot be an empty string. Clearing a nullable URL in an HTML
     // form therefore has exactly one meaning, including on an edit.
-    field.allows_blank()
+    (field.allows_blank() || field.kind == Kind::Binary)
         && field.nullable
         && field.readable
         && field.text_format != Some(crate::data::TextFormat::Url)
@@ -90,6 +90,9 @@ fn decode_form<M: Model>(
         } else {
             value
         });
+    }
+    if field.kind == Kind::Float {
+        return crate::forms::float_input(field, text);
     }
     if field.numeric_integer {
         return field.integer_input(text).map(Value::from);
@@ -184,6 +187,11 @@ pub(crate) fn decode(
         Kind::Integer => {
             field.parse_integer(value)?;
         }
+        Kind::Float if value.as_f64().is_some_and(f64::is_finite) => {}
+        Kind::Binary
+            if value
+                .as_str()
+                .is_some_and(|s| s.parse::<crate::Binary>().is_ok()) => {}
         Kind::Bool if value.is_boolean() => {}
         Kind::UuidRef | Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
             if value.is_string() => {}
