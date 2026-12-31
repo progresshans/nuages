@@ -226,7 +226,11 @@ async fn by_key(mut view: ListView<Entry, Guest>) -> Result<Response> {
         "Book"
     );
     assert!(matches!(entries.first().await, Err(Error::Forbidden)));
-    view.json(expected)
+    view.json(Page {
+        items: vec![expected],
+        page: 1,
+        has_next: false,
+    })
 }
 
 #[tokio::test]
@@ -254,9 +258,15 @@ async fn a_list_only_sort_hidden_from_the_actor_does_not_hide_the_detail() -> Re
         .id;
     let expected = json!({"id":id.to_string(),"title":"Book"});
     let mut client = app.client();
-    for path in ["/guest/1/", "/by-key/"] {
-        assert_eq!(client.get(path).await?.expect_status(200).json()?, expected);
-    }
+    assert_eq!(
+        client.get("/guest/1/").await?.expect_status(200).json()?,
+        expected
+    );
+    let page = client.get("/by-key/").await?.expect_status(200).json()?;
+    assert_eq!(
+        page,
+        json!({"items":[expected], "page":1, "has_next":false})
+    );
     let mut tx = app.snapshot().await?;
     let mut entries = tx.resource_for::<Entry, Guest>("orders.guest")?;
     assert_eq!(entries.get(id).await?, expected);
