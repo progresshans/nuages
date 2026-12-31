@@ -76,6 +76,8 @@ def plan(paths):
         # The scalar schema lives in spec.rs. Unrelated spec submodules,
         # such as optional identity providers, do not need the DTO feature.
         scalar = src + "spec.rs" in paths
+        if module(src + "data/query/clock", tests + "defaults"):
+            filters += ("defaults::",)
         forms = module(src + "forms", src + "route/form_view",
                        src + "resource/bind", src + "resource/schema")
         if module(src + "i18n", tests + "i18n"):
