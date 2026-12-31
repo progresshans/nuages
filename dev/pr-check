@@ -34,6 +34,11 @@ def plan(paths):
             library.append("auth::tests::password_profiles::")
     if touches("crates/nuages/src/data/migration/", "crates/nuages/src/commands"):
         library.append("data::migration::")
+    # Compile the catalog replay unit tests only for their owning driver.
+    # The existing test harness runs without starting a server.
+    if module("crates/nuages/src/data/migration/server/mysql",
+              "crates/nuages/src/data/migration/server/mysql_keys"):
+        features.add("nuages/mysql")
     if touches("crates/nuages/src/commands"):
         library.append("commands::tests::")
     # Exercise actual emitted metadata against the CLI filter. Runtime

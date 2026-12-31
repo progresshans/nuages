@@ -79,6 +79,8 @@ struct Final {
 struct Quoted {
     id: Key<Self>,
     previous: crate::WideDecimal<38, 10>,
+    #[column(native, unique)]
+    previous_native: Option<crate::WideDecimal<38, 10>>,
 }
 
 #[derive(Model)]
@@ -86,6 +88,8 @@ struct Quoted {
 struct Quote {
     id: Key<Self>,
     amount: crate::WideDecimal<38, 10>,
+    #[column(native, unique)]
+    native_amount: Option<crate::WideDecimal<38, 10>>,
 }
 
 pub(super) fn register(app: App) -> App {
@@ -140,15 +144,21 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
     .await?;
     let renamed = app().model::<Before>().project(root)?;
     let m = renamed.migrations();
-    m.make_with(&[Upgrade::rename::<Quote>("previous", "amount")])?;
+    m.make_with(&[
+        Upgrade::rename::<Quote>("previous", "amount"),
+        // Native DECIMAL has no separate MySQL CHECK, even when the
+        // unique index follows the new column through the same ALTER.
+        Upgrade::rename::<Quote>("previous_native", "native_amount"),
+    ])?;
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     if pool.dialect() != db::Dialect::Sqlite {
         super::server::tests::interrupt_rename(pool, m).await?;
     }
     renamed.migration_command("apply").await?;
-    let (stored,): (String,) = db::query_as("SELECT amount FROM literal_quote")
-        .fetch_one(pool)
-        .await?;
+    let (stored,): (String,) =
+        db::query_as("SELECT amount FROM literal_quote WHERE native_amount IS NULL")
+            .fetch_one(pool)
+            .await?;
     assert_eq!(stored, price);
     assert!(
         db::query(
