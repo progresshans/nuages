@@ -272,6 +272,31 @@ pub enum LiteralDefault<T = &'static str> {
     Text(T),
 }
 
+/// A deterministic, same-row operation for a stored generated column.
+/// References use logical names on a model and physical names in history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedExpression<T = &'static str> {
+    pub left: GeneratedOperand<T>,
+    pub right: GeneratedOperand<T>,
+    pub operator: GeneratedOperator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedOperand<T> {
+    Column(T),
+    Integer(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedOperator {
+    Add,
+    Subtract,
+    Multiply,
+}
+
 /// Storage and request metadata produced from one field declaration.
 /// The public read/write flags are upper bounds that policy may narrow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +330,8 @@ pub struct Field {
     pub from_actor: bool,
     /// Set by the ORM clock. This does not install a database default.
     pub timestamp: Option<AutoTimestamp>,
+    /// Computed by the database after each write and omitted from assignments.
+    pub generated: Option<GeneratedExpression>,
     pub label: &'static str,
     pub help: Option<&'static str>,
     pub blank: Option<bool>,
@@ -419,6 +446,7 @@ impl Field {
             on_delete: None,
             from_actor: false,
             timestamp: None,
+            generated: None,
             label: name,
             help: None,
             blank: None,
@@ -487,6 +515,15 @@ impl Field {
         self.factory || matches!(self.literal_default, Some(LiteralDefault::Now))
     }
 
+    // These values are always supplied by the ORM or the database. A
+    // default can be overridden by a normal assignment.
+    pub(crate) fn managed_value(&self) -> bool {
+        self.kind.is_key()
+            || self.kind == Kind::Revision
+            || self.timestamp.is_some()
+            || self.generated.is_some()
+    }
+
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
         !self.nullable
@@ -494,6 +531,7 @@ impl Field {
             && self.literal_default.is_none()
             && !self.factory
             && self.timestamp.is_none()
+            && self.generated.is_none()
     }
 
     /// The declared insert default in its wire representation. Respect field

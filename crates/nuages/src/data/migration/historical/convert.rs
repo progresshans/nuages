@@ -22,6 +22,7 @@ impl Conversion {
         let target = table.column(&self.to)?;
         if self.from == self.to
             || !target.nullable
+            || target.generated.is_some()
             || target.unique
             || table.unique.iter().flatten().any(|c| c == &self.to)
             || table.checks.iter().any(|c| c.uses(&self.to))
@@ -254,6 +255,7 @@ mod tests {
             unique: false,
             default: None,
             literal_default: None,
+            generated: None,
             max_len: None,
             db_comment: None,
             db_tablespace: None,

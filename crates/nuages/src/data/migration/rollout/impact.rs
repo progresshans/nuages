@@ -174,6 +174,14 @@ impl Migration {
                     };
                     out.tables.insert(table.name.clone());
                     let field = table.column(column)?;
+                    if field.generated.is_some() && matches!(op, Change::AddColumn { .. }) {
+                        out.risks.insert(ExistingRowUpdate);
+                        out.risks.insert(ConstraintValidation);
+                        if engine == Dialect::Postgres {
+                            out.risks.insert(PostgresPossibleTableRewrite);
+                        }
+                        out.coordination.insert("Check arithmetic bounds on existing rows before adding a stored generated column.");
+                    }
                     out.related_tables.extend(field.target.clone());
                     if field.unique || (engine == Dialect::MySql && field.target.is_some()) {
                         out.risks.insert(IndexChange);

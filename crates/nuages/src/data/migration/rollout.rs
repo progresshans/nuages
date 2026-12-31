@@ -80,6 +80,7 @@ impl Migration {
                     if field.nullable
                         && field.default.is_none()
                         && field.literal_default.is_none()
+                        && field.generated.is_none()
                         && field.target.is_none()
                         && !field.unique
                         && !field.kind.is_key()

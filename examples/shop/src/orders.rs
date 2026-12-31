@@ -301,10 +301,9 @@ fn receipt_from<L: Borrow<Line>>(
         {
             return Err(Error::Storage);
         }
-        let subtotal = line
-            .unit_price_minor
-            .checked_mul(line.quantity)
-            .ok_or(Error::Storage)?;
+        // The database computes each stored line. Validate the receipt's
+        // total separately, including on an idempotent replay.
+        let subtotal = line.subtotal_minor;
         total = total.checked_add(subtotal).ok_or(Error::Storage)?;
         let product_id = line.product.id();
         let unit_price_minor = line.unit_price_minor.to_string();

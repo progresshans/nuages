@@ -63,11 +63,27 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
             violation: Some(format!("file owners already exist at {}", owner.to)),
         });
     }
+    let mut expanded = BTreeSet::new();
     for op in &entry.operations {
         if matches!(op, Change::Data { .. } | Change::ColumnMetadata { .. }) {
             continue;
         }
-        if let Change::DropTable { model } = op {
+        if let Change::AddColumn { model, .. } = op
+            && let Some(table) = entry.sqlite_copy_target(op)
+        {
+            // SQLite cannot ALTER ADD a STORED column. Install the entire
+            // final shape in one copy even if this step also adds ordinary
+            // nullable columns. No as-yet-absent source appears in SELECT.
+            if expanded.insert(model) {
+                rebuild(
+                    &mut script,
+                    &entry.after,
+                    table,
+                    &[],
+                    Some(&entry.before.models[model]),
+                )?;
+            }
+        } else if let Change::DropTable { model } = op {
             let name = &entry.before.models[model].name;
             // An unmanaged child with ON DELETE CASCADE must not lose rows
             // when its parent is dropped. Check even empty and external tables.
@@ -93,7 +109,7 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
                     ident(&table.name)
                 )));
                 if entry.sqlite_copy_target(op).is_some() {
-                    rebuild(&mut script, &entry.after, table, &[])?;
+                    rebuild(&mut script, &entry.after, table, &[], None)?;
                 } else {
                     for (name, _) in previous.index_sql() {
                         script.push(Statement::new(format!("DROP INDEX main.{}", ident(&name))));
@@ -102,15 +118,27 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
                 }
             }
         } else if let Change::Transform { model, edits } = op {
-            rebuild(&mut script, &entry.after, &entry.after.models[model], edits)?;
+            rebuild(
+                &mut script,
+                &entry.after,
+                &entry.after.models[model],
+                edits,
+                None,
+            )?;
         } else if let Change::AlterChecks { model, .. } | Change::DropColumn { model, .. } = op {
-            rebuild(&mut script, &entry.after, &entry.after.models[model], &[])?;
+            rebuild(
+                &mut script,
+                &entry.after,
+                &entry.after.models[model],
+                &[],
+                None,
+            )?;
         } else if let Change::AlterKeys { model, add, remove } = op {
             let table = &entry.after.models[model];
             if entry.sqlite_copy_target(op).is_some() {
                 // Named UNIQUE constraints are part of CREATE TABLE. Rebuild
                 // once per table and re-create its complete final index set.
-                rebuild(&mut script, &entry.after, table, &[])?;
+                rebuild(&mut script, &entry.after, table, &[], None)?;
             } else {
                 for key in remove {
                     let name = key.name(table);
@@ -150,6 +178,7 @@ fn rebuild(
     schema: &Schema,
     table: &Table,
     edits: &[Edit],
+    adding_to: Option<&Table>,
 ) -> Result<()> {
     let original = &table.name;
     let temp = format!("nuages_rebuild_{original}");
@@ -159,6 +188,13 @@ fn rebuild(
     let mut targets = Vec::new();
     let mut copies = Vec::new();
     for column in &table.columns {
+        // Generated values are always recomputed, including when an
+        // unrelated key, CHECK or ordinary column causes the rebuild.
+        if column.generated.is_some()
+            || adding_to.is_some_and(|old| !old.columns.iter().any(|c| c.name == column.name))
+        {
+            continue;
+        }
         targets.push(ident(&column.name));
         match edits.iter().find(|edit| edit.destination() == column.name) {
             Some(Edit::AccountUuid { column }) => {
@@ -262,6 +298,16 @@ impl Migration {
     // A DROP TABLE needs the same dedicated connection but does not copy rows.
     pub(super) fn sqlite_copy_target(&self, op: &Change) -> Option<&Table> {
         let model = match op {
+            Change::AddColumn { model, .. } => {
+                let old = &self.before.models[model];
+                let table = &self.after.models[model];
+                return table
+                    .columns
+                    .iter()
+                    .skip(old.columns.len())
+                    .any(|column| column.generated.is_some())
+                    .then_some(table);
+            }
             Change::RenameModel { from, to } => {
                 let table = &self.after.models[to];
                 return (self.before.models[from].name != table.name

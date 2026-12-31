@@ -971,6 +971,9 @@ pub(super) fn column_definition(
         }
     };
     let mut definition = format!("{name} {ty}");
+    if let Some(expr) = &c.generated {
+        definition.push_str(&format!(" GENERATED ALWAYS AS {} STORED", expr.sql()));
+    }
     if !c.nullable && !c.kind.is_key() {
         definition.push_str(" NOT NULL");
     }

@@ -3,6 +3,7 @@ mod annotations;
 mod check;
 mod choices;
 mod composite;
+mod generated;
 mod links;
 mod load;
 mod media;
@@ -501,6 +502,7 @@ struct Column {
     native: bool,
     from_actor: bool,
     timestamp: Option<Ident>,
+    generated: Option<syn::Expr>,
     default: Option<Lit>,
     factory: Option<Path>,
     db_now: bool,
@@ -581,6 +583,7 @@ impl Column {
                         }
                         col.db_now=true;
                     }
+                    "generated" => col.generated = Some(meta.value()?.parse()?),
                     "default" => col.default = Some(meta.value()?.parse()?),
                     "on_delete" => {
                         let action = meta.value()?.parse::<Ident>()?;
@@ -876,12 +879,19 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             native,
             from_actor,
             timestamp,
+            generated,
             default,
             factory,
             db_now,
             on_delete,
             private,
         } = Column::parse(field)?;
+        if generated.is_some() && !period_rules.is_empty() {
+            return Err(Error::new_spanned(
+                ident,
+                "calendar uniqueness requires a writable value, not a generated field",
+            ));
+        }
         for (rule, other) in period_rules {
             if composite {
                 return Err(Error::new_spanned(
@@ -941,7 +951,9 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 "a composite storage model uses explicit values for actor and timestamps",
             ));
         }
-        if primary.contains(&key) && (default.is_some() || factory.is_some() || db_now) {
+        if primary.contains(&key)
+            && (default.is_some() || factory.is_some() || db_now || generated.is_some())
+        {
             return Err(Error::new_spanned(
                 ident,
                 "supply every primary key field on create",
@@ -958,7 +970,23 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<<#ty as #rt::AccountColumn>::Canonical>())));
         }
         let server = is_id || is_revision || is_scope || account_ref;
-        if (server || timestamp.is_some()) && (write_only || create_only || update_only) {
+        if generated.is_some()
+            && (server
+                || factory.is_some()
+                || db_now
+                || timestamp.is_some()
+                || default.is_some()
+                || editable == Some(true)
+                || validate.is_some())
+        {
+            return Err(Error::new_spanned(
+                ident,
+                "generated columns are read-only and cannot have defaults, automatic timestamps or input validators",
+            ));
+        }
+        if (server || timestamp.is_some() || generated.is_some())
+            && (write_only || create_only || update_only)
+        {
             return Err(Error::new_spanned(
                 ident,
                 "server-managed fields cannot be writable",
@@ -974,6 +1002,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             && !read_all
             && !server
             && timestamp.is_none()
+            && generated.is_none()
             && !private
             && (schema.is_none() || exposed)
             && !read_only;
@@ -1060,6 +1089,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             }
             checks.push(quote_spanned!{ident.span()=> const _:()=assert!(matches!(#store::KIND,#rt::Kind::UtcDateTime),"db_default = now() requires UtcDateTime");});
         }
+        let generated = generated::expand(&rt, fields, ident, generated.as_ref())?;
         let timestamp = if let Some(attr) = timestamp {
             if default.is_some() {
                 return Err(Error::new_spanned(
@@ -1156,6 +1186,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
                 __nuages_field.on_delete = #on_delete;
                 __nuages_field.from_actor = #from_actor;
                 __nuages_field.timestamp = #timestamp;
+                __nuages_field.generated = #generated;
                 __nuages_field.label = #label;
                 __nuages_field.help = #help;
                 __nuages_field.blank = #blank;

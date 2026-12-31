@@ -285,6 +285,14 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 
 ## 5. 마이그레이션
 
+### 저장 계산 열을 추가할 때
+
+[`#[column(generated = price * quantity)]`](MODEL_FIELDS.md#db가-계산하는-저장-열)는 식의 연산 종류와 물리 열 이름을 이력에 보존한다. 실행할 SQL 문자열을 입력받지 않는다. 기존 모델에 계산 열만 추가할 때는 값을 직접 채우는 `--fill` 없이 일반 `migrations make`를 사용한다. 같은 단계에 원본 열을 추가해야 한다면 먼저 원본을 선언한다. 원본의 자료형을 바꾸거나 이름을 옮기려면 그 열을 사용하는 계산 열의 이전을 먼저 계획한다. 계산식을 바꾸는 기존 열을 일반 열로 덮어쓰지 않는다.
+
+- PostgreSQL과 MySQL은 `GENERATED ALWAYS AS (...) STORED`를 사용한다. 기존 행을 계산하므로 `migrations plan`에서 범위 검사와 테이블 재작성 가능성을 확인한다. 구버전 쓰기와의 동시 운영을 자동으로 허용하지 않는다. [PostgreSQL](https://www.postgresql.org/docs/17/ddl-generated-columns.html) · [MySQL](https://dev.mysql.com/doc/refman/8.4/en/create-table-generated-columns.html)
+- [SQLite](https://www.sqlite.org/gencol.html)는 저장 계산 열을 `ALTER TABLE ADD COLUMN`으로 추가할 수 없다. 한 테이블에 여러 계산 열을 추가해도 한 트랜잭션에서 한 번만 재구성한다. 기존 일반 열과 키를 복사하고 계산 열은 DB에 맡긴다. 나중에 다른 제약을 변경해 같은 테이블을 다시 만들 때도 같은 규칙을 적용한다.
+- 적용 전에 기존 행의 연산 결과가 정수 범위와 선언한 제약을 만족하는지 확인한다. 실패 시 기존 데이터를 대조하고 원본 값을 바로잡은 뒤 같은 이력으로 재시도한다. SQLite는 산술 오버플로로 실수로 변한 결과도 거절한다. [중단·재시도와 과거 모델 검증](../crates/nuages/tests/storage/resource_reads/generated.rs) · [이전 서식의 Shop 주문](../examples/shop/tests/commerce/upgrade.rs)
+
 ### 같은 이력으로 세 DB 설치하기
 
 프로젝트 루트에서 `nuages check`로 앱 선언을 확인한다. SQLite, PostgreSQL, MySQL에서 같은 `migrations/` 디렉터리를 사용한다. DB마다 적용 상태가 따로 있으므로 각 대상에서 계획을 확인하고 적용한다. 앱을 직접 실행할 때는 `cargo run -- migrations plan`처럼 같은 인자를 넘긴다.

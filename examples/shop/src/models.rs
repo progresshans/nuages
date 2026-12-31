@@ -123,6 +123,8 @@ pub struct Line {
     pub unit_price_minor: i64,
     #[column(label = "수량", min = 1)]
     pub quantity: i64,
+    #[column(generated = unit_price_minor * quantity, min = 0)]
+    pub subtotal_minor: i64,
 }
 
 pub fn register(app: App) -> App {
