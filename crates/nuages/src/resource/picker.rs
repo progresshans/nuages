@@ -61,10 +61,29 @@ pub(super) struct Picker {
     field: &'static Field,
     valid: bool,
     nested: bool,
+    from_staff_editor: bool,
     choices: Box<dyn target::Choices>,
 }
 
 impl Picker {
+    // Only created from a checked LabelPath. The target's independent
+    // editor must also be present with that exact readable label. Site
+    // assembly checks it after every module has been registered.
+    pub(super) fn staff<T: Policy>(field: &'static Field, label: &'static Field) -> Self {
+        Self {
+            field,
+            valid: field.target == Some(T::TABLE)
+                && T::field(label.name).is_ok_and(|f| f == label && f.readable),
+            nested: false,
+            from_staff_editor: true,
+            choices: Box::new(target::Source {
+                resource: Arc::new(Resource::<T>::new().read_only()),
+                label,
+                eligible: None,
+            }),
+        }
+    }
+
     fn new<M: Model, T: Policy<Site>, Site: 'static>(
         via: Column<M, impl Relation<T> + Store + 'static>,
         choices: Arc<Resource<T, Site>>,
@@ -75,6 +94,7 @@ impl Picker {
             field: via.field(),
             valid: via.references::<T>(),
             nested: false,
+            from_staff_editor: false,
             choices: Box::new(target::Source {
                 resource: choices,
                 label,
@@ -212,7 +232,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     self.name, field.name
                 )));
             }
-            picker.choices.register(registry, parent, picker.nested)?;
+            if picker.from_staff_editor {
+                if self.standalone.is_none() || parent.is_some() {
+                    return Err(Error::Forbidden);
+                }
+            } else {
+                picker.choices.register(registry, parent, picker.nested)?;
+            }
         }
         Ok(())
     }
@@ -338,7 +364,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         items: &mut [Visible<M>],
         needed: impl Fn(&Field) -> bool,
     ) -> Result<()> {
-        for picker in self.pickers().filter(|p| !p.nested && needed(p.field)) {
+        // Standalone editors already fetch their page's related labels
+        // in related_labels, which also serves non-editable references.
+        for picker in self
+            .pickers()
+            .filter(|p| !p.nested && !p.from_staff_editor && needed(p.field))
+        {
             let field = picker.field;
             let mut ids = BTreeSet::new();
             let mut owners = Vec::new();

@@ -20,6 +20,9 @@ mod reading;
 mod recovery;
 #[path = "library/rollout.rs"]
 mod rollout;
+#[cfg(all(feature = "html", feature = "sqlite"))]
+#[path = "library/shelves.rs"]
+mod shelves;
 
 use nuages::{Client, Project, prelude::*};
 use serde_json::{Value, json};

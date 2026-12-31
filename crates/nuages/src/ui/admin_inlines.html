@@ -1,9 +1,15 @@
 {% for group in inlines %}
-{% if group.rows or group.more_url %}
+{% if group.rows or group.more_url or group.previous_url or group.next_url %}
 <section class="inline-group" aria-labelledby="inline-{{ group.name }}">
   <header>
     <h2 id="inline-{{ group.name }}" dir="auto">{{ group.label }}</h2>
     {% if group.more_url %}<p class="help"><a href="{{ group.more_url|local_url }}">{{ t('more_inline') }}</a></p>{% endif %}
+    {% if group.previous_url or group.next_url %}
+    <nav class="actions" aria-labelledby="inline-{{ group.name }}">
+      {% if group.previous_url %}<a rel="prev" href="{{ group.previous_url|local_url }}">{{ t('prev') }}</a>{% endif %}
+      {% if group.next_url %}<a rel="next" href="{{ group.next_url|local_url }}">{{ t('next') }}</a>{% endif %}
+    </nav>
+    {% endif %}
     {% if group.has_new %}<p class="help">{{ t('inline_hint') }}</p>{% endif %}
   </header>
   {% for row in group.rows %}
