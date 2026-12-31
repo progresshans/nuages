@@ -90,6 +90,7 @@ impl<M: Model> QuerySet<M> {
             .batch_target(conn, &keys, rows.iter().map(|r| r.1), freeze)
             .await?;
         let dialect = conn.dialect();
+        let clock = clock::WriteTime::modification::<M>()?;
         let mut offset = 0;
         while offset < rows.len() {
             // Two binds per literal (the CASE key and the value) plus the
@@ -109,6 +110,7 @@ impl<M: Model> QuerySet<M> {
                     dialect,
                     &keys[offset..offset + n],
                     &rows[offset..offset + n],
+                    clock,
                 )?;
                 if sql.bind_count() <= bind_limit(dialect) {
                     break sql;
@@ -131,6 +133,7 @@ impl<M: Model> QuerySet<M> {
         dialect: Dialect,
         keys: &[ObjectId],
         rows: &[(M::Id, Option<Revision>, V)],
+        clock: clock::WriteTime,
     ) -> Result<Sql> {
         // Each column has a sparse CASE. A field omitted by one row retains
         // its old value, even when another row explicitly writes NULL.
@@ -164,8 +167,9 @@ impl<M: Model> QuerySet<M> {
             }
             sql.push(" ELSE q0.").push(column).push(" END");
         }
+        let wrote = clock.update::<M>(&mut sql, dialect, !changes.is_empty())?;
         if let Some(field) = version::<M>() {
-            if !changes.is_empty() {
+            if wrote {
                 sql.push(", ");
             }
             let column = ident(field.column);

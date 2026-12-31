@@ -126,8 +126,9 @@ pub(in crate::data) async fn insert_with_target<M: Model>(
 ) -> Result<usize> {
     // Preserve which columns are absent, including per-row DB defaults.
     // Adjacent rows with the same column set can share an INSERT.
+    let clock = clock::WriteTime::creation::<M>()?;
     for row in &mut rows {
-        let _ = prepare_insert(row, organization)?;
+        let _ = prepare_insert(row, organization, clock)?;
         row.sort_unstable_by_key(|v| v.0.name);
     }
     let mut total = 0;

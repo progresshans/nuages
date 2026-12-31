@@ -41,6 +41,7 @@ use crate::{
 };
 
 mod change;
+mod clock;
 pub use change::JsonLookup;
 use change::Node;
 pub use change::{SqlFunction, ValueExpr};
@@ -184,7 +185,7 @@ impl<M: Model> Assignment<M> {
     // Bound resources have already checked the raw input *before* trimming.
     // Never apply raw length rules to a potentially expanded result.
     pub(crate) fn from_decoded(field: &'static Field, value: Json) -> Result<Self> {
-        if field.kind.is_key() || field.kind == Kind::Revision {
+        if field.kind.is_key() || field.kind == Kind::Revision || field.timestamp.is_some() {
             return Err(Error::Invalid(field.name));
         }
         Ok(Self(
@@ -1084,7 +1085,11 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         if !insert && M::SCOPE == Some(field.name) {
             return Err(Error::Forbidden);
         }
-        if !seen.insert(field.name) || field.kind.is_key() || field.kind == Kind::Revision {
+        if !seen.insert(field.name)
+            || field.kind.is_key()
+            || field.kind == Kind::Revision
+            || field.timestamp.is_some()
+        {
             return Err(Error::Invalid(field.name));
         }
         let Node::Literal(value) = node else {
@@ -1157,6 +1162,7 @@ pub(super) use batch::{GROUP_BINDS, insert_many, insert_with_target};
 fn prepare_insert<M: Model>(
     values: &mut Vec<Assignment<M>>,
     organization: Option<Scope>,
+    clock: clock::WriteTime,
 ) -> Result<Option<M::Id>> {
     if let Some((field, key)) = restriction::<M>(organization)? {
         let expected = key.scalar();
@@ -1169,6 +1175,7 @@ fn prepare_insert<M: Model>(
     // Reject caller-supplied primary keys before inserting our own. An
     // integer key is left to the engine, including in multi-row inserts.
     validate(values, true)?;
+    clock.insert(values);
     let id = M::field("id")?;
     if id.kind != M::Id::KIND {
         return Err(Error::Invalid("id"));
@@ -1203,7 +1210,11 @@ pub(super) async fn insert_scoped<M: Model>(
     mut values: Vec<Assignment<M>>,
     organization: Option<Scope>,
 ) -> Result<M> {
-    let generated = prepare_insert(&mut values, organization)?;
+    let generated = prepare_insert(
+        &mut values,
+        organization,
+        clock::WriteTime::creation::<M>()?,
+    )?;
     let mut sql = db::query("INSERT INTO ");
     sql.push(ident(M::TABLE));
     if values.is_empty() {
@@ -1845,13 +1856,13 @@ impl<M: Model> QuerySet<M> {
     ) -> Result<M> {
         let mut sql = db::query("UPDATE ");
         sql.push(ident(M::TABLE)).push(" AS q0 SET ");
-        change::assignments(&mut sql, conn.dialect(), &values)?;
+        let wrote = change::assignments(&mut sql, conn.dialect(), &values)?;
         if let Some(v) = M::FIELDS.iter().find(|f| f.kind == Kind::Revision) {
             if expected.is_some_and(|r| r.get() == Revision::MAX) {
                 return Err(Error::Invalid("version"));
             }
             let column = ident(v.column);
-            if !values.is_empty() {
+            if wrote {
                 sql.push(", ");
             }
             sql.push(format!("{column} = {column} + 1"));

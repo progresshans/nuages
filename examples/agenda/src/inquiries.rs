@@ -25,6 +25,7 @@ struct Inquiry {
     message: String,
     #[column(label = "답변받을 연락처", max_len = 160)]
     contact: Option<String>,
+    #[column(auto_now_add)]
     received_at: UtcDateTime,
 }
 
@@ -84,8 +85,7 @@ pub(super) fn register(app: App) -> App {
 }
 
 async fn receive(ctx: Context, values: Values) -> Result<Response> {
-    let mut fields = values.create_assignments::<Inquiry>()?;
-    fields.push(Inquiry::RECEIVED_AT.set(UtcDateTime::now()?));
+    let fields = values.create_assignments::<Inquiry>()?;
     // The retry identity covers the validated inputs, not the server's time.
     ctx.insert_once(Inquiry::SUBMISSION, fields).await?;
     #[cfg(feature = "html")]
