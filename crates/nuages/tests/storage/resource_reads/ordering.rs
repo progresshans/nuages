@@ -76,13 +76,6 @@ async fn existing_rows_inherit_order_until_the_resource_or_request_replaces_it()
                 .read_as::<Headline>()
                 .order_by(|e| e.id.asc()),
         )
-        .resource(
-            Resource::<Entry, Restricted>::new()
-                .name("orders.restricted")
-                .api("/restricted/")
-                .read_only()
-                .order_by(|e| e.position.asc()),
-        )
         .project(root.path())?;
     assert!(schedule.migrations().make()?.is_none());
     let app = schedule.start().await?;
@@ -99,6 +92,39 @@ async fn existing_rows_inherit_order_until_the_resource_or_request_replaces_it()
         assert_eq!(rows["items"][0]["title"], json!(first));
     }
 
+    let mut tx = app.snapshot().await?;
+    let key = CursorKey::generate()?;
+    let mut feed = tx.resource::<Entry>("orders.schedule")?;
+    let start = feed.cursor_page(&key, None).await?;
+    assert_eq!(start.items[0]["title"], "A");
+    assert_eq!(start.items[1]["title"], "B");
+    let next = start.next.unwrap();
+    let mut changed = feed.branch().order_by(|e| e.id.asc());
+    assert!(matches!(
+        changed.cursor_page(&key, Some(&next)).await,
+        Err(Error::Invalid("cursor"))
+    ));
+    let mut reset = changed.clear_ordering();
+    let end = reset.cursor_page(&key, Some(&next)).await?;
+    assert_eq!(end.items[0]["title"], "C");
+    assert!(end.next.is_none());
+    tx.commit().await?;
+    app.close().await;
+
+    // Keep one policy site per model. Reopen the same rows with an
+    // actor-dependent mask and a configured order that uses that field.
+    let protected = App::new("Schedule")
+        .resource(
+            Resource::<Entry, Restricted>::new()
+                .name("orders.restricted")
+                .api("/restricted/")
+                .read_only()
+                .order_by(|e| e.position.asc()),
+        )
+        .project(root.path())?;
+    assert!(protected.migrations().make()?.is_none());
+    let app = protected.start().await?;
+    let mut client = app.client();
     let detail = client
         .get("/restricted/1/")
         .await?
@@ -123,21 +149,6 @@ async fn existing_rows_inherit_order_until_the_resource_or_request_replaces_it()
     assert!(matches!(matching.get(id).await, Err(Error::NotFound)));
     assert_eq!(matching.get([id]).await?, [None]);
     assert_eq!(restricted.count().await?, 2);
-    let key = CursorKey::generate()?;
-    let mut feed = tx.resource::<Entry>("orders.schedule")?;
-    let start = feed.cursor_page(&key, None).await?;
-    assert_eq!(start.items[0]["title"], "A");
-    assert_eq!(start.items[1]["title"], "B");
-    let next = start.next.unwrap();
-    let mut changed = feed.branch().order_by(|e| e.id.asc());
-    assert!(matches!(
-        changed.cursor_page(&key, Some(&next)).await,
-        Err(Error::Invalid("cursor"))
-    ));
-    let mut reset = changed.clear_ordering();
-    let end = reset.cursor_page(&key, Some(&next)).await?;
-    assert_eq!(end.items[0]["title"], "C");
-    assert!(end.next.is_none());
     tx.commit().await?;
     app.close().await;
     Ok(())
