@@ -22,7 +22,10 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
     // A row mask can hide even a non-NULL field for a single record.
     // Returning NULL or silently dropping the record would change the
     // result. The projected JSON paths retain their dynamic behavior.
-    fn check_fields(&self, aggregate: bool) -> Result<impl Fn(&'static Field) -> Result<()> + '_> {
+    pub(super) fn check_fields(
+        &self,
+        aggregate: bool,
+    ) -> Result<impl Fn(&'static Field) -> Result<()> + '_> {
         let dynamic =
             || Error::Invalid("typed resource reads require row-independent field access");
         if M::ROW_ACCESS.is_some() || self.inputs.row_rule::<M, Site>().is_some() {
@@ -41,7 +44,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         })
     }
 
-    fn project<S: Columns<M>>(&self, columns: S) -> Result<Projection<'_, M, S>> {
+    pub(super) fn project<S: Columns<M>>(&self, columns: S) -> Result<Projection<'_, M, S>> {
         self.checked_projection(columns, false)
     }
 

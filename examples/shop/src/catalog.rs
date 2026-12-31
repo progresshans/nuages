@@ -15,23 +15,18 @@ pub struct NamedRef {
     pub name: String,
 }
 
-#[derive(Debug, Serialize, schemars::JsonSchema, FromQuery)]
-#[from_query(Product)]
-pub struct ProductView {
-    pub id: Key<Product>,
-    pub code: String,
-    pub name: String,
-    pub currency: String,
-    #[schemars(with = "dto::NonNegativeInteger")]
-    #[from_query(display)]
-    pub price_minor: String,
-    #[schemars(with = "dto::NonNegativeInteger")]
-    #[from_query(display)]
-    pub stock: String,
-    #[from_query(one = Category)]
-    pub category: Option<NamedRef>,
-    #[from_query(many = Tag, through = Product::TAGS)]
-    pub tags: Vec<NamedRef>,
+projection! {
+    #[derive(Debug)]
+    #[projection(dto)]
+    pub ProductView for Product {
+        id, code, name, currency,
+        #[projection(wire = dto::NonNegativeInteger)]
+        #[from_query(display)] price_minor,
+        #[projection(wire = dto::NonNegativeInteger)]
+        #[from_query(display)] stock,
+        #[from_query(one = Category)] category: Option<NamedRef>,
+        #[from_query(many = Tag, through = Product::TAGS)] tags: Vec<NamedRef>,
+    }
 }
 
 #[queryset(Product)]

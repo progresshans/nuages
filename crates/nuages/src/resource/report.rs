@@ -14,6 +14,8 @@ use std::{marker::PhantomData, sync::Arc};
 
 mod cursor;
 mod prefetch;
+mod ranking;
+pub use ranking::RelatedCount;
 mod typed;
 
 /// A typed name shared by a resource builder and its readers. Holds

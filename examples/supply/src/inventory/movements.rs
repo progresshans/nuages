@@ -1,8 +1,11 @@
 //! A stock edit and its movement commit together. Existing balances are
 //! opening stock, not receipts with a made-up timestamp.
 use super::{Product, STOCK, inventory_reader};
-use nuages::prelude::*;
-use serde_json::{Value, json};
+use nuages::{dto, prelude::*};
+use schemars::JsonSchema;
+use serde::Serialize;
+#[cfg(all(test, feature = "sqlite"))]
+use serde_json::json;
 
 #[cfg(all(test, feature = "sqlite"))]
 mod volume;
@@ -55,10 +58,9 @@ pub(crate) fn register(app: App) -> App {
         .model::<StockOperation>()
         .model::<Movement>()
         .route(
-            Route::get(
+            Route::get_typed(
                 "supply.movements",
                 "/api/inventory/{id}/movements/",
-                schema,
                 history,
             )
             .paged(),
@@ -118,7 +120,43 @@ fn movements(product: Key<Product>) -> QuerySet<Movement> {
     Movement::filter(|m| m.product.belongs_to(product)).order_by(|m| m.id.asc())
 }
 
-async fn history(ctx: Context) -> Result<Response> {
+projection!(CurrentStock for Product { on_hand });
+
+// Changes can be negative. The rolling numerator can exceed i64 even when
+// each individual movement fits in a database column.
+#[derive(Serialize, JsonSchema)]
+struct SignedChange(#[schemars(regex(pattern = "^(0|-?[1-9][0-9]*)$"))] String);
+
+#[derive(Serialize, JsonSchema)]
+struct AverageDelta {
+    sum: SignedChange,
+    count: dto::PositiveCount,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct MovementLine {
+    #[schemars(with = "dto::PositiveInteger")]
+    id: Key<Movement>,
+    recorded_at: UtcDateTime,
+    position: dto::PositiveCount,
+    delta: SignedChange,
+    balance: dto::Count,
+    running_delta: SignedChange,
+    average_delta: AverageDelta,
+    previous_balance: Option<dto::Count>,
+    next_balance: Option<dto::Count>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct History {
+    #[schemars(with = "dto::PositiveInteger")]
+    product_id: Key<Product>,
+    on_hand: dto::Count,
+    #[serde(flatten)]
+    movements: Page<MovementLine>,
+}
+
+async fn history(ctx: Context) -> Result<History> {
     let product = ctx.path_key::<Product>("id")?;
     let number = ctx.page()?;
     let mut report = ctx.snapshot().await?;
@@ -126,8 +164,12 @@ async fn history(ctx: Context) -> Result<Response> {
         return Err(Error::Forbidden);
     }
     // Keep the product resource's policy and field mask in the same snapshot.
-    let item = STOCK.read(&mut report)?.get(product).await?;
-    let on_hand = item["on_hand"].as_str().ok_or(Error::Forbidden)?;
+    let item = STOCK
+        .read(&mut report)?
+        .select::<CurrentStock>()
+        .get(product)
+        .await?;
+    let on_hand = dto::Count::new(item.on_hand)?;
     let m = Movement::cols();
     let entries = movements(product);
     let page = entries
@@ -145,48 +187,29 @@ async fn history(ctx: Context) -> Result<Response> {
         .page(&mut report, number, 20)
         .await?;
     report.commit().await?;
-    let items = page.items.into_iter().map(|row| {
+    let movements = page.try_map(|row| -> Result<MovementLine> {
         let (id, time, delta, balance) = row.value;
         let (running, average, previous, next, position) = row.computed;
         let average = average.ok_or(Error::Storage)?;
-        Ok(json!({
-            "id":id, "recorded_at":time, "position":position.to_string(),
-            "delta":delta.to_string(), "balance":balance.to_string(),
-            "running_delta":running.ok_or(Error::Storage)?.to_string(),
-            "average_delta":{"sum":average.sum_units().to_string(), "count":average.count().to_string()},
-            "previous_balance":previous.map(|n| n.to_string()),
-            "next_balance":next.map(|n| n.to_string()),
-        }))
-    }).collect::<Result<Vec<_>>>()?;
-    ctx.json(json!({
-        "product_id":product, "on_hand":on_hand, "page":page.page,
-        "has_next":page.has_next, "items":items,
-    }))
-}
-
-fn schema() -> Value {
-    let number = json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"});
-    let quantity = json!({"type":"string","pattern":"^(0|[1-9][0-9]*)$"});
-    let key = json!({"type":"string","pattern":"^[1-9][0-9]*$"});
-    let adjacent = json!({"anyOf":[quantity,{"type":"null"}]});
-    json!({
-        "type":"object", "required":["product_id","on_hand","page","has_next","items"],
-        "properties":{
-            "product_id":key, "on_hand":quantity, "page":{"type":"integer","minimum":1},
-            "has_next":{"type":"boolean"},
-            "items":{"type":"array","items":{
-                "type":"object",
-                "required":["id","recorded_at","position","delta","balance","running_delta",
-                    "average_delta","previous_balance","next_balance"],
-                "properties":{
-                    "id":key, "recorded_at":{"type":"string","format":"date-time"}, "position":key,
-                    "delta":number, "balance":quantity, "running_delta":number,
-                    "average_delta":{"type":"object","required":["sum","count"],
-                        "properties":{"sum":number,"count":key}},
-                    "previous_balance":adjacent, "next_balance":adjacent
-                }
-            }}
-        }
+        Ok(MovementLine {
+            id,
+            recorded_at: time,
+            position: dto::PositiveCount::new(position)?,
+            delta: SignedChange(delta.to_string()),
+            balance: dto::Count::new(balance)?,
+            running_delta: SignedChange(running.ok_or(Error::Storage)?.to_string()),
+            average_delta: AverageDelta {
+                sum: SignedChange(average.sum_units().to_string()),
+                count: dto::PositiveCount::new(average.count())?,
+            },
+            previous_balance: previous.map(dto::Count::new).transpose()?,
+            next_balance: next.map(dto::Count::new).transpose()?,
+        })
+    })?;
+    Ok(History {
+        product_id: product,
+        on_hand,
+        movements,
     })
 }
 

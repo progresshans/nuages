@@ -224,6 +224,12 @@ pub(super) fn stock() -> Resource<Product> {
                 &[("status", "pending")],
             )?)
         })
+        .admin_page_for(
+            "demand",
+            "상품별 대기 발주 건수",
+            manager,
+            super::demand::page,
+        )
         .admin_page("low", "재고 부족 목록 내려받기", |view| async move {
             Response::json_attachment(
                 "restock.json",

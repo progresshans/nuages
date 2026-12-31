@@ -1,6 +1,7 @@
 //! Every edge owns a read schema and a policy. The tree is finite and cannot
 //! acquire new branches from a request or a model's foreign key metadata.
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
     sync::Arc,
@@ -38,7 +39,7 @@ enum KeyUse {
 
 // Different columns may target different models and policy sites. Erase
 // those types only after checking the typed relation at registration.
-trait Child: Send + Sync {
+trait Child: Any + Send + Sync {
     fn register(
         &self,
         registry: &mut Registry,
@@ -425,6 +426,29 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.parent(via)?
             .visible_keys(db, actor, keys, KeyUse::Aggregate)
             .await
+    }
+
+    // A ranked report cannot authorize the nested edge after pagination:
+    // the ordering itself reveals the counts. Reuse the edge's own model,
+    // policy and narrowing predicates before comparing any two parents.
+    pub(super) fn counted_parent<T: Policy<TargetSite>, TargetSite: 'static>(
+        &self,
+        actor: Option<&Actor>,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+    ) -> Result<crate::data::Filter<M>> {
+        let child = self.parent(via.field())?;
+        let target = (child as &dyn Any)
+            .downcast_ref::<Resource<T, TargetSite>>()
+            .ok_or(Error::Forbidden)?;
+        let key = T::field("id")?;
+        if child.projected_key(actor)?.is_none()
+            || T::fields(actor).no_aggregate.contains(key.name)
+            || super::mask::affects::<T, TargetSite>(key)
+            || target.organization.is_some()
+        {
+            return Err(Error::Forbidden);
+        }
+        target.target_query(actor)?.referenced_by(via)
     }
 
     fn parent(&self, via: &Field) -> Result<&dyn Child> {

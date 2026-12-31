@@ -4,6 +4,7 @@ mod computed;
 mod editorial;
 mod fields;
 mod pages;
+mod ranking;
 mod staff;
 mod standalone;
 const ACCEPT: Action = Action::named("clinic.accept");
