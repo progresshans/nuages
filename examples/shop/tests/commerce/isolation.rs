@@ -248,6 +248,26 @@ pub(super) async fn check(
     assert!(named.has_next);
     assert!(named.items[2].category.is_none() && named.items[2].tags.is_empty());
     tx.commit().await?;
+    let schema = nuages::dto::response::<ProductView>();
+    let spec = buyer
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let contract = &spec["paths"]["/api/organizations/{org}/products/"]["get"]["responses"]["200"]
+        ["content"]["application/json"]["schema"]["properties"]["items"]["items"];
+    assert_eq!(contract["properties"], schema["properties"]);
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["stock"]["pattern"],
+        "^(0|[1-9][0-9]*)$"
+    );
+    assert_eq!(schema["properties"]["tags"]["type"], "array");
+    assert_eq!(
+        schema["properties"]["tags"]["items"]["properties"]["name"]["type"],
+        "string"
+    );
+    assert!(schema["properties"].get("organization").is_none());
     let page = buyer.get(&products).await?.expect_status(200).json()?;
     let items = page["items"].as_array().unwrap();
     assert_eq!(page["items"], serde_json::to_value(named.items)?);

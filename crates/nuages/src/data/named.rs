@@ -73,6 +73,11 @@ impl<T> ProjectionDefault for T {
 /// A resource read schema keeps the model's original field names. A custom
 /// response using only `#[projection(dto)]` can rename readable scalar fields
 /// and use `#[from_query(display)]` to publish their display text as strings.
+/// Use `#[projection(wire = MyTextSchema)]` with a displayed DTO column
+/// to describe its string format. The application owns this conversion.
+/// A DTO can also include a nested result whose type implements Serialize
+/// and JsonSchema, including Option and Vec. A resource read declaration
+/// stays flat; bind nested policies on the actual resource.
 /// Neither option can expose a raw foreign key.
 ///
 /// ```compile_fail
