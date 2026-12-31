@@ -1,6 +1,6 @@
 //! Type-directed primary-key lookups. The key chooses the terminal before it
 //! runs. Batches borrow their keys and reuse the existing positional reader.
-use super::{FlatProjection, FromQuery, Key, Model, Selected, UuidKey};
+use super::{FromQuery, Key, KeyedProjection, Model, Selected, UuidKey};
 use crate::Result;
 
 mod sealed {
@@ -127,7 +127,7 @@ impl<M: Model, V: FromQuery<M>> Project<M, V> for Single {
     }
 }
 
-impl<M: Model, V: FromQuery<M> + FlatProjection<M>> Project<M, V> for Batch {
+impl<M: Model, V: KeyedProjection<M>> Project<M, V> for Batch {
     async fn project(input: Self::Input<'_, M>, source: &Selected<M, V>) -> Result<Vec<Option<V>>> {
         source.get_many(input).await
     }

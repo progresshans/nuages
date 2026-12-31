@@ -294,7 +294,7 @@ pub trait QueryView<M: Model>: FromQuery<M> {
 
     super::selectors::direct_reads!(M => Selected<M, Self>);
 
-    /// Read one named result, or a positional batch of scalar results.
+    /// Read one named result, or a positional batch with the same relations.
     fn get<K: super::lookup::Keys<M>>(
         keys: K,
     ) -> impl Future<Output = Result<super::lookup::Rows<M, K, Self>>> + Send
@@ -304,10 +304,10 @@ pub trait QueryView<M: Model>: FromQuery<M> {
         async move { Self::query().get(keys).await }
     }
 
-    /// Fetch scalar views in input order, preserving duplicates and gaps.
+    /// Fetch views in input order, preserving duplicates and gaps.
     fn get_many(ids: &[M::Id]) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send
     where
-        Self: FlatProjection<M>,
+        Self: KeyedProjection<M>,
     {
         async move { Self::query().get_many(ids).await }
     }
@@ -383,6 +383,17 @@ pub trait BatchResult<M: Model>: FromQuery<M> {
     fn __plan(root: ProjectionRoot<'_, M>) -> Result<JoinedQuery<'_, M, Self>>;
 }
 
+/// Derived storage views and typed load plans can decode a requested set
+/// without repeating the query for each key or requiring Clone on the result.
+#[doc(hidden)]
+pub trait KeyedProjection<M: Model>: FromQuery<M> {
+    fn __by_keys(
+        query: &QuerySet<M>,
+        tx: &mut Transaction,
+        ids: &[M::Id],
+    ) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send;
+}
+
 // A relation target contributes a sealed selection and a pure conversion.
 // Its storage types stay inferred even when the output uses display text.
 #[doc(hidden)]
@@ -390,8 +401,24 @@ pub trait BatchResult<M: Model>: FromQuery<M> {
     message = "`{Self}` is not a scalar projection of `{M}`",
     note = "derive FromQuery for this model using only local columns"
 )]
-pub trait FlatProjection<M: Model>: Sized {
+pub trait FlatProjection<M: Model>: KeyedProjection<M> {
     fn __fields() -> ProjectionFields<M, Self, impl Selection<M>>;
+
+    #[doc(hidden)]
+    fn __flat_keys(
+        query: &QuerySet<M>,
+        tx: &mut Transaction,
+        ids: &[M::Id],
+    ) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send {
+        async move {
+            let query = tx.prepare(query)?;
+            let fields = Self::__fields();
+            query
+                .project(fields.columns)
+                .get_many_on(tx.connection_mut(), ids, fields.build)
+                .await
+        }
+    }
 }
 
 #[doc(hidden)]

@@ -646,11 +646,14 @@ report.commit().await?;
 | 출발점 | 입력한 키와 같은 길이로 받는 값 |
 | --- | --- |
 | `Product::get(&ids)`, `query.get(&ids)`, `tx.get_many(&query, &ids)` | `Vec<Option<Product>>`. 저장 전용 모델에 한한다. |
-| `query.select::<Card>().get(&ids)` | `Vec<Option<Card>>`. 평면 결과가 필요한 열에 내부 식별 키를 더해 읽는다. |
+| `query.select::<Card>().get(&ids)`, `Card::get(&ids)` | `Vec<Option<Card>>`. 저장 조회의 이름 있는 결과는 단일 참조와 컬렉션을 함께 읽을 수 있다. 내부 식별 키는 결과에 추가하지 않는다. |
+| `Product::with(\|p\| p.category).prefetch(\|p\| p.tags).get(&ids)` | 각 위치에서 미리 읽은 관계에 접근한다. 중복된 부모가 같은 자식 목록을 공유할 수 있다. |
 | `items.get(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |
 | `items.select::<Scan>().get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)처럼 결과 모양이 일정할 때 `Vec<Option<Scan>>`을 받는다. |
 
 조회한 행이 한 건이어야 하면 `one().await?`를 사용한다. 허용된 행이 없으면 `NotFound`, 두 건 이상이면 `MultipleObjects`다. 순서상 첫 결과만 필요하면 `first().await?`를 사용한다. 명시적인 키 조회, 고정 열을 선택한 결과와 권한이 적용된 동적 결과 모두 [기존 필터를 유지](../crates/nuages/tests/storage/resource_reads/first.rs)한다.
+
+[Shop 장바구니](../examples/shop/src/catalog.rs)는 조직 회원 자격을 확인한 뒤 `ProductView::get(lines)`로 상품과 분류, 태그를 함께 읽는다. 같은 상품을 두 번 요청해도 고유 부모 키만 조회하고 일치한 상품의 태그만 묶는다. 다른 조직의 항목은 `None`이다. [관계 결과 검증](../crates/nuages/tests/storage/relations/named.rs)에서 중복 위치마다 소유한 자식 벡터를 반환하며 선택한 타입에 `Clone`이 필요하지 않다. 리소스 조회는 등록된 자식 정책을 유지한다. 저장 모델의 관계 조회로 변환하지 않는다.
 
 - [등록한 리소스](../crates/nuages/src/resource/report.rs)와 `view.objects().get(&ids)`의 결과는 `Vec<Option<Value>>`다. 입력의 순서와 중복을 보존하며, 없는 키·범위 밖의 키·행별로 가려진 키는 모두 `None`이다. 공개 스키마나 호출자의 권한이 ID 자체를 공개하지 않으면 요청 전체를 `Forbidden`으로 거부한다. 조직 선택과 부모 확인도 기존 조회와 같다.
 - [조회 실행](../crates/nuages/src/resource/nested.rs)은 중복을 제거한 뒤 조건과 페이지용 바인딩을 제외한 여유에 맞춰 키를 나눈다. 한 묶음을 읽을 때는 일반 목록의 페이지 크기를 적용하지 않는다. 외부 입력으로 받을 목록의 크기는 각 엔드포인트에서 판단한다. 같은 키의 여러 위치를 복원할 때 모델이나 투영 타입에 `Clone`을 요구하지 않는다. 여러 관계의 결과는 같은 연결에서 관계별로 모아 읽는다. 내부 조인에 키를 사용하더라도 이를 공개 필드에 추가하지 않는다.

@@ -67,6 +67,18 @@ pub async fn get(
     cmd.run(ProductView::get(id)).await
 }
 
+/// Resolve the lines of a saved cart before checkout. A missing or
+/// out-of-organization item stays in its original position. Order placement
+/// still rechecks the prices and quantities under lock.
+pub async fn cart(
+    mut cmd: Command,
+    org: Key<Organization>,
+    lines: &[Key<Product>],
+) -> Result<Vec<Option<ProductView>>> {
+    membership(&mut cmd, org).await?;
+    cmd.run(ProductView::get(lines)).await
+}
+
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Seed {
     pub organization_id: Key<Organization>,
