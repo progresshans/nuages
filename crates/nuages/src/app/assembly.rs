@@ -172,6 +172,7 @@ impl Registry {
         accounts: bool,
         issues: &mut Vec<Check>,
     ) -> Result<crate::resource::site::HomeLinks> {
+        self.sites.validate_bindings()?;
         let admin_homes = if api_only {
             Default::default()
         } else {

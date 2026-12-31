@@ -234,6 +234,8 @@ pub struct Admin<M> {
     group: Option<&'static str>,
     base: String,
     base_from_name: bool,
+    order: Vec<Order<M>>,
+    size: Option<u32>,
     label: Option<&'static str>,
     read_only: bool,
     detail: &'static str,
@@ -253,14 +255,16 @@ pub struct Admin<M> {
     _model: PhantomData<fn() -> M>,
 }
 
-/// Use `/admin/<name>/` when mounted, even if the admin directory
-/// has a different URL. Use [Admin::at] for an explicit path.
+/// Inherit the directory for this scope, falling back to `/admin/<name>/`.
+/// Use [Admin::at] for an explicit path.
 impl<M> Default for Admin<M> {
     fn default() -> Self {
         Self {
             group: None,
             base: String::new(),
             base_from_name: true,
+            order: Vec::new(),
+            size: None,
             label: None,
             read_only: false,
             detail: "admin_detail.html",
@@ -473,7 +477,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.api = None;
         self
     }
-    /// Serve the default staff UI at `/admin/<name>/`. To customize
+    /// Serve the default staff UI at `<admin_site>/<name>/`. To customize
     /// that UI, use `.admin(Admin::default().label("Books"))`.
     pub fn default_admin(self) -> Self {
         self.admin(Admin::default())
@@ -665,7 +669,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(fail(&format!("duplicate admin column {}", field.name)));
             }
         }
-        if self.size == 0 {
+        if self.size == 0 || self.admin.as_ref().is_some_and(|a| a.size == Some(0)) {
             return Err(fail("page size must be positive"));
         }
         // A read-only projection can expose just its named views. Do not
@@ -814,7 +818,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(admin) = &mut self.admin
             && admin.base_from_name
         {
-            admin.base = format!("/admin/{name}/");
+            let base = registry.sites.base::<M>()?;
+            admin.base = if self.standalone.is_some() {
+                format!("{base}{}/", M::NAME.replace('.', "/").to_ascii_lowercase())
+            } else {
+                format!("{base}{name}/")
+            };
         }
         self.inherit_order()?;
         self.register_models(registry, false, None)?;

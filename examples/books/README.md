@@ -368,6 +368,8 @@ BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations status
 
 [저자 카드](src/authors.rs)는 목록과 연결 결과에서 같은 타입을 쓴다. [대출](src/loans.rs)·[예약](src/holds.rs)은 URL로 대상을 정하는 빈 입력 객체와 각 영수증을 선언한다. 대출자가 아닌 회원에게는 대출 가능 여부만 보이며 `loan`은 `null`이다. [가격 이전](src/quotes.rs)도 한 응답 타입으로 소수 네 자리를 유지한다. 각 응답의 타입은 직렬화와 OpenAPI에서 함께 사용한다.
 
+[대출 가능 여부](src/loans.rs)는 `ctx.read`에서 도서 공개 여부와 현재 대출을 한 시점에 조회한다. 보호된 도서는 `Command::with` 안에서 리소스의 `values(|b| b.is_public).get(book)`으로 허용된 값만 선택한다. 대출은 재시도할 때마다 권한과 현재 대출자를 확인한다. 반납은 `#[atomic]` 함수가 대출 기록을 잠그고 반납 시각과 변경 이력을 함께 확정한다.
+
 [앱의 네 가지 선언](src/lib.rs)에서 `catalog()`는 원문 열을 제거한 기존 서재다. `with_authors()`와 `with_loans()`는 각각 저자와 대출만 추가한다. `app()`은 두 기능을 함께 제공한다. [실행 파일](src/main.rs)의 `BOOKS_MIGRATION_STAGE`는 `migrations` 명령에서만 사용하며 서버를 시작할 때는 지정하지 않는다.
 
 ### 기존 DB 유지와 이력 병합
@@ -427,7 +429,7 @@ NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 
 [저자 코드](src/authors.rs)는 `#[model_field(trim)]`을 선언한 문자열 타입이다. 입력 폼, 직접 저장과 동등 조회에서 양끝 공백을 제거하고 대소문자는 그대로 둔다. `" R-1 "`과 `"R-1"`을 여러 번 전송해도 같은 저자와 연결되며, `"r-1"`은 별도 코드다. 이 규칙은 기존 폼이 사용하던 공백 처리와 같다. 이전에 DB에 직접 입력한 값이 있으면 도입 전에 [표준값과 충돌 여부](../../docs/WEB.md#모델-문자열의-입력과-저장)를 확인한다.
 
-HTML을 활성화하면 [직원용 저자 관리](src/admin.rs)에서 `site.register::<Author>()`에 입력 설정과 목록·내려받기를 연결한다. 저자명은 등록 API와 관리자 양쪽에서 앞뒤 공백을 제거하고 빈 값은 거부한다. 기존 이름은 읽을 때 바꾸지 않는다. `/admin/library/author/`에서 이름을 저장하면 저자를 공유하는 책에 반영된다. 저자 코드는 생성할 때만 입력할 수 있다.
+HTML을 활성화하면 [직원용 저자 관리](src/admin.rs)에서 `admin.register::<Author>()`에 입력 설정과 목록·내려받기를 연결한다. 저자명은 등록 API와 관리자 양쪽에서 앞뒤 공백을 제거하고 빈 값은 거부한다. 기존 이름은 읽을 때 바꾸지 않는다. `/admin/library/author/`에서 이름을 저장하면 저자를 공유하는 책에 반영된다. 저자 코드는 생성할 때만 입력할 수 있다. 같은 관리자 모듈에서 `admin.resource(BOOKS)`로 도서 화면을 구성해 [도서 리소스](src/book.rs)의 사서 자격과 비공개 도서 규칙을 그대로 쓴다.
 
 교정 담당자에게는 직원 자격과 `library.Author.view`·`library.Author.change`를 부여한다. 비공개 도서를 보는 권한과 도서에 저자를 연결하는 업무 권한은 따로 유지된다. 관리자의 교정은 `admin.library.Author` 이력에, 기존 등록과 도서별 연결 작업은 각각 `library.Author`와 `library.Credit`에 기록한다. [교정 후 재요청과 권한 회수 검증](tests/library/reading.rs)
 

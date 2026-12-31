@@ -111,9 +111,9 @@ async fn request_order(ctx: Context, input: PlaceOrder) -> Result<dto::Acceptanc
 }
 
 async fn progress(ctx: Context, keys: OrderKeys) -> Result<Progress> {
-    ctx.read(async |db| {
-        let member = catalog::membership(db, keys.org).await?;
-        let purchase = db.get(&Purchase::owned_by(member.user), keys.id).await?;
+    ctx.read(async {
+        let member = Command::with(async |cmd| catalog::membership(cmd, keys.org).await).await?;
+        let purchase = Purchase::owned_by(member.user).get(keys.id).await?;
         Ok(Progress {
             id: purchase.id,
             approved: purchase.approved_by.is_some(),
@@ -126,8 +126,9 @@ async fn progress(ctx: Context, keys: OrderKeys) -> Result<Progress> {
 // current membership on every attempt, including submissions outside HTTP.
 async fn reserve(ctx: &Context, input: PlaceOrder) -> Result<(Receipt, bool)> {
     let org = ctx.path_key("org")?;
-    ctx.retry_command(TransactionRetry::max_retries(2), async move |cmd| {
-        orders::reserve(cmd, org, &input, None).await
+    ctx.require_user()?;
+    retry_atomic(TransactionRetry::max_retries(2), async move || {
+        orders::reserve(org, &input, None).await
     })
     .await
 }

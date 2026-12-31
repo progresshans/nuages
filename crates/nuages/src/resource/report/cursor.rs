@@ -36,7 +36,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         let cursor = self.query.resource_cursor(
             key,
             after,
-            resource.size,
+            self.page_size(),
             (resource.name, self.actor.map(|actor| actor.id)),
             |field| {
                 Self::require_scalar(resource, &base, columns, field)?;

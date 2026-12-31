@@ -81,6 +81,23 @@ impl Outputs {
         Ok(())
     }
 
+    // Positional reads and counts do not sort, but still validate the same
+    // explicit order as a visible page. Hidden keys are never order inputs.
+    fn check_order<M: Model>(&self, query: &QuerySet<M>, distinct: bool) -> Result<()> {
+        if distinct {
+            self.selected_order(
+                Some(query),
+                &Options {
+                    distinct,
+                    ..Options::default()
+                },
+            )?;
+        } else {
+            query.order_terms(&mut db::query(""), self.dialect, 0)?;
+        }
+        Ok(())
+    }
+
     fn finish(mut self, page: Option<(i64, i64)>, top: Option<u32>) -> Result<Self> {
         if let Some((mut limit, offset)) = page {
             if let Some(top) = top {
@@ -625,6 +642,69 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         }
     }
 
+    // For a positional result DISTINCT applies within each source key. The
+    // key never becomes a slot of the user's tuple or a visible sort column.
+    // Keep binds from filters, expressions and joined scopes in the budget.
+    pub(crate) async fn get_many_on<V: Send>(
+        &self,
+        conn: &mut db::Conn,
+        ids: &[M::Id],
+        distinct: bool,
+        build: fn(S::Output) -> V,
+    ) -> Result<Vec<Option<V>>> {
+        let dialect = conn.dialect();
+        let key = M::field("id")?;
+        let column = Column::<M, M::Id>::__new(key);
+        let select = || -> Result<_> {
+            let sql = db::query(if distinct {
+                "SELECT DISTINCT "
+            } else {
+                "SELECT "
+            });
+            let mut out = Outputs::write_columns::<M, _>(&self.selection, dialect, sql)?;
+            let index = out.slots.iter().position(|slot| slot.column == Some(key));
+            if index.is_none() {
+                out.sql
+                    .push(", ")
+                    .push(key.expression(dialect, 0))
+                    .push(" AS \"$key\"");
+            }
+            out.source(self.query)?;
+            Ok((out, index))
+        };
+        // Check the plan even for an empty input. Replaying a duplicate
+        // position decodes the borrowed row again without a Clone bound.
+        let (mut out, index) = select()?;
+        out.check_order(self.query, distinct)?;
+        let width = batch_width(dialect, out.sql.bind_count())?;
+        let (keys, mut results) = crate::data::keyed_rows(ids);
+        let mut chunks = keys.chunks(width).peekable();
+        while let Some(batch) = chunks.next() {
+            out.sql.push(" AND ");
+            super::super::predicate(
+                &mut out.sql,
+                dialect,
+                self.query.source.organization,
+                &column.is_in(batch.iter().copied()).0,
+                0,
+            )?;
+            let key_name = index.map_or("$key", |i| out.names[i].as_str());
+            out.sql
+                .collect_rows(conn, |raw| {
+                    let row = Row(raw);
+                    let id = M::Id::read(&row, key_name)?;
+                    let decode = || S::decode(&row, &mut out.names.iter()).map(build);
+                    results.insert(id, decode()?, |_| decode())
+                })
+                .await?;
+            if chunks.peek().is_none() {
+                break;
+            }
+            out = select()?.0;
+        }
+        Ok(results.items)
+    }
+
     /// Count the projected tuples, including NULLs. A presence probe caps
     /// the inner result at one row. No result values cross the connection.
     pub(crate) async fn cardinality_on(
@@ -645,20 +725,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         }
         out.sql.push(") AS projected_rows");
         out.check_binds()?;
-        // Validate the same order as all() without making the database
-        // sort an unpaged count, or adding hidden columns to DISTINCT.
-        if distinct {
-            out.selected_order(
-                Some(self.query),
-                &Options {
-                    distinct,
-                    ..Options::default()
-                },
-            )?;
-        } else {
-            self.query
-                .order_terms(&mut db::query(""), conn.dialect(), 0)?;
-        }
+        out.check_order(self.query, distinct)?;
         Ok(out.sql.scalar::<i64>().fetch_one(conn).await?)
     }
 

@@ -8,7 +8,7 @@ pub(crate) async fn submit_and_replay(app: &Application) -> Result<()> {
     let mut tx = app.transaction().await?;
     let org = tx
         .insert(vec![
-            Organization::SLUG.set("page".into()),
+            Organization::SLUG.set("page".parse()?),
             Organization::NAME.set("Page".into()),
         ])
         .await?

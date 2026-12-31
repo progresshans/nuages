@@ -85,6 +85,14 @@ mod sealed {
             window: ValueWindow,
         ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
 
+        fn value_many<S: Selection<Self::Entity>, V: Send>(
+            &mut self,
+            columns: S,
+            distinct: bool,
+            ids: &[<Self::Entity as Model>::Id],
+            build: fn(S::Output) -> V,
+        ) -> impl Future<Output = Result<Vec<Option<V>>>> + Send;
+
         fn value_cardinality<S: Selection<Self::Entity>>(
             &mut self,
             columns: S,
@@ -292,12 +300,6 @@ pub trait ReadScope<M: Model>: sealed::Source<Entity = M> + QueryScope<M> + Send
     }
 
     #[doc(hidden)]
-    fn __project_many<V: FromQuery<M> + FlatProjection<M>>(
-        &mut self,
-        ids: &[M::Id],
-    ) -> impl Future<Output = Result<Vec<Option<V>>>> + Send;
-
-    #[doc(hidden)]
     fn __project_cursor<S: Selection<M>>(
         &mut self,
         columns: S,
@@ -395,7 +397,10 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
     /// the key even if the fixed result omits it. Explicit key batches are
     /// independent of the page size. Row-dependent output masks require JSON.
     pub async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<V>>> {
-        self.source.__project_many::<V>(ids).await
+        let fields = V::__fields();
+        self.source
+            .value_many(fields.columns, false, ids, fields.build)
+            .await
     }
 
     /// Require one matching record and detect duplicates at the SQL boundary.
@@ -498,6 +503,16 @@ macro_rules! source {
                 $source::project_values(self, columns, distinct, window).await
             }
 
+            async fn value_many<S: Selection<M>, V: Send>(
+                &mut self,
+                columns: S,
+                distinct: bool,
+                ids: &[M::Id],
+                build: fn(S::Output) -> V,
+            ) -> Result<Vec<Option<V>>> {
+                $source::project_many(self, columns, distinct, ids, build).await
+            }
+
             async fn value_cardinality<S: Selection<M>>(
                 &mut self,
                 columns: S,
@@ -530,12 +545,6 @@ macro_rules! source {
             }
             async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
                 $source::get_many(self, ids).await
-            }
-            async fn __project_many<V: FromQuery<M> + FlatProjection<M>>(
-                &mut self,
-                ids: &[M::Id],
-            ) -> Result<Vec<Option<V>>> {
-                $source::project_many(self, ids).await
             }
             async fn one(&mut self) -> Result<Value> {
                 $source::one(self).await

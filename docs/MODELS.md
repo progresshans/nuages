@@ -63,12 +63,29 @@ let card = cards.get(id).await?;
 | 호출 위치 | 실행 문맥 |
 | --- | --- |
 | 앱 관리 명령, 독립 작업과 예약 작업 | 앱의 저장 전용 모델. 작업을 새로 생성하면 부모의 열린 연결과 권한을 물려받지 않는다. |
-| 인증된 요청 | 계정을 등록하면 `ctx.read`와 `ctx.snapshot()`에서 자격을 다시 확인한다. 일반 서비스 명령과 요청 문맥의 암묵적인 모델 조회에는 `App::commands()`를 사용한다. 읽기 전용 요청은 쓸 수 없다. 비회원 페이지와 등록한 리소스는 해당 뷰 또는 허용된 리소스 조회를 사용한다. |
+| 인증된 요청 | 계정을 등록하면 `ctx.read(…)`와 `ctx.snapshot()`에서 자격을 다시 확인한다. 이 범위 밖에서 모델을 호출하거나 서비스 명령을 사용하려면 `App::commands()`를 켠다. 읽기 전용 요청은 쓸 수 없다. 비회원 페이지와 등록한 리소스는 해당 뷰 또는 허용된 리소스 조회를 사용한다. |
 | 사용자 명령에서 생성한 작업 | 원래 계정을 다시 확인한다. 조직이나 리소스가 지정된 작업은 기존 작업 API에서 멤버십과 정책을 다시 확인해야 한다. |
 | 테스트, 별도의 호출자 | `app.scope(Product::get(id)).await?`처럼 선택한다. 앱 두 개로 서로 다른 DB를 사용할 때도 호출할 앱을 고른다. 실행 문맥이 없으면 오류를 반환한다. |
 | 이미 권한·조직을 확인한 서비스 | `cmd.run(Product::select::<ProductView>().get(id)).await?`처럼 실행한다. [Shop](../examples/shop/src/catalog.rs)은 조직 회원을 확인한 같은 명령을 소비한다. 명시적으로 시작한 저장 트랜잭션도 `tx.run(...)`으로 마칠 수 있다. |
 
-[Orchard 비용표](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)와 [Shop 지출 보고서](../examples/shop/src/routes.rs)는 `ctx.read`에서 받은 `&mut Command`로 읽는다. 이 함수 안에서는 `db.resource::<M>(…)`, `db.prefetch(…)`처럼 받은 명령을 사용한다. 새 연결을 열거나 현재 앱에서 자체적으로 연결을 찾는 `Product::get(id)` 같은 호출은 거절한다. 콜백이 끝나면 스냅샷도 종료된다. 기한이나 종료 시점을 직접 지정할 때는 `ctx.snapshot_with(…)` 또는 `ctx.snapshot()`을 사용한다.
+로그인한 사용자의 보고서에서 권한과 여러 조회가 같은 시점의 값을 봐야 하면 `ctx.read`에 비동기 블록을 전달한다. [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 스냅샷 안에서 다시 확인한 계정으로 공개 여부를 판단한다.
+
+```rust
+let inbox = ctx.read(async {
+    let user = Actor::current()?;
+    if !editor(&user) {
+        return Err(Error::Forbidden);
+    }
+    Inquiry::order_by(|i| i.id)
+        .select::<Message>()
+        .page((ctx.page()?, 20))
+        .await
+}).await?;
+```
+
+POST에서도 이 블록은 읽기 전용이다. 블록 안에서 연결을 새로 얻지 않고 모델의 필터·집계·관계 조회를 이어 간다. [Books 대출](../examples/books/src/loans.rs)은 `Command::with(async |db| …)`로 현재 명령을 잠시 빌려 보호된 도서에서 허용된 공개 여부만 읽고, 반납되지 않은 대출은 같은 스냅샷에서 모델로 읽는다. `Actor::current()`는 이 명령이나 쓰기 서비스 안에서 확인한 계정으로, 요청을 처음 받았을 때의 계정과 권한이 다를 수 있다. 인증된 명령 없이 실행하는 로컬 저장 작업에는 계정이 없다.
+
+[Orchard 비용표](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)와 [Shop 지출 보고서](../examples/shop/src/routes.rs)처럼 이미 `&mut Command`를 받는 함수는 `ctx.read_with(async |db| report(db).await)`에서 실행한다. 이 콜백은 명령을 직접 빌리므로 `db.resource::<M>(…)`, `db.prefetch(…)`처럼 받은 명령만 사용한다. 같은 시점에 두 번째 연결을 열거나 `Product::get(id)`로 이미 빌린 연결을 다시 받으려 하면 대기 없이 오류가 난다. 기한이나 종료 시점을 직접 지정할 때는 `ctx.snapshot_with(…)` 또는 `ctx.snapshot()`을 사용한다.
 
 한 번의 실행은 성공할 때 자동으로 확정된다. 하나의 호출이 여러 SQL을 사용해도 한 단위다. 여러 호출의 성공과 실패를 묶을 때는 `atomic`을 사용한다.
 
@@ -84,7 +101,7 @@ let saved = atomic(async {
 
 `atomic` 또는 `cmd.run` 안에서 별도의 `app.transaction()`, `ctx.command()`, 연결을 다시 얻는 세션 작업 등을 시작하면 두 번째 연결을 기다리기 전에 차단한다. 기존 명시적 코드는 한 명령 안에서 끝내거나 이미 연 명령을 `run`으로 넘겨 모델 메서드로 작업한다. 별도로 생성한 태스크, 외부 I/O와 이미 열려 있는 독립 연결은 자동 롤백 대상에 포함되지 않는다.
 
-직접 조회에는 모델 등록·필수 범위·감사 제약이 똑같이 적용된다. 앱의 업무 권한은 계속 앱이 판단한다. 회원 자격과 변경, 감사, 재시도와 잠금이 한데 필요한 경우 기존 명시적 명령을 쓴다. `App::mount`로 보호한 모델은 `Product::all()`로 정책을 우회할 수 없다. [독립적인 HTTP·관리자 등록](ADMIN.md)은 일반 모델의 기존 업무 코드에 직접 접근을 유지한다. [중첩과 취소 검사](../crates/nuages/tests/storage/query_flow/current.rs) · [작업자](../crates/nuages/tests/storage/tasks.rs)
+직접 조회에는 모델 등록·필수 범위·감사 제약이 똑같이 적용된다. 앱의 업무 권한은 계속 앱이 판단한다. [Shop 주문](../examples/shop/src/orders.rs)은 `Command::with`에서 회원 자격을 잠근 뒤 모델 메서드로 상품·주문을 처리하고 다시 같은 명령으로 이력을 남긴다. 쓰기 서비스가 재실행 가능할 때만 [`retry_atomic`](DATABASES.md#행-잠금과-재시도)으로 묶는다. 일회성 파일 같은 입력은 재시도하지 않는다. `App::mount`로 보호한 모델은 `Product::all()`로 정책을 우회할 수 없다. [독립적인 HTTP·관리자 등록](ADMIN.md)은 일반 모델의 기존 업무 코드에 직접 접근을 유지한다. [중첩과 취소 검사](../crates/nuages/tests/storage/query_flow/current.rs) · [작업자](../crates/nuages/tests/storage/tasks.rs)
 
 ## 모델 선언 오류를 고칠 때
 
@@ -585,7 +602,7 @@ fn low_stock() -> Filter<Product> {
     Product::ON_HAND.compare_column(Compare::Lte, Product::REORDER_AT)
 }
 
-let (counts, rows, by_threshold) = ctx.read(async |db| {
+let (counts, rows, by_threshold) = ctx.read_with(async |db| {
     let mut products = STOCK.read(db)?.filter_expr(low_stock());
     let p = Product::cols();
     let counts = products
@@ -651,7 +668,12 @@ report.commit().await?;
 | `Product::annotate_as::<TaggedProduct>().get(&ids)` | [태그 수를 포함하는 결과](ANNOTATIONS.md#집계-조건으로-여러-키-찾기)를 입력 위치대로 돌려준다. `alias::<TaggedProduct>()`는 조건을 만족한 상품만 같은 위치에 담는다. |
 | `Product::with(\|p\| p.category).prefetch(\|p\| p.tags).get(&ids)` | 각 위치에서 미리 읽은 관계에 접근한다. 중복된 부모가 같은 자식 목록을 공유할 수 있다. |
 | `items.get(&ids)` | 권한이 적용된 `Vec<Option<Value>>`. 행마다 공개하는 열이 달라도 된다. |
-| `items.select::<Scan>().get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)처럼 결과 모양이 일정할 때 `Vec<Option<Scan>>`을 받는다. |
+| `items.select::<Card>().get(&ids)` | 고정된 열을 선택한 리소스에서 `Vec<Option<Card>>`를 받는다. |
+| `items.values(\|p\| (p.id, p.sku, p.on_hand)).get(&ids)` | [Supply 스캐너](../examples/supply/src/stock_check.rs)가 사용하는 세 열의 튜플을 각 위치에서 받는다. |
+
+필드 하나를 선택하면 `values(...).get(id)`는 그 필드의 타입을 반환한다. 여러 키를 넘기면 같은 조회와 필터를 사용해 각 키의 결과를 담는다. 예를 들어 `Product::values(|p| p.price).get(&ids).await?`는 가격이 `i64`일 때 `Vec<Option<i64>>`를 돌려준다. 저장 모델에서는 [계산식](../crates/nuages/tests/storage/reports/resource/values.rs)과 [단일 관계 경로](../crates/nuages/tests/storage/relations/paths.rs)도 선택할 수 있다. 리소스에서는 역할별로 허용된 로컬 열을 선택한다. 행마다 열이 달라지는 조회는 동적 결과를 사용한다.
+
+선택한 값 자체가 `Option<T>`이면 바깥쪽 `None`은 일치하는 행이 없음을, `Some(None)`은 행이 있지만 선택한 값이 NULL임을 뜻한다. 관계가 없어서 NULL이 된 경우도 같다. `distinct().get(&ids)`는 키별로 값을 찾으므로 서로 다른 상품의 가격이 같거나 한 상품을 여러 번 요청해도 각각의 자리를 보존한다. 여러 상품의 **서로 다른 가격 목록**을 원한다면 `Product::filter(|p| p.id.is_in(ids.iter().copied())).values(|p| p.price).distinct().all().await?`를 사용한다.
 
 조회한 행이 한 건이어야 하면 `one().await?`를 사용한다. 허용된 행이 없으면 `NotFound`, 두 건 이상이면 `MultipleObjects`다. 순서상 첫 결과만 필요하면 `first().await?`를 사용한다. 명시적인 키 조회, 고정 열을 선택한 결과와 권한이 적용된 동적 결과 모두 [기존 필터를 유지](../crates/nuages/tests/storage/resource_reads/first.rs)한다.
 
@@ -939,7 +961,15 @@ pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
 
 ### 한 트랜잭션에서 여러 행을 변경할 때
 
-모델에서 시작한 키 잠금과 조건부 일괄 변경은 `atomic`, `#[atomic]`, `tx.run` 또는 `cmd.run` 안에서 실행한다. 일반 `app.scope`만 있으면 시작 전에 오류를 내고, 읽기 전용 스냅샷에서는 빈 키 목록도 거절한다. 잠금이 필요한 업무 로직과 저장까지 같은 트랜잭션에서 끝낸다. 두 연산은 사용자 함수를 다시 실행하지 않는다.
+조건부 갱신 `update_where`는 단독으로 실행하면 그 변경을 자동으로 확정한다. 이미 트랜잭션 안에 있으면 그 연결과 범위를 그대로 사용한다. 아래는 이미 권한과 양수 수량을 확인한 뒤 버전 열이 없는 상품의 재고만 바꾸는 경우다.
+
+```rust
+let changed = Product::filter(|p| p.id.eq(id) & p.stock.gte(quantity))
+    .update_where(|p| p.stock.set_expr(p.stock.expr() - quantity))
+    .await?;
+```
+
+같은 재고로 주문도 저장하려면 여러 단계를 `atomic`이나 `#[atomic]`으로 묶는다. 이미 연 명령은 `cmd.run` 또는 `tx.run`으로 이어 간다. `for_update`는 조회 후에도 잠금을 유지해야 하므로 쓰기 단위 안에서만 실행한다. 읽기 전용 스냅샷에서는 빈 키 목록을 포함해 잠금과 변경을 거절한다.
 
 ```rust
 let stock = Product::filter(|p| p.stock.gt(0));
@@ -952,11 +982,11 @@ cmd.run(async {
 
 - `Product::for_update().get(id)`는 행 한 건을 반환한다. 단건과 목록 모두 조건에 맞지 않거나 현재 조직에 없는 키가 하나라도 있으면 `NotFound`다. 권한과 트랜잭션 오류는 그대로 전달된다.
 - `for_update().get(&ids)`는 키 오름차순으로 잠근 뒤 입력 순서대로 `Vec<Product>`를 돌려준다. 중복 키는 요청 오류다. 일반 `get(&ids)`는 중복을 유지하고 누락 위치를 `None`으로 남긴다.
-- [Shop 구매 확인](../examples/shop/src/spending.rs)은 조직과 회원 확인을 마친 명령에 `cmd.run`으로 구매자별 조건부 변경을 연결한다. 변경 뒤 감사나 파일 연결 등 명령을 더 사용해야 한다면 기존에 빌린 `&mut Command`를 직접 사용한다.
+- [Shop 구매 확인](../examples/shop/src/spending.rs)은 조직과 회원 확인을 마친 명령에 `cmd.run`으로 구매자별 조건부 변경을 연결한다. 변경 뒤에는 `Command::with`에서 감사나 파일 연결을 같은 명령에 남길 수 있다. 로컬 저장 트랜잭션의 커밋 이후 콜백은 `Transaction::with(async |tx| tx.after_commit(notify))`처럼 등록한다. 저장점 실패 시 해당 범위의 콜백·첨부·감사도 함께 되돌린다.
 
-`tx.lock_many(&query, &ids)`는 겹치지 않는 키를 오름차순으로 잠근다. 누락된 키와 현재 조직 범위 밖의 키를 구분해 노출하지 않는다. `tx.set_many(&query, Product::STOCK, changes)`는 버전 필드가 없는 모델의 같은 열에 서로 다른 값을 기록한다. `changes`는 `(키, 새 값)`의 목록이다. 현재 행을 기준으로 계산할 때는 아래의 조건부 갱신이나 잠근 값을 사용한다.
+`tx.lock_many(&query, &ids)`는 겹치지 않는 키를 오름차순으로 잠근다. 누락된 키와 현재 조직 범위 밖의 키를 구분해 노출하지 않는다. `Product::set_many(Product::STOCK, changes)` 또는 필터를 붙인 `query.set_many(Product::STOCK, changes)`는 버전 필드가 없는 모델의 같은 열에 서로 다른 값을 기록한다. `changes`는 `(키, 새 값)`의 목록이다. 현재 행을 기준으로 계산할 때는 아래의 조건부 갱신이나 잠근 값을 사용한다.
 
-`tx.insert_many::<Line>(rows)`는 같은 입력 열을 쓰는 연속 행을 묶어 저장하고 건수를 돌려준다. 누락한 열과 명시적인 NULL을 구분하고 자동 발급한 키가 연속이라고 가정하지 않는다. 각 메서드는 드라이버의 매개변수 수를 고려해 SQL을 나누되 트랜잭션은 유지한다. 저장 도중 일부 키가 누락되거나 제약이 실패하면 후속 커밋도 거부한다. [권한과 부분 실패 검사](../crates/nuages/tests/storage/scoped.rs) · [실제 주문](../examples/shop/src/orders.rs)
+`Line::create_many(rows)`는 같은 입력 열을 쓰는 연속 행을 묶어 저장하고 건수를 돌려준다. 누락한 열과 명시적인 NULL을 구분하고 자동 발급한 키가 연속이라고 가정하지 않는다. 각 메서드는 드라이버의 매개변수 수를 고려해 SQL을 나누되 트랜잭션은 유지한다. 저장 도중 일부 키가 누락되거나 제약이 실패하면 후속 커밋도 거부한다. [권한과 부분 실패 검사](../crates/nuages/tests/storage/scoped.rs) · [실제 주문](../examples/shop/src/orders.rs)
 
 ### 고유 키로 생성과 갱신 구분하기
 
@@ -1354,7 +1384,30 @@ DTO만 선언하면 자체 공개 스키마가 없는 저장 모델에서도 명
 
 #### 같은 다대다 관계 읽고 변경하기
 
-[Shop](../examples/shop/src/models.rs)은 상품과 태그를 잇는 두 필수 참조를 한 곳에서 지정한다. `ManyToMany`는 기존 중간 모델을 사용하며 새 테이블을 만들지 않는다. 정수와 UUID 참조는 각 모델의 키 타입으로 결정한다.
+상품과 태그처럼 두 대상의 연결만 필요한 경우 부모의 모델 선언에 관계 이름과 대상을 적는다.
+
+```rust
+#[derive(Model)]
+#[model(name = "shop.Product", table = "shop_product", many_to_many(tags = Tag))]
+struct Product {
+    id: Key<Self>,
+    name: String,
+}
+
+let app = App::new("Shop").model::<Product>().model::<Tag>();
+let products = Product::filter(|p| p.tags.name.eq("Paper"));
+Product::TAGS.edit(&mut tx, product_id)?.add(&tag_ids).await?;
+Product::TAGS.edit(&mut tx, product_id)?.replace(&new_ids).await?;
+Product::TAGS.reverse().edit(&mut tx, tag_id)?.remove(&[product_id]).await?;
+```
+
+양쪽 모델을 등록하면 `ProductTagsLink`가 함께 등록된다. `App`과 `Migrations`에서 같은 스키마를 생성한다. 이 예에서는 `shop_product_tags` 테이블에 정수 기본 키, 두 필수 참조 `source_id`와 `target_id`, 쌍의 고유 제약과 역방향 색인을 둔다. 정수와 UUID 참조는 각 대상의 저장 타입과 일치한다. 같은 모델로 향하는 `many_to_many(related = Self)`도 방향을 유지한다. 한 방향을 추가해도 반대 방향이 자동으로 생기지 않는다.
+
+- 범위가 없는 모델에서는 한쪽을 삭제하면 연결 행만 함께 삭제한다. 캐시를 사용하는 보고서는 양쪽 모델과 연결 모델을 모두 무효화 대상으로 등록한다. 조직별 모델은 부모의 조직 열을 포함한 고유 제약·색인과 복합 외래키를 사용하며, 연결이 있는 동안 삭제를 제한한다.
+- 양쪽 모델에 모두 직접 접근할 수 있을 때만 자동 연결 모델을 직접 조회하고 편집할 수 있다. 연결 자체에 감사나 정책이 필요하거나 수량·상태 등 별도 속성이 있으면 중간 모델을 직접 선언한다.
+- 기존 테이블을 채택할 때는 이름과 열의 순서, 키, 고유 제약, 색인과 삭제 정책까지 비교한다. [Shop](../examples/shop/src/models.rs)은 `many_to_many(tags = Tag, link = ProductTag, table = "shop_product_tag", from = product, to = tag)`로 기존 `shop.ProductTag`와 `product_id`, `tag_id`를 그대로 쓴다. [이전 검사](../examples/shop/tests/commerce/upgrade.rs)는 변경 전 연결 키와 조직·태그가 일치하는지 확인한다.
+
+직접 만든 중간 모델과 핸들을 쓰는 경우에는 `many_to_many(tags = Tag, through = Product::TAGS)`로 기존 관계를 연결한다. 이 선언은 새 테이블을 추가하지 않는다.
 
 ```rust
 use nuages::data::ManyToMany;

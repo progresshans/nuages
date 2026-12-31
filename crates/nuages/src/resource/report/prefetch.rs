@@ -67,7 +67,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         db: &mut Conn,
         request: PageRequest,
     ) -> Result<KeyedPage<M, Value>> {
-        let window = request.window(self.resource.size)?;
+        let window = request.window(self.page_size())?;
         let columns = self.columns.as_deref();
         self.resource.require_lookup_key(self.actor, columns)?;
         if let Some(selection) = self.resource.read_columns(self.actor, columns) {

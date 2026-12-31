@@ -1,5 +1,6 @@
 //! Inventory tags use scoped integer links in Shop. This fixture covers
 //! directed self-links, UUID endpoints and rollback after a partial edit.
+mod generated;
 use nuages::{
     data::{ManyToMany, RelationChanges},
     prelude::*,
@@ -93,7 +94,8 @@ fn active_members() -> QuerySet<Person> {
 }
 
 pub(super) fn register(app: App) -> App {
-    app.model::<Person>()
+    generated::register(app)
+        .model::<Person>()
         .model::<Endorsement>()
         .model::<Follow>()
         .model::<Mentor>()
@@ -109,6 +111,7 @@ pub(super) fn observe(sql: &str) {
 }
 
 pub(super) async fn exercise(app: &Application) -> Result<()> {
+    Box::pin(generated::exercise(app)).await?;
     let people = Person::query();
     let mut tx = app.transaction().await?;
     let member = |active| vec![Person::ACTIVE.set(active)];

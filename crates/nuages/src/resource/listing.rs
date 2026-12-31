@@ -439,7 +439,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let field = term.field();
                 if super::mask::affects::<M, Site>(field)
                     || self.admin.as_ref().is_some_and(|admin| {
-                        !admin.columns.is_empty() && !admin.columns.contains(&field)
+                        admin.order.is_empty()
+                            && !admin.columns.is_empty()
+                            && !admin.columns.contains(&field)
                     })
                 {
                     return Err(Error::Schema(format!(
@@ -453,14 +455,37 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
+    pub(super) fn list_size(&self, admin: bool) -> u32 {
+        self.admin
+            .as_ref()
+            .filter(|_| admin)
+            .and_then(|a| a.size)
+            .unwrap_or(self.size)
+    }
+
+    pub(super) fn list_order(&self, admin: bool) -> &[Order<M>] {
+        self.admin
+            .as_ref()
+            .filter(|a| admin && !a.order.is_empty())
+            .map_or(&self.order, |a| &a.order)
+    }
+
     pub(super) fn validate_order(&self) -> Result<()> {
-        if let Some(field) = Self::ineffective_order(&self.order) {
+        self.validate_list_order(&self.order, None)?;
+        if let Some(editor) = &self.admin {
+            self.validate_list_order(self.list_order(true), Some(editor))?;
+        }
+        Ok(())
+    }
+
+    fn validate_list_order(&self, order: &[Order<M>], editor: Option<&Admin<M>>) -> Result<()> {
+        if let Some(field) = Self::ineffective_order(order) {
             return Err(Error::Schema(format!(
                 "{}.{}: duplicate order column or term after primary key",
                 self.name, field.name
             )));
         }
-        for term in &self.order {
+        for term in order {
             let field = term.field();
             if term.is_related() || !self.list_scalar(field) {
                 return Err(Error::Schema(format!(
@@ -472,7 +497,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             // registered sort terms must belong to the selected list.
             if super::mask::declared::<M, Site>(field)
                 || !field.kind.is_key()
-                    && self.admin.as_ref().is_some_and(|admin| {
+                    && editor.is_some_and(|admin| {
                         !admin.columns.is_empty() && !admin.columns.contains(&field)
                     })
             {
@@ -489,11 +514,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// Declared masks were rejected at install. For an arbitrary callback,
     /// check every term on each row before slicing. Do not promote an
     /// internal fallback key to a caller-selected field.
-    pub(super) fn default_order_inputs(&self, inputs: &mut Inputs<'_>) {
+    pub(super) fn default_order_inputs(&self, admin: bool, inputs: &mut Inputs<'_>) {
         if M::ROW_ACCESS.is_some() {
             inputs
                 .required
-                .extend(self.order.iter().map(|term| term.field()));
+                .extend(self.list_order(admin).iter().map(|term| term.field()));
         }
     }
 
@@ -559,7 +584,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // order here. Regular resource queries still require local keys.
         let mut query = match criteria.order {
             Some(term) if term.is_related() => self.key_query(ctx.actor())?.order_by_expr(term),
-            _ => self.query_with_order(ctx.actor(), criteria.order.as_slice())?,
+            Some(_) => self.query_with_order(ctx.actor(), criteria.order.as_slice())?,
+            None => self.query_with_order(ctx.actor(), self.list_order(admin))?,
         };
         for filter in criteria.filters {
             query = query.filter_expr(filter);
@@ -679,7 +705,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
         }
         if order.is_none() {
-            self.default_order_inputs(&mut inputs);
+            self.default_order_inputs(admin, &mut inputs);
         }
         if let Some(guard) = super::mask::visibility::<M, Site>(&inputs.required) {
             filters.push(guard);

@@ -17,9 +17,9 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        ChildPreview, Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery,
-        Groups, KeyedPage, ListWindow, Measures, Model, ObjectId, Page, QuerySet, ReadColumns,
-        RecordKey, Relation, SelectedRow, Selection as Columns, Store,
+        ChildPreview, Column, CursorKey, CursorPage, Field, Filter, Groups, KeyedPage, ListWindow,
+        Measures, Model, ObjectId, Page, QuerySet, ReadColumns, RecordKey, Relation, SelectedRow,
+        Selection as Columns, Store,
     },
     web::Context,
 };
@@ -759,9 +759,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         .await
     }
 
-    pub(super) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
+    pub(super) async fn project_many<S: Columns<M>, V: Send>(
         &self,
+        columns: S,
+        distinct: bool,
         ids: &[M::Id],
+        build: fn(S::Output) -> V,
     ) -> Result<Vec<Option<V>>> {
         read_on(
             self.source.view,
@@ -770,7 +773,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             async |db| {
                 self.prepare(db, ReadMode::Keys)
                     .await?
-                    .project_many(db, ids)
+                    .project_many(db, columns, distinct, ids, build)
                     .await
             },
         )

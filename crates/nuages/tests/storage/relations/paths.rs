@@ -67,6 +67,29 @@ pub(super) async fn values() -> Result<()> {
         )
     );
     assert_eq!(passes.first().await?.as_ref(), rows.first());
+    // Include a false ticket, a missing relation and a present NULL leaf.
+    // All three scoped aliases must be shared by the whole UUID batch.
+    let ids = Ticket::order_by(|t| t.seat.asc())
+        .values(|t| t.id)
+        .all()
+        .await?;
+    let (batch, stats) =
+        measure_queries(passes.get([ids[5], ids[1], ids[4], ids[0], ids[5]])).await;
+    let batch = batch?;
+    assert_eq!(
+        batch.iter().map(Option::as_ref).collect::<Vec<_>>(),
+        [
+            Some(&rows[4]),
+            None,
+            Some(&rows[3]),
+            Some(&rows[0]),
+            Some(&rows[4])
+        ]
+    );
+    assert_eq!(
+        (stats.statements, stats.rows_returned, stats.bind_count),
+        (1, 3, 8)
+    );
     assert!(matches!(passes.one().await, Err(Error::MultipleObjects)));
     let key = CursorKey::generate()?;
     let first = assert_queries(1, passes.cursor_page(&key, (None, 2))).await?;
@@ -103,6 +126,10 @@ pub(super) async fn values() -> Result<()> {
     // A protected intermediate target must fail before an empty table
     // or a zero-row request can turn the same path into an existence probe.
     let protected = ReviewLink::values(|link| link.review.speaker.name);
+    assert!(matches!(
+        assert_queries(0, protected.get([])).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         assert_queries(0, protected.first()).await,
         Err(Error::Forbidden)

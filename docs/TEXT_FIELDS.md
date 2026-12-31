@@ -2,6 +2,32 @@
 
 [모델 값 타입](MODELS.md#사용자-정의-필드와-조회-조건) · [폼과 정규화](WEB.md#모델-문자열의-입력과-저장) · [Supply 발주](../examples/supply/src/purchasing.rs)
 
+## 기본 타입을 선택할 때
+
+```rust
+#[derive(Model)]
+#[model(name = "visits.Entry", table = "visit_entry")]
+struct Entry {
+    id: Key<Self>,
+    #[column(unique, max_len = 36)]
+    external: Uuid,
+    ip: Option<IpAddr>,
+    delay: TimeDelta,
+    email: Email,
+    page: Url,
+    slug: Slug,
+    topic: UnicodeSlug,
+}
+```
+
+`external`은 키가 아닌 일반 UUID 값이다. 앱에서 `Uuid::new_v4()?`로 생성하거나 소문자 하이픈 문자열을 파싱한다. `IpAddr`는 표준 라이브러리의 IPv4·IPv6 주소를 사용한다. JSON과 DB에는 표준 표시 형식을 쓴다. 기존 값은 읽으면서 고치지 않는다.
+
+`TimeDelta::from_micros(-1)`과 `TimeDelta::parse_duration("-PT0.000001S")?`는 같은 값이다. 달력의 월수와 구분한다. 기존 INTEGER 열에서 부호 있는 마이크로초를 읽으며 외부 표현은 i64와 같은 십진 문자열이다. 정밀도 손실이나 범위 초과를 거절한다.
+
+`Email`은 ASCII 메일 주소, `Url`은 사용자 정보 없는 절대 HTTP(S) 주소다. `Slug`는 ASCII 영숫자·하이픈·밑줄을 허용하며 `UnicodeSlug`는 유니코드 영숫자도 허용한다. URL 라우트의 매칭 규칙을 자동으로 바꾸지 않는다. 쿼리 전에 `let slug: Slug = raw.parse()?;`처럼 검증한다. [Shop 조직](../examples/shop/src/models.rs)은 같은 저장 열과 인덱스를 유지한다. 기존 자유 문자열에 적용한다면 표준 표기와 중복을 먼저 확인한다. 값이 규칙에 맞지 않으면 조회에서도 오류를 받는다.
+
+[입력·저장·조건 검사](../crates/nuages/tests/storage/forms/builtin.rs) · [재사용 타입](../crates/nuages/src/data/builtin.rs)
+
 ## 같은 규칙을 모델과 폼에서 사용하기
 
 ```rust

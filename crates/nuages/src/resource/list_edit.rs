@@ -212,7 +212,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 Some(actor),
                 &query,
                 &filters,
-                crate::data::ListWindow::page(number, self.size)?,
+                crate::data::ListWindow::page(number, self.list_size(true))?,
                 None,
             )
             .await?;

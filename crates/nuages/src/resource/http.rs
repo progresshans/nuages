@@ -665,19 +665,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 include_names: self.admin.as_ref().is_some_and(|a| a.history_names),
                 scope,
                 number: page,
-                size: self.size,
+                size: self.list_size(true),
             }),
             Some(ctx.auth()?),
         )
         .await?;
-        let more = history.entries.len() > self.size as usize;
+        let more = history.entries.len() > self.list_size(true) as usize;
         let fields = Self::access(Some(actor), Some(&row));
         let columns = self.columns(Some(actor), true);
         let mut items = Vec::new();
         for (index, event) in history
             .entries
             .into_iter()
-            .take(self.size as usize)
+            .take(self.list_size(true) as usize)
             .enumerate()
         {
             let username = history.names.get(index).and_then(Option::as_deref);
@@ -804,7 +804,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let (query, inputs) = self.filtered(ctx, admin)?;
         let page = ctx.page()?;
-        let window = crate::data::ListWindow::page(page, self.size)?;
+        let window = crate::data::ListWindow::page(page, self.list_size(admin))?;
         // Additional windows and related reads must observe one snapshot.
         let columns = if ctx.form {
             None

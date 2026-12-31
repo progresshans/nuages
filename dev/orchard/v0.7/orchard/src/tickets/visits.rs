@@ -76,7 +76,7 @@ pub(super) fn install(app: App) -> App {
             "orchard.repair_schedule",
             "/api/repair-schedule/",
             |ctx| async move {
-                ctx.read(async |db| schedule(VISITS.read(db)?, ctx.page()?).await)
+                ctx.read_with(async |db| schedule(VISITS.read(db)?, ctx.page()?).await)
                     .await
             },
         )

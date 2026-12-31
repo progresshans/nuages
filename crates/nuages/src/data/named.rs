@@ -420,7 +420,7 @@ pub trait FlatProjection<M: Model>: KeyedProjection<M> {
             let fields = Self::__fields();
             query
                 .project(fields.columns)
-                .get_many_on(tx.connection_mut(), ids, fields.build)
+                .get_many_on(tx.connection_mut(), ids, false, fields.build)
                 .await
         }
     }

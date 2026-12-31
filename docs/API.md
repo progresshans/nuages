@@ -36,7 +36,7 @@ let stories = Resource::<Story>::new()
 | 필요한 동작 | 먼저 쓸 API | 사용 예 |
 | --- | --- | --- |
 | 모델을 업무 코드에서만 사용한다 | `App::model::<Product>()`를 등록하고 `Product::get(id)`, `Product::get(&ids)`로 조회한다. | [Shop의 상품 조회](../examples/shop/src/catalog.rs) |
-| 기존 모델에 직원 편집기를 붙인다 | `App::admin`에 넘긴 함수에서 `site.register::<Book>();`을 호출하고 직원에게 모델 권한을 부여한다. | [직원 편집기](ADMIN.md#한-줄로-직원용-편집기-등록) |
+| 기존 모델에 직원 편집기를 붙인다 | `App::admin`에 넘긴 함수에서 `admin.register::<Book>();`을 호출하고 직원에게 모델 권한을 부여한다. | [직원 편집기](ADMIN.md#한-줄로-직원용-편집기-등록) |
 | 기존 모델 조회를 유지하며 API를 추가한다 | `App::resource`로 사용자 정책과 입출력 범위를 등록한다. 일반 ORM은 서버의 신뢰된 업무 코드에서만 쓴다. | [일반 저장 조회와 API의 공존](ADMIN.md#모델을-유지하면서-http-경로-추가) |
 | 일반 저장 접근을 막고 같은 정책으로 편집한다 | `#[derive(Model)]`과 `#[schema(fields(...))]`로 저장 타입과 입출력 범위를 정하고, `App::mount`로 `Resource`를 등록한다. | [게시글과 승인 권한](#3-일반-모델과-게시글) |
 | 같은 데이터에서 읽기 전용 목록을 만든다 | 응답만 선언하면 `schema!`, Rust 구조체도 공유하면 [`projection!`](#리소스와-응답이-열을-공유할-때)로 고르고 `.read_as::<Card>()`를 적용한다. 행 조건은 `.narrow(...)`로 더한다. | [게시한 글의 카드](#스키마가-더-필요할-때) |
@@ -272,7 +272,7 @@ let drafts = total - posted;
 
 `snapshot_for`는 등록한 계정 타입의 `Key<M>` 또는 `UuidKey<M>`를 받는다. 활성 상태·공개 키와 권한을 같은 연결에서 확인한다. 기한이 있으면 `snapshot_for_with(key, &deadline)`을 쓴다. 보고서에 필요한 추가 권한은 앱에서 확인한다. 같은 보고서 안에서는 조회를 시작한 시점의 값이 보인다. 다음 실행은 권한과 데이터를 다시 읽는다. [두 조회 사이의 변경](../crates/nuages/tests/storage/snapshot.rs) · [UUID 계정](../crates/nuages/tests/storage/account_identity.rs)
 
-사용자가 보낸 계정 ID로 이 경로를 열지 않는다. HTTP에서는 현재 요청에 연결된 `ctx.read(async |db| …)`로 읽는다. 수동으로 종료할 때는 `ctx.snapshot()`을 사용한다. 로그인 계정 없는 로컬 조회에는 `app.snapshot()`, 쓰기 작업에는 `command`를 사용한다.
+사용자가 보낸 계정 ID로 이 경로를 열지 않는다. HTTP에서는 현재 요청에 연결된 `ctx.read_with(async |db| …)`로 읽는다. 수동으로 종료할 때는 `ctx.snapshot()`을 사용한다. 로그인 계정 없는 로컬 조회에는 `app.snapshot()`, 쓰기 작업에는 `command`를 사용한다.
 
 ## 2. 회원가입
 
@@ -753,7 +753,7 @@ let first = items.first().await?;
 tx.commit().await?;
 
 // App::commands()와 계정을 등록한 앱의 인증된 핸들러 안에서 실행한다.
-let (urgent, count, first) = ctx.read(async |db| {
+let (urgent, count, first) = ctx.read_with(async |db| {
     let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
     let mut items = db.resource::<Item>("inventory.items")?
         .filter_expr(low)
@@ -887,12 +887,14 @@ async fn schedule(mut rows: impl ReadScope<Event>, page: u32) -> Result<Page<Pro
 ```rust
 let active = Product::filter(|p| p.is_active);
 let price = active.clone().values(|p| p.price).get(id).await?;
+let per_item = active.clone().values(|p| p.price).get(&ids).await?;
 let prices = active.order_by(|p| (p.price, p.id.asc()))
     .values(|p| (p.id, p.price)).limit(20).await?;
 ```
 
 - `get(id)`는 앞선 조건 안에서 찾는다. `first()`의 바깥 Option은 행의 유무다. 선택한 값이 NULL이면 `Some(None)`이고 행을 찾지 못하면 `None`이다. `one()`은 결과 없음과 복수를 별도로 보고한다.
-- `distinct()`를 사용하면 실제로 선택한 값의 조합을 기준으로 개수를 센다. 숨은 키로 중복을 나누지 않는다. 이 형태에는 번호 페이지를 쓴다.
+- [`get(&ids)`](MODELS.md#여러-키를-한-번에-조회하기)는 조건과 일치하는 값을 입력 순서대로 반환한다. 같은 키의 중복과 누락된 위치를 보존한다. `distinct()`도 키마다 적용한다.
+- 목록에서는 `distinct()`로 실제로 선택한 값의 조합을 기준으로 개수를 센다. 숨은 키로 중복을 나누지 않는다. 이 형태에는 번호 페이지를 쓴다.
 - 리소스에서 시작하면 `view.objects().values(|p| (p.id, p.title))`처럼 공개한 로컬 열을 선택한다. 키가 숨겨진 조회에서 `get`을 통해 해당 키를 검사할 수 없다. 행에 따라 필드가 생략되는 화면은 원래 동적 결과의 `page`를 유지한다.
 - 직접 저장 조회에서는 `values(|p| p.category.name)`처럼 단일 관계를 따라갈 수 있다. 선택 관계 또는 선택 열을 하나라도 통과하면 결과는 한 겹의 Option이다. 부모 관계의 누락과 대상 열의 NULL을 구분하려면 대상 자체를 [중첩 결과](RELATION_PATHS.md)로 선언한다.
 
@@ -1102,8 +1104,8 @@ pub struct Product {
 
 - GET과 HEAD에서는 `cmd.is_read_only()`가 참이다. [회원 자격 조회](../examples/shop/src/catalog.rs)는 `ctx.snapshot()`에서 요청 주체와 현재 조직의 활성 회원 행을 읽는다. 명시적 행 잠금, 데이터 변경, `record`와 `attach`는 `Error::Forbidden`을 반환한다.
 
-- 인증된 요청에서 여러 조회로 한 보고서를 만들면 `ctx.read(async |db| report(db, org, page).await).await?`로 [같은 시점에 권한과 업무 데이터를 읽는다](DATABASES.md#p9-트랜잭션과-취소). [Shop 지출 보고서](../examples/shop/src/spending.rs)는 회원 확인·합계·순위에 받은 `db`만 쓴다. 성공하면 자동으로 끝내고 실패하면 롤백한다. 클로저는 재시도하지 않는다.
-- 이 안에서는 POST라도 읽기 전용이다. 실수로 `ctx.command()`를 열거나 DB를 생략한 모델 조회를 하면 다른 연결을 기다리지 않고 오류를 돌려준다. 직접 수명을 정하거나 기한을 공유하려면 `ctx.snapshot()` 또는 `ctx.snapshot_with(&deadline)`을 열고 직접 종료한다.
+- 인증된 요청에서 여러 조회로 한 보고서를 만들면 `ctx.read_with(async |db| report(db, org, page).await).await?`로 [같은 시점에 권한과 업무 데이터를 읽는다](DATABASES.md#p9-트랜잭션과-취소). [Shop 지출 보고서](../examples/shop/src/spending.rs)는 회원 확인·합계·순위에 받은 `db`만 쓴다. 성공하면 자동으로 끝내고 실패하면 롤백한다. 클로저는 재시도하지 않는다.
+- 이 안에서는 POST라도 읽기 전용이다. 명령을 직접 빌린 동안에는 새 명령이나 모델 호출로 연결을 다시 얻을 수 없다. 일반 모델 메서드를 조합할 때는 [`ctx.read(async { … })`](MODELS.md#현재-앱과-트랜잭션-고르기)로 같은 스냅샷을 공유한다. 직접 수명을 정하거나 기한을 공유하려면 `ctx.snapshot()` 또는 `ctx.snapshot_with(&deadline)`을 열고 직접 종료한다.
 - POST에서는 세션·출처·CSRF 검사 후 쓰기 가능한 명령을 시작한다. 명령은 트랜잭션 안에서 주체와 권한을 다시 확인한다. Shop은 `cmd.membership(...)`으로 회원 자격을 잠그고 주문에 필요한 `can_order`를 직접 검사한다. 조직 범위를 선택하는 것만으로 회원 자격이나 구매 권한이 생기지 않는다.
 
 [GET·HEAD 경계 검사](../crates/nuages/tests/storage/tag_app.rs)와 [HTTP 처리 순서](WEB.md#서비스-명령의-읽기와-쓰기)를 참고한다. 아래는 `POST /api/organizations/{org}/orders/`의 요청 본문이다.
@@ -1117,10 +1119,10 @@ pub struct Product {
 
 1. [주문 명령](../examples/shop/src/orders.rs)은 호출자가 연 인증된 트랜잭션을 사용한다. 실제 사용자로 회원 자격을 확인해 대상을 고정하고 구매 권한을 검사한다. 계정·가격·현재 재고·조직은 장바구니에서 받지 않는다.
 2. 주문의 동일성은 조직·구매자·요청 키 단위다. 같은 상품의 수량을 합치고 상품순으로 정리해 이미지 해시와 함께 저장한 요청과 비교한다. 첫 성공은 201, 동일 내용의 재전송은 200, 같은 키로 다른 주문을 보내면 `409 idempotency_conflict`다.
-3. `lock_many`로 상품을 키 순서대로 잠그고 모든 상품의 잔여 재고, 통화 일치와 금액 계산의 정수 넘침을 확인한다. `set_many`로 재고를 차감하고, 여러 주문 항목은 `insert_many`로 저장한 뒤 주문 키로 다시 읽는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다. [여러 행 변경](MODELS.md#한-트랜잭션에서-여러-행을-변경할-때)
+3. `Product::for_update().get(&keys)`로 상품을 키 순서대로 잠그고 모든 상품의 잔여 재고, 통화 일치와 금액 계산의 정수 넘침을 확인한다. `Product::set_many`로 재고를 차감하고, 여러 주문 항목은 `Line::create_many`로 저장한 뒤 주문 키로 다시 읽는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다. [여러 행 변경](MODELS.md#한-트랜잭션에서-여러-행을-변경할-때)
 4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. 최상위 명령이 커밋을 확인해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
 
-5. [일반 JSON 주문](../examples/shop/src/routes.rs)은 `ctx.retry_command(TransactionRetry::max_retries(2), async move |cmd| { ... })` 안에서 처리한다. [서버가 보고한 교착·직렬화 실패와 전체 롤백](DATABASES.md#행-잠금과-재시도)을 확인하면 거래를 처음부터 다시 계산한다. 첨부 주문의 임시 파일은 재사용하지 않는다.
+5. [일반 JSON 주문](../examples/shop/src/routes/checkout.rs)은 `retry_atomic(TransactionRetry::max_retries(2), async move || { ... })` 안에서 처리한다. [서버가 보고한 교착·직렬화 실패와 전체 롤백](DATABASES.md#행-잠금과-재시도)을 확인하면 거래를 처음부터 다시 계산한다. 첨부 주문의 임시 파일은 재사용하지 않는다.
 
 Shop의 주문 키와 Supply의 전표 번호는 앱마다 다른 응답을 만든다. Shop은 저장해 둔 영수증을 다시 반환한다. [Supply 처리기](../examples/supply/src/inventory/movements.rs)는 `WriteView::get_or_create`로 상품과 전표 번호를 함께 식별한다. 이미 반영한 번호는 충돌로 돌려주며 수량을 바꾸지 않는다. 수량에 변화가 없는 새 전표는 검증에서 실패하고 전표 기록도 롤백된다. 이 처리기는 등록된 저장 전용 모델에만 직접 생성 권한을 가지며 상품 자체는 기존 쓰기 권한과 감사 절차를 거친다.
 
@@ -1364,7 +1366,7 @@ report.commit().await?;
 | --- | --- | --- |
 | 단건과 사용자 조건 | `Product::get(id)`, `Product::filter(…)`, `#[queryset(Product)]` | 같은 호출을 유지한다. `available()`은 앱에서 정의한 조건이 필요한 곳에서만 사용한다. [조건과 정렬](MODELS.md#자주-쓰는-조회에-이름-붙이기) |
 | 고정된 열로 목록 읽기 | 저장 조회의 `select::<T>().page((n, size))`, 리소스의 `select::<T>().page(n)` | 두 경로 모두 `select::<T>().limit(20).all()`을 지원한다. 리소스는 허용된 로컬 열과 등록된 페이지 크기 이내의 명시적 상한이 필요하다. [목록·커서](MODELS.md#이름-있는-조회-결과와-관계) |
-| 권한이 있는 비용표 | [Orchard 0.6](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)의 `COSTS.read(&mut snapshot)`과 명시적 종료 | [Orchard 0.7](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)은 `ctx.read(…)`에서 받은 명령으로 같은 관리 전용 리소스를 조회한다. |
+| 권한이 있는 비용표 | [Orchard 0.6](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)의 `COSTS.read(&mut snapshot)`과 명시적 종료 | [Orchard 0.7](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)은 `ctx.read_with(…)`에서 받은 명령으로 같은 관리 전용 리소스를 조회한다. |
 | 다대다 관계 변경 | `cmd.through(…)`에 양쪽 조회와 두 참조를 전달 | [Shop](../examples/shop/src/catalog.rs)은 `Product::TAGS`를 카드와 `.edit(&mut cmd, id)?.add(&tags)`에 공유한다. 별도 업무 값이나 필수 감사가 있는 연결은 [직접 명령](MODELS.md#같은-다대다-관계-읽고-변경하기)에서 바꾼다. |
 | 집계 후 조건과 정렬 | `tx.grouped(groups, measures)` | `group_by_expr(keys).annotate_expr(measures).having(condition).order_by_expr(order)` 뒤에 `all()` 또는 `page(…)`를 쓴다. [관리 화면과 저장 조회](MODELS.md#조건부-집계와-상위-그룹)에 같은 그룹 연산을 적용한다. |
 | 관계 편집 | 키 입력과 중첩 응답에는 `nested`, 선택기에는 `relation` | [Books](../examples/books/src/book.rs)는 `nested_with_picker`로 하나의 출판사 조회를 중첩 응답과 검색·선택에 공유한다. |

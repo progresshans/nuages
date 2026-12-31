@@ -1,23 +1,20 @@
 //! A staff scanner sends one product ID per scan. Return one position
 //! per scan, including missing products and repeated scans of one item.
-use super::inventory::{Product, STOCK, inventory_reader};
+use super::inventory::{Product, STOCK, Sku, inventory_reader};
 use nuages::{dto, prelude::*};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 // Preserve the scanner's public wire format independently of new inventory columns.
-projection! {
-    #[derive(Serialize, JsonSchema)]
-    #[serde(deny_unknown_fields)]
-    Scan for Product {
-        #[schemars(with = "dto::PositiveInteger")]
-        id,
-        #[schemars(with = "String")]
-        sku,
-        #[from_query(display)]
-        #[schemars(regex(pattern = "^[0-9]+$"))]
-        on_hand,
-    }
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Scan {
+    #[schemars(with = "dto::PositiveInteger")]
+    id: Key<Product>,
+    #[schemars(with = "String")]
+    sku: Sku,
+    #[schemars(regex(pattern = "^[0-9]+$"))]
+    on_hand: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -39,7 +36,21 @@ async fn check(ctx: Context) -> Result<ScanResult> {
     if !inventory_reader(report.actor()) {
         return Err(Error::Forbidden);
     }
-    let items = STOCK.read(&mut report)?.select::<Scan>().get(ids).await?;
+    let rows = STOCK
+        .read(&mut report)?
+        .values(|p| (p.id, p.sku, p.on_hand))
+        .get(ids)
+        .await?;
     report.commit().await?;
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            row.map(|(id, sku, on_hand)| Scan {
+                id,
+                sku,
+                on_hand: on_hand.to_string(),
+            })
+        })
+        .collect();
     Ok(ScanResult { items })
 }

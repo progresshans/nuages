@@ -202,6 +202,23 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             })
             .await;
             assert!(matches!(abort, Err(Error::Storage)));
+            let abort = atomic(async {
+                let (written, ready) = tokio::sync::oneshot::channel();
+                let pending = Transaction::with(async |tx| {
+                    tx.insert(vec![Offer::CODE.set("leased".into()), Offer::STOCK.set(5)])
+                        .await?;
+                    let _ = written.send(());
+                    std::future::pending::<Result<()>>().await
+                });
+                tokio::select! {
+                    outcome = pending => outcome?,
+                    result = ready => result.unwrap(),
+                }
+                assert!(matches!(Offer::count().await, Err(Error::Storage)));
+                Ok(())
+            })
+            .await;
+            assert!(matches!(abort, Err(Error::Storage)));
             assert_eq!(Offer::count().await?, 3);
             let updated = available
                 .update(first.id, None, [Offer::STOCK.set(0)])
@@ -235,15 +252,27 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
 async fn explicit_writes(app: &Application, missing: UuidKey<Offer>) -> Result<()> {
     let in_stock = Offer::filter(|o| o.stock.gt(0));
     let plan = in_stock.clone().order_by(|o| o.code).for_update();
-    // Neither terminal may acquire and commit an independent lease.
+    // A lock needs an enclosing write unit. A conditional write can
+    // commit as a single operation, without a preliminary SELECT.
     assert!(matches!(
         assert_queries(0, app.scope(plan.get(missing))).await,
         Err(Error::Schema(_))
     ));
-    assert!(matches!(
-        assert_queries(0, app.scope(in_stock.update_where(|o| o.stock.set(0)))).await,
-        Err(Error::Schema(_))
-    ));
+    assert_eq!(
+        assert_queries(1, app.scope(in_stock.update_where(|o| o.stock.set(4)))).await?,
+        2
+    );
+    let changed = app.scope(Offer::values(|o| o.stock).all()).await?;
+    assert_eq!(changed, [4, 4]);
+    let keys = app.scope(Offer::keys()).await?;
+    assert_eq!(
+        app.scope(Offer::set_many(
+            Offer::STOCK,
+            keys.into_iter().map(|key| (key, 3)).collect()
+        ))
+        .await?,
+        2
+    );
     app.snapshot()
         .await?
         .run(async {

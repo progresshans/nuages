@@ -9,6 +9,7 @@ extern crate self as nuages;
 mod db;
 mod deadline;
 pub use data::{Deferred, FetchMode, QuerySet, atomic};
+pub use data::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
@@ -63,7 +64,7 @@ pub use route::RouteKey;
 pub use route::{HeaderParam, NamedRoute, QueryParam, Route, RouteParams};
 #[cfg(feature = "images")]
 pub use service::StagedImage;
-pub use service::{Command, Retry, Retry as TransactionRetry};
+pub use service::{Command, Retry, Retry as TransactionRetry, retry_atomic};
 pub use tasks::Retry as TaskRetry;
 mod web;
 
@@ -113,6 +114,7 @@ pub mod prelude {
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{ChildWrites, RelationView, TaskRetry, TransactionRetry};
+    pub use crate::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
         Schema, Values, WriteView,
@@ -122,7 +124,7 @@ pub mod prelude {
     #[cfg(feature = "i18n")]
     pub use crate::{Locale, Localizer};
     pub use crate::{Webhook, WebhookRequest};
-    pub use crate::{atomic, db_aggregate, db_function};
+    pub use crate::{atomic, db_aggregate, db_function, retry_atomic};
 }
 
 /// The default account relation. Credential fields are never projectable.

@@ -33,7 +33,7 @@ async fn estimates(tickets: impl ReadScope<Ticket>, page: u32) -> Result<Page<Es
 
 async fn report(ctx: Context) -> Result<Page<Estimate>> {
     // Preserve the staff check on this admin-only mount.
-    ctx.read(async |db| estimates(COSTS.read(db)?, ctx.page()?).await)
+    ctx.read_with(async |db| estimates(COSTS.read(db)?, ctx.page()?).await)
         .await
 }
 

@@ -12,7 +12,7 @@ use crate::{
     },
 };
 pub(super) use references::Reference;
-use std::marker::PhantomData;
+use std::{any::TypeId, marker::PhantomData};
 
 pub(super) struct Owner {
     pub model: std::any::TypeId,
@@ -131,8 +131,31 @@ struct Options {
 
 struct Entry {
     origin: Registration,
-    install: fn(App, Registration, Options) -> App,
+    target: Target,
     options: Options,
+}
+
+enum Target {
+    Model(fn(App, Registration, Options) -> App),
+    Resource { name: &'static str, ty: TypeId },
+}
+
+pub(super) struct Binding {
+    origin: Registration,
+    ty: TypeId,
+    options: Options,
+}
+
+impl super::site::Sites {
+    pub(crate) fn validate_bindings(&self) -> Result<()> {
+        if let Some((name, binding)) = self.bindings.first_key_value() {
+            return Err(Error::Schema(format!(
+                "admin for {name} at {} has no matching mounted resource",
+                binding.origin
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Configure independent staff pages. One registration installs the model's
@@ -145,8 +168,8 @@ struct Entry {
 /// #[model(name = "library.Book", table = "library_book")]
 /// struct Book { id: Key<Self>, title: String }
 ///
-/// fn register(site: &mut AdminSite) {
-///     site.register::<Book>();
+/// fn register(admin: &mut AdminSite) {
+///     admin.register::<Book>();
 /// }
 ///
 /// let app = App::new("Library").accounts(Accounts::username())
@@ -164,25 +187,70 @@ impl App {
         let mut site = AdminSite::default();
         register(&mut site);
         site.entries.into_iter().fold(self, |app, entry| {
-            (entry.install)(app, entry.origin, entry.options)
+            let Entry {
+                origin,
+                target,
+                options,
+            } = entry;
+            match target {
+                Target::Model(install) => install(app, origin, options),
+                Target::Resource { name, ty } => {
+                    app.register_at(origin, "admin", name, |registry| {
+                        let bindings = &mut registry.sites.bindings;
+                        if let Some(first) = bindings.get(name) {
+                            return Err(Error::Schema(format!(
+                                "duplicate admin for {name} first registered at {}",
+                                first.origin
+                            )));
+                        }
+                        bindings.insert(
+                            name,
+                            Binding {
+                                origin,
+                                ty,
+                                options,
+                            },
+                        );
+                        Ok(())
+                    })
+                }
+            }
         })
     }
 }
 
 impl AdminSite {
-    /// Register a staff-only CRUD interface at `/admin/<app>/<model>/`.
-    /// A custom [Policy] on the public resource is independent of the
-    /// editor. Use a protected resource with its own [Admin] when its
-    /// application-specific scope or actions must also govern staff access.
+    /// Register a staff-only CRUD interface below the site's root.
+    /// A [Policy] on an independent public resource does not affect
+    /// this editor. Use [Self::resource] for a protected model.
     #[track_caller]
     pub fn register<M: Model>(&mut self) -> AdminRegistration<'_, M>
     where
         M::Id: EditorKey<M>,
     {
+        self.entry(Target::Model(install::<M>))
+    }
+
+    /// Configure the staff UI on a named top-level resource, in either
+    /// declaration order. Keeps its policy, projection, membership and audit.
+    /// No API route is added. A second editor for that resource is an error.
+    #[track_caller]
+    pub fn resource<M: Policy<Site>, Site: 'static>(
+        &mut self,
+        handle: super::ResourceHandle<M, Site>,
+    ) -> AdminRegistration<'_, M, Resource<M, Site>> {
+        self.entry(Target::Resource {
+            name: handle.name,
+            ty: TypeId::of::<Resource<M, Site>>(),
+        })
+    }
+
+    #[track_caller]
+    fn entry<M, TargetKind>(&mut self, target: Target) -> AdminRegistration<'_, M, TargetKind> {
         let slot = self.entries.len();
         self.entries.push(Entry {
             origin: Registration::caller(),
-            install: install::<M>,
+            target,
             options: Options::default(),
         });
         AdminRegistration {
@@ -192,13 +260,22 @@ impl AdminSite {
     }
 }
 
-/// Optional settings for one [AdminSite::register] call.
-pub struct AdminRegistration<'a, M> {
+/// Staff settings for [AdminSite::register] and [AdminSite::resource].
+pub struct AdminRegistration<'a, M, TargetKind = ()> {
     options: &'a mut Options,
-    model: PhantomData<fn() -> M>,
+    model: PhantomData<fn() -> (M, TargetKind)>,
 }
 
 impl<M> AdminRegistration<'_, M> {
+    /// Refine a non-reference field using the same rules as [Schema::field].
+    /// Changes apply only to this editor, never to direct reads or writes.
+    pub fn field<T>(self, column: Column<M, T>, options: FieldOptions) -> Self {
+        self.options.refinements.push((column.field(), options));
+        self
+    }
+}
+
+impl<M, K> AdminRegistration<'_, M, K> {
     pub fn at(self, path: &str) -> Self {
         self.options.base = Some(path.to_owned());
         self
@@ -206,13 +283,6 @@ impl<M> AdminRegistration<'_, M> {
 
     pub fn label(self, label: &'static str) -> Self {
         self.options.label = Some(label);
-        self
-    }
-
-    /// Refine a non-reference field using the same rules as [Schema::field].
-    /// Changes apply only to this editor, never to direct reads or writes.
-    pub fn field<T>(self, column: Column<M, T>, options: FieldOptions) -> Self {
-        self.options.refinements.push((column.field(), options));
         self
     }
 
@@ -237,7 +307,7 @@ impl<M> AdminRegistration<'_, M> {
     }
 }
 
-impl<M: Model + HasColumns> AdminRegistration<'_, M> {
+impl<M: Model + HasColumns, K> AdminRegistration<'_, M, K> {
     /// Choose the visible list columns in order.
     pub fn list<S: Selection<M>>(self, select: impl FnOnce(&M::Columns) -> S) -> Self {
         select(M::cols()).declared_fields(&mut self.options.columns);
@@ -278,61 +348,97 @@ impl<M: Model + HasColumns> AdminRegistration<'_, M> {
     }
 }
 
-fn install<M: Model>(app: App, origin: Registration, options: Options) -> App
+fn field_for<M: Model, E: Model>(f: &'static Field) -> Result<&'static Field> {
+    if M::field(f.name)? != f {
+        return Err(Error::Invalid("admin column"));
+    }
+    E::field(f.name)
+}
+
+impl Options {
+    // StaffRow changes the field descriptors for schema-free editors.
+    // Protected resources continue to use their original model fields.
+    fn editor<M: Model, E: Model>(&mut self) -> Result<Admin<E>> {
+        let fields = |input: &mut Fields| {
+            std::mem::take(input)
+                .into_iter()
+                .map(field_for::<M, E>)
+                .collect::<Result<Fields>>()
+        };
+        let mut admin = self.base.as_deref().map_or_else(Admin::default, Admin::at);
+        admin.label = self.label;
+        admin.group = self.group;
+        admin.history_names = self.history_names;
+        admin.history = self.history_names;
+        admin.read_only = self.read_only;
+        admin.columns = fields(&mut self.columns)?;
+        admin.list_edit = fields(&mut self.list_edit)?;
+        admin.listing.editor_columns(
+            fields(&mut self.search)?,
+            fields(&mut self.filters)?,
+            fields(&mut self.sortable)?,
+        );
+        admin.size = self.page_size;
+        for key in self.order.drain(..) {
+            field_for::<M, E>(key.field())?;
+            admin.order.push(key.for_editor::<E>()?);
+        }
+        Ok(admin)
+    }
+}
+
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    pub(crate) fn bind_admin(self, sites: &mut super::site::Sites) -> Result<Self> {
+        let Some(Binding {
+            origin,
+            ty,
+            mut options,
+        }) = sites.bindings.remove(self.name)
+        else {
+            return Ok(self);
+        };
+        let invalid =
+            |why: &str| Error::Schema(format!("admin for {} at {origin}: {why}", self.name));
+        if ty != TypeId::of::<Self>() {
+            return Err(invalid("resource model or policy site mismatch"));
+        }
+        if self.admin.is_some() {
+            return Err(invalid("duplicate admin"));
+        }
+        if !self.has_collection() && !self.views.is_empty() {
+            return Err(invalid(
+                "a handler-only view cannot become an independent collection",
+            ));
+        }
+        let editor = options.editor::<M, M>()?;
+        let mut resource = self.admin(editor);
+        for page in options.pages {
+            resource = page.attach(resource);
+        }
+        Ok(resource)
+    }
+}
+
+fn install<M: Model>(app: App, origin: Registration, mut options: Options) -> App
 where
     M::Id: EditorKey<M>,
 {
-    app.register_at(origin, "admin", M::NAME, |registry| {
+    app.defer_mount(origin, "admin", M::NAME, move |registry| {
         if M::SCOPE.is_some() {
             return Err(Error::Schema(format!(
                 "{} needs an organization membership. Register a scoped Resource with Admin",
                 M::NAME
             )));
         }
-        let editor_field = |f: &'static Field| {
-            if M::field(f.name)? != f {
-                return Err(Error::Invalid("admin column"));
-            }
-            StaffRow::<M>::field(f.name)
-        };
-        let fields = |input: Fields| {
-            input
-                .into_iter()
-                .map(editor_field)
-                .collect::<Result<Fields>>()
-        };
-        let base = options.base.unwrap_or_else(|| {
-            format!("/admin/{}/", M::NAME.replace('.', "/").to_ascii_lowercase())
-        });
-        let mut admin = Admin::<StaffRow<M>>::at(&base);
-        admin.label = options.label;
-        admin.group = options
+        let mut admin = options.editor::<M, StaffRow<M>>()?;
+        admin.group = admin
             .group
             .or_else(|| M::NAME.rsplit_once('.').map(|(group, _)| group));
-        admin.history_names = options.history_names;
-        admin.read_only = options.read_only;
-        admin.columns = fields(options.columns)?;
-        admin.list_edit = fields(options.list_edit)?;
-        admin.listing.editor_columns(
-            fields(options.search)?,
-            fields(options.filters)?,
-            fields(options.sortable)?,
-        );
-        let inherited = options.order.is_empty();
-        let order = if inherited {
-            M::DEFAULT_ORDER
-                .iter()
-                .copied()
-                .map(Order::erased)
-                .collect()
-        } else {
-            options.order
-        };
         let mut resource = Resource::new().name(M::ADMIN_RESOURCE);
         if !options.refinements.is_empty() {
             let mut schema = Schema::new();
             for (column, options) in options.refinements {
-                let field = editor_field(column)?;
+                let field = field_for::<M, StaffRow<M>>(column)?;
                 if field.kind.is_ref() {
                     return Err(Error::Schema(format!(
                         "{}.{}: staff field options require a non-reference column",
@@ -344,33 +450,29 @@ where
             }
             resource = resource.with_schema(schema);
         }
-        for key in order {
-            if M::field(key.field().name)? != key.field() {
-                return Err(Error::Invalid("admin order"));
+        if admin.order.is_empty() {
+            for &term in M::DEFAULT_ORDER {
+                let term = term.for_editor::<StaffRow<M>>()?;
+                if !admin.columns.is_empty() && !admin.columns.contains(&term.field()) {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: admin ordering requires a selected column",
+                        M::NAME,
+                        term.field().name
+                    )));
+                }
+                resource.order.push(term);
             }
-            let term = key.for_editor::<StaffRow<M>>()?;
-            // Preserve the inherited-order check. Explicit orders share
-            // Resource::validate_order, including the staff link key.
-            if inherited && !admin.columns.is_empty() && !admin.columns.contains(&term.field()) {
-                return Err(Error::Schema(format!(
-                    "{}.{}: admin ordering requires a selected column",
-                    M::NAME,
-                    term.field().name
-                )));
-            }
-            resource.order.push(term);
+        } else {
+            resource.order = std::mem::take(&mut admin.order);
         }
         let mut resource = resource.admin(admin);
         resource.standalone = Some(Owner {
-            model: std::any::TypeId::of::<M>(),
+            model: TypeId::of::<M>(),
             references: options.references.into_iter().collect::<Result<_>>()?,
             register: Registry::standalone_admin::<M>,
             #[cfg(feature = "cache")]
             invalidate: crate::data::Transaction::cache_changed::<M>,
         });
-        if let Some(size) = options.page_size {
-            resource.size = size;
-        }
         for page in options.pages {
             resource = page.attach(resource);
         }

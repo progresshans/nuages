@@ -2,12 +2,13 @@
 
 ## 독립 관리자
 
-일반 모델은 [앱별 admin.rs](ADMIN.md)에서 `site.register::<Product>();`로 직원 CRUD를 설치한다. 계정을 설정한 앱에 `app.admin(admin::register)`를 연결한다. 공용 목차와 직원별 권한 화면도 필요하면 `app.admin_site("/admin/")`를 추가한다. 등록만으로 직원 자격이나 권한, 공개 API를 부여하지 않는다.
+일반 모델은 [앱별 admin.rs](ADMIN.md)에서 `admin.register::<Product>();`로 직원 CRUD를 설치한다. 계정을 설정한 앱에 `app.admin(admin::register)`를 연결한다. 공용 목차와 직원별 권한 화면도 필요하면 `app.admin_site("/admin/")`를 추가한다. 등록만으로 직원 자격이나 권한, 공개 API를 부여하지 않는다.
 
 | 필요한 동작 | 등록 방식 |
 |---|---|
-| 기본 직원 CRUD와 변경 이력, 목록 열·검색·필터·정렬, 입력 설정, 관계 이름 표시, 목록 편집, 조회 화면·내려받기 | `site.register::<Product>()`에서 필요한 옵션을 연결한다. [Books 저자 교정](../examples/books/src/admin.rs) · [Agenda 입장 내역](../examples/agenda/src/talks.rs) |
-| 요청자별 행·필드 정책, 조직, 관계 선택기, 계산 열, 인라인 편집, 승인·일괄 처리나 업무 서비스 호출 | `Resource`에 `Admin`과 업무 정책을 연결한다. 기존 `App::mount`로 보호한 모델도 이 방식을 사용한다. [Agenda 발표 심사](../examples/agenda/src/presentations.rs) |
+| 기본 직원 CRUD와 변경 이력, 목록 열·검색·필터·정렬, 입력 설정, 관계 이름 표시, 목록 편집, 조회 화면·내려받기 | `admin.register::<Product>()`에서 필요한 옵션을 연결한다. [Books 저자 교정](../examples/books/src/admin.rs) · [Agenda 입장 내역](../examples/agenda/src/talks.rs) |
+| 기존 접근 정책·감사·조직 범위를 공유하는 목록·편집기 | [같은 리소스 핸들](ADMIN.md#기존-리소스의-권한으로-관리하기)을 `admin.resource(BOOKS)`로 등록한다. |
+| 관계 선택기, 계산 열, 인라인 편집, 승인·일괄 처리나 업무 서비스 호출 | `Resource`에 `Admin`과 업무 정책을 연결한다. 기존 `App::mount`로 보호한 모델도 이 방식을 사용한다. [Agenda 발표 심사](../examples/agenda/src/presentations.rs) |
 
 독립 편집기는 조회 권한에 필요한 추가·수정·삭제 권한을 조합한다. [직원별 권한 화면](SECURITY.md#직원별-권한을-지정하는-방법)에서 개인 권한을 바꿀 수 있다. 그룹 권한과 소속은 `Auth::set_permission`과 `Auth::set_membership`으로 관리한다. 편집기의 `.group(...)`은 메뉴 제목만 지정한다.
 
@@ -49,9 +50,9 @@ let app = App::new("Library")
 | `default_pages()` | `/books/` | `pages("/catalog/")` |
 | `default_admin()` | `/admin/books/` | `admin(Admin::at("/staff/catalog/"))` |
 
-- 기본 주소에서 열이나 제목만 바꾸려면 `default_admin()` 대신 `admin(Admin::default().label("도서").column(Book::TITLE))`를 쓴다. 각 기능의 **마지막 호출이 그 설정 전체를 교체**한다. `admin_site("/staff/")`는 관리자 목차의 주소를 정하며, 개별 화면 주소를 바꾸지 않는다.
+- 기본 주소에서 열이나 제목만 바꾸려면 `default_admin()` 대신 `admin(Admin::default().label("도서").column(Book::TITLE))`를 쓴다. 각 기능의 **마지막 호출이 그 설정 전체를 교체**한다. `admin_site("/staff/")`가 있으면 기본 관리자 경로는 `/staff/books/`다. `Admin::at`과 편집기의 `.at(...)`으로 지정한 주소는 유지한다.
 - 마운트할 때 마지막으로 지정한 리소스 이름의 끝 조각을 그대로 쓴다. 주소 선택 뒤에 `name`을 호출해도 결과가 같다. 이름을 생략하면 모델 이름을 사용한다. `library.Book`이라면 `/api/Book/`이 된다. 대소문자와 복수형을 자동 변환하지 않는다.
-- 이름의 각 조각은 영문자, 숫자, `_`, `-`로 구성하고 점으로 구분한다. `library.books`와 `archive.books`는 경로 이름은 다르지만 기본 API 주소가 같다. 충돌하면 `nuages check`에서 두 선언을 확인한 뒤 한쪽에 별도 주소를 지정한다. 조직 범위를 적용하는 경로는 `{org}`를 포함한 주소를 직접 지정한다.
+- 이름의 각 조각은 영문자, 숫자, `_`, `-`로 구성하고 점으로 구분한다. `library.books`와 `archive.books`는 경로 이름은 다르지만 기본 API 주소가 같다. 충돌하면 `nuages check`에서 두 선언을 확인한 뒤 한쪽에 별도 주소를 지정한다. 조직 경로에는 `{org}`가 필요하다. 관리자는 동일한 조직의 `admin_site_for::<Office>("/offices/{org}/staff/")`도 상속한다.
 - [명시적 주소와 같은 검사](../crates/nuages/tests/storage/routes/defaults.rs)를 거친다. 관리자 인증·권한과 행·필드 정책은 그대로 유지된다. `api_only()`에서는 기본 HTML과 관리자 화면도 제외된다.
 
 ### 리소스의 이름 공간과 API 버전

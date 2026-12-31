@@ -2,7 +2,42 @@
 //! links, then open the same orders with the current quantity-aware Shop.
 use nuages::prelude::*;
 use serde_json::json;
-use shop_app::models::{Category, Line, Membership, Organization, Product, Purchase};
+use shop_app::models::{Category, Line, Membership, Organization, Product, Purchase, Tag};
+
+// The installed catalog used an explicit link model. Keep its definition
+// independent of the current model so the upgrade exercises adoption.
+#[derive(Model)]
+#[model(name = "shop.Product", table = "shop_product", scope = organization,
+        unique(organization, code), index(organization, category))]
+struct OriginalProduct {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    organization: Ref<Organization>,
+    #[column(max_len = 128)]
+    code: String,
+    name: String,
+    #[column(on_delete = Restrict)]
+    category: Option<Ref<Category>>,
+    #[column(max_len = 3)]
+    currency: String,
+    #[column(min = 0)]
+    price_minor: i64,
+    #[column(min = 0)]
+    stock: i64,
+}
+
+#[derive(Model)]
+#[model(name = "shop.ProductTag", table = "shop_product_tag", scope = organization,
+        unique(organization, product, tag), index(organization, tag))]
+struct OriginalLink {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    organization: Ref<Organization>,
+    #[column(on_delete = Restrict)]
+    product: Ref<OriginalProduct>,
+    #[column(on_delete = Restrict)]
+    tag: Ref<Tag>,
+}
 
 #[derive(Model)]
 #[model(name = "shop.Purchase", table = "shop_purchase", scope = organization,
@@ -38,7 +73,7 @@ macro_rules! line {
             #[column(on_delete = Restrict)]
             purchase: Ref<OriginalPurchase>,
             #[column(on_delete = Restrict)]
-            product: Ref<Product>,
+            product: Ref<OriginalProduct>,
             #[column(max_len = 128)]
             code: String,
             name: String,
@@ -56,6 +91,8 @@ line!(Indexed, index(organization, product));
 pub(super) struct Previous {
     org: Key<Organization>,
     product: Key<Product>,
+    tag: Key<Tag>,
+    tag_link: i64,
     order: i64,
     line: i64,
 }
@@ -71,7 +108,9 @@ pub(super) async fn previous(
             .model::<Organization>()
             .model::<Membership>()
             .model::<Category>()
-            .model::<Product>()
+            .model::<OriginalProduct>()
+            .model::<Tag>()
+            .model::<OriginalLink>()
             .model::<OriginalPurchase>();
         if let Some(url) = database {
             app = app.database_url(url);
@@ -97,7 +136,7 @@ pub(super) async fn previous(
     let mut tx = app.transaction().await?;
     let org = tx
         .insert(vec![
-            Organization::SLUG.set("previous".into()),
+            Organization::SLUG.set("previous".parse()?),
             Organization::NAME.set("Previous".into()),
         ])
         .await?
@@ -110,7 +149,26 @@ pub(super) async fn previous(
         Membership::APPROVAL_ROLE.set(Some("approver".into())),
     ])
     .await?;
-    let product = tx.insert(super::product("PEN", 2, 600, "KRW")).await?.id;
+    let product = tx
+        .insert(vec![
+            OriginalProduct::CODE.set("PEN".into()),
+            OriginalProduct::NAME.set("PEN".into()),
+            OriginalProduct::CATEGORY.set(None),
+            OriginalProduct::STOCK.set(2),
+            OriginalProduct::PRICE_MINOR.set(600),
+            OriginalProduct::CURRENCY.set("KRW".into()),
+        ])
+        .await?
+        .id;
+    let tag = tx.insert(vec![Tag::NAME.set("Imported".into())]).await?.id;
+    let tag_link = tx
+        .insert(vec![
+            OriginalLink::PRODUCT.set(Ref::new(product)),
+            OriginalLink::TAG.set(Ref::new(tag)),
+        ])
+        .await?
+        .id
+        .get();
     let order = tx
         .insert(vec![
             OriginalPurchase::BUYER.set(Ref::new(buyer)),
@@ -167,7 +225,9 @@ pub(super) async fn previous(
     indexed.migration_command("apply").await?;
     Ok(Previous {
         org,
-        product,
+        product: Key::new(product.get())?,
+        tag,
+        tag_link,
         order: order.get(),
         line: line.get(),
     })
@@ -177,11 +237,21 @@ pub(super) async fn check(app: &Application, previous: Previous, password: &str)
     let Previous {
         org,
         product,
+        tag,
+        tag_link,
         order,
         line,
     } = previous;
     let mut tx = app.snapshot().await?;
     tx.scope(org)?;
+    let imported = tx.one(&Product::TAGS.links_for(product)?).await?;
+    assert_eq!(imported.id.get(), tag_link);
+    assert_eq!(imported.organization.id(), org);
+    assert_eq!(imported.tag.id(), tag);
+    assert_eq!(
+        tx.one(&Product::TAGS.reverse().links_for(tag)?).await?.id,
+        imported.id
+    );
     let row = tx.one(&QuerySet::<Purchase>::new(Filter::all())).await?;
     assert_eq!(row.id.get(), order);
     assert_eq!(row.total_minor, 450);

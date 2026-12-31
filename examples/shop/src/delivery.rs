@@ -31,8 +31,9 @@ pub async fn seed_carrier(app: &Application, username: &str) -> Result<serde_jso
         .ok_or(Error::Forbidden)?;
     let mut cmd = app.command(user).await?;
     permitted(cmd.actor())?;
+    let demo = "demo".parse::<Slug>()?;
     let org = cmd
-        .lock_one(&Organization::filter(|o| o.slug.eq("demo")))
+        .lock_one(&Organization::filter(|o| o.slug.eq(demo)))
         .await?;
     cmd.scope(org.id)?;
     cmd.run(async {

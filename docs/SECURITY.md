@@ -312,7 +312,7 @@ let secret = issued.into_secret();
 - HTML 화면이 없는 앱은 명시적인 `reset_url`이 없으면 `/api/auth/password/reset/`, `/api/auth/password/confirm/` 경로를 비활성화한다. OpenAPI에서도 두 경로를 뺀다. `verification_url`이 있는 이메일 로그인 앱은 주소 확인용 메일함을 계속 사용한다. 별도 프런트엔드가 있으면 메일함과 함께 `reset_url`에 쿼리·프래그먼트 없는 같은 출처의 절대 경로나 HTTPS 주소를 지정한다. 로컬 개발용 HTTP도 허용한다. 주소 설정만으로 다른 출처에 API 접근 권한이 생기지는 않는다. 실제 활성 여부는 `app.auth()?.config().recovery_enabled()`로 확인한다.
 
 ## 작은 앱에서 시작하는 권한
-[독립 관리자](ADMIN.md)는 `site.register::<Book>();`로 시작한다. `App::model`과 일반 ORM에서 해당 모델을 계속 사용할 수 있다. 이때 직접 조회는 직원 정책을 자동으로 적용하지 않으므로 사용자 요청에 응답할 때는 호출자의 권한과 범위를 확인한다. 화면을 등록한다고 직원 자격이나 권한이 부여되지는 않는다.
+[독립 관리자](ADMIN.md)는 `admin.register::<Book>();`로 시작한다. `App::model`과 일반 ORM에서 해당 모델을 계속 사용할 수 있다. 이때 직접 조회는 직원 정책을 자동으로 적용하지 않으므로 사용자 요청에 응답할 때는 호출자의 권한과 범위를 확인한다. 화면을 등록한다고 직원 자격이나 권한이 부여되지는 않는다.
 
 직원 정책을 JSON 경로와 한 리소스에서 공유하는 경우에는 다음처럼 명시한다. [실행 가능한 도서 예제](../crates/nuages/tests/storage/admin/staff.rs)에서 그룹마다 다른 권한을 부여한다.
 

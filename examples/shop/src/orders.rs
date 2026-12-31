@@ -157,48 +157,44 @@ pub async fn authorize_upload(mut cmd: Command, org: Key<Organization>) -> Resul
 
 /// The boolean distinguishes a fresh creation from a successful replay.
 pub async fn place(
-    mut cmd: Command,
+    cmd: Command,
     org: Key<Organization>,
     input: PlaceOrder,
     image: Option<StagedImage>,
 ) -> Result<(Receipt, bool)> {
-    let outcome = reserve(&mut cmd, org, &input, image).await?;
-    cmd.commit().await?;
-    Ok(outcome)
+    cmd.run(reserve(org, &input, image)).await
 }
 
 /// A command attempt owns every database effect. Validate the actor and
 /// recompute prices from freshly locked rows each time the caller retries.
 pub(crate) async fn reserve(
-    cmd: &mut Command,
     org: Key<Organization>,
     input: &PlaceOrder,
     image: Option<StagedImage>,
 ) -> Result<(Receipt, bool)> {
-    let member = buyer(cmd, org).await?;
+    let member = Command::with(async |cmd| buyer(cmd, org).await).await?;
     let intent = input.normalize(image.as_ref())?;
     // The membership lock serializes requests by this buyer in this org.
     // The unique constraint independently protects the persisted receipt.
     let previous =
         Purchase::owned_by(member.user).filter(|p| p.key_hash.eq(intent.key_hash.clone()));
-    if let Some(order) = cmd.first(&previous).await? {
+    if let Some(order) = previous.first().await? {
         if order.request_hash != intent.request_hash {
             return Err(Error::Conflict("idempotency_conflict"));
         }
-        let receipt = read_receipt(cmd, order).await?;
+        let receipt = read_receipt(order).await?;
         return Ok((receipt, false));
     }
 
     // Normalization deduplicates and sorts the keys before taking any
     // product locks. Validate every locked snapshot before the stock write.
-    let products = Product::query();
     let keys = intent
         .quantities
         .keys()
         .copied()
         .map(Key::<Product>::new)
         .collect::<Result<Vec<_>>>()?;
-    let locked = cmd.lock_many(&products, &keys).await?;
+    let locked = Product::for_update().get(&keys).await?;
     if locked.len() != keys.len() {
         return Err(Error::Storage);
     }
@@ -222,20 +218,19 @@ pub(crate) async fn reserve(
             .ok_or(Error::Conflict("amount_overflow"))?;
         stocks.push((product.id, product.stock - quantity));
     }
-    if cmd.set_many(&products, Product::STOCK, stocks).await? != keys.len() {
+    if Product::set_many(Product::STOCK, stocks).await? != keys.len() {
         return Err(Error::Storage);
     }
 
-    let purchase = cmd
-        .insert::<Purchase>(vec![
-            Purchase::BUYER.set(member.user),
-            Purchase::KEY_HASH.set(intent.key_hash),
-            Purchase::REQUEST_HASH.set(intent.request_hash),
-            Purchase::CURRENCY.set(currency),
-            Purchase::TOTAL_MINOR.set(total),
-            Purchase::HAS_IMAGE.set(image.is_some()),
-        ])
-        .await?;
+    let purchase = Purchase::create([
+        Purchase::BUYER.set(member.user),
+        Purchase::KEY_HASH.set(intent.key_hash),
+        Purchase::REQUEST_HASH.set(intent.request_hash),
+        Purchase::CURRENCY.set(currency),
+        Purchase::TOTAL_MINOR.set(total),
+        Purchase::HAS_IMAGE.set(image.is_some()),
+    ])
+    .await?;
     let mut rows = locked
         .into_iter()
         .zip(intent.quantities.into_values())
@@ -255,26 +250,27 @@ pub(crate) async fn reserve(
     // A single insert already returns its stored row. For a batch, read all
     // snapshots by the new purchase key, never infer generated line IDs.
     let receipt = if rows.len() == 1 {
-        let line = cmd
-            .insert::<Line>(rows.pop().ok_or(Error::Storage)?)
-            .await?;
+        let line = Line::create(rows.pop().ok_or(Error::Storage)?).await?;
         receipt(purchase, [line])?
     } else {
-        if cmd.insert_many::<Line>(rows).await? != keys.len() {
+        if Line::create_many(rows).await? != keys.len() {
             return Err(Error::Storage);
         }
-        read_receipt(cmd, purchase).await?
+        read_receipt(purchase).await?
     };
     if !receipt.lines.iter().map(|line| line.product_id).eq(keys) {
         return Err(Error::Storage);
     }
-    let mut changed = vec!["buyer", "currency", "total_minor", "lines", "stock"];
-    if let Some(image) = image {
-        cmd.attach(receipt.id, image).await?;
-        changed.push("image");
-    }
-    cmd.record(receipt.id, "shop.order_placed", &changed, 1, true)
-        .await?;
+    Command::with(async |cmd| {
+        let mut changed = vec!["buyer", "currency", "total_minor", "lines", "stock"];
+        if let Some(image) = image {
+            cmd.attach(receipt.id, image).await?;
+            changed.push("image");
+        }
+        cmd.record(receipt.id, "shop.order_placed", &changed, 1, true)
+            .await
+    })
+    .await?;
     Ok((receipt, true))
 }
 
@@ -337,17 +333,20 @@ fn receipt_from<L: Borrow<Line>>(
     })
 }
 
-async fn read_receipt(cmd: &mut Command, order: Purchase) -> Result<Receipt> {
-    let query = Line::filter(|line| line.purchase.belongs_to(order.id));
-    receipt(order, cmd.all(&query).await?)
+async fn read_receipt(order: Purchase) -> Result<Receipt> {
+    let lines = Line::filter(|line| line.purchase.belongs_to(order.id))
+        .all()
+        .await?;
+    receipt(order, lines)
 }
 
 pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) -> Result<Receipt> {
     let member = membership(&mut cmd, org).await?;
-    let order = cmd.get(&Purchase::owned_by(member.user), id).await?;
-    let receipt = read_receipt(&mut cmd, order).await?;
-    cmd.commit().await?;
-    Ok(receipt)
+    cmd.run(async {
+        let order = Purchase::owned_by(member.user).get(id).await?;
+        read_receipt(order).await
+    })
+    .await
 }
 
 pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Page<Receipt>> {

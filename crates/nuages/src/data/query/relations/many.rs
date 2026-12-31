@@ -10,7 +10,7 @@ use crate::{
 
 type Reference<M> = <<M as Model>::Id as RecordKey<M>>::Reference;
 
-/// A reusable pair of required foreign keys on an explicit link model.
+/// A reusable pair of required foreign keys on a generated or explicit link model.
 ///
 /// Use the same declaration in a named projection
 /// (`#[from_query(many = Tag, through = Product::TAGS)]`),
@@ -52,6 +52,11 @@ impl<P: Model, L: Model, T: Model> Clone for ManyToMany<P, L, T> {
 impl<P: Model, L: Model, T: Model> ManyToMany<P, L, T> {
     pub const fn new(from: Column<L, Reference<P>>, to: Column<L, Reference<T>>) -> Self {
         Self { from, to }
+    }
+
+    /// Traverse and edit the same link table from the opposite endpoint.
+    pub const fn reverse(self) -> ManyToMany<T, L, P> {
+        ManyToMany::new(self.to, self.from)
     }
 
     /// Query the link model itself, including any payload fields.
