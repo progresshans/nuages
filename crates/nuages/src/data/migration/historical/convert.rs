@@ -255,6 +255,8 @@ mod tests {
             default: None,
             literal_default: None,
             max_len: None,
+            db_comment: None,
+            db_tablespace: None,
             min: None,
             target: None,
             on_delete: None,

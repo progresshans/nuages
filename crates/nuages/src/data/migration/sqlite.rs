@@ -64,7 +64,7 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
         });
     }
     for op in &entry.operations {
-        if matches!(op, Change::Data { .. }) {
+        if matches!(op, Change::Data { .. } | Change::ColumnMetadata { .. }) {
             continue;
         }
         if let Change::DropTable { model } = op {
@@ -331,6 +331,12 @@ impl Migration {
             output.push_str(&program.preview(reverse));
         } else if self.operations.is_empty() {
             output.push_str("-- Join app migration branches without changing tables.\n");
+        } else if self
+            .operations
+            .iter()
+            .all(|op| matches!(op, Change::ColumnMetadata { .. }))
+        {
+            output.push_str("-- Record column metadata without SQLite DDL.\n");
         } else if self.script.is_empty() {
             output.push_str("-- Record the model label without changing the physical table.\n");
         }

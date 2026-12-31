@@ -374,6 +374,8 @@ fn legacy_counter_proof_and_uuid_proof_cannot_be_interchanged() -> Result<()> {
                 default: None,
                 literal_default: None,
                 max_len: None,
+                db_comment: None,
+                db_tablespace: None,
                 min: None,
                 target: None,
                 on_delete: None,

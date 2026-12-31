@@ -62,6 +62,10 @@ pub enum MigrationChange {
         model: String,
         column: String,
     },
+    ColumnMetadata {
+        model: String,
+        column: String,
+    },
     AlterKey {
         model: String,
         columns: Vec<String>,
@@ -209,6 +213,9 @@ impl MigrationChange {
                     let table = after.models[&model].name.clone();
                     changes.push(Summary::CreateTable { model, table });
                 }
+                Change::ColumnMetadata { model, column } => {
+                    changes.push(Summary::ColumnMetadata { model, column })
+                }
                 Change::AddColumn { model, column } => {
                     changes.push(Summary::AddColumn { model, column })
                 }
@@ -338,6 +345,7 @@ pub(super) fn unrecorded(history: &History, steps: &[Change]) -> Error {
             Change::CreateTable { model } => format!("model {model}"),
             Change::DropTable { model } => format!("remove model {model}"),
             Change::DropColumn { model, column } => format!("remove column {model}.{column}"),
+            Change::ColumnMetadata { model, column } => format!("metadata for {model}.{column}"),
             Change::AddColumn { model, column } => format!("column {model}.{column}"),
             Change::AlterKeys { model, .. } => format!("keys on {model}"),
             Change::AlterChecks { model, .. } => format!("checks on {model}"),

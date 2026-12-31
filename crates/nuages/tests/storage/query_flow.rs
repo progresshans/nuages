@@ -104,7 +104,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| relations::exercise(&app, root.path()))?;
     steps.run(|| through::exercise(&app))?;
     steps.run(|| unique::exercise(&app))?;
-    steps.run(|| automatic::exercise(&app))?;
+    steps.run(|| automatic::exercise(&app, &project, engine))?;
     steps.run(|| current::exercise(&app))?;
     let (offers, memos) = steps.run(|| listing::exercise(&app))?;
     steps.run(|| nested_reads::exercise(&app, &directory))?;

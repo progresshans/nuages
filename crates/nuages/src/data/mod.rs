@@ -284,6 +284,10 @@ pub struct Field {
     pub factory: bool,
     pub text_format: Option<TextFormat>,
     pub max_len: Option<usize>,
+    /// Public physical column description. Separate from a form label or help text.
+    pub db_comment: Option<&'static str>,
+    /// PostgreSQL placement of this column's explicit single-column index.
+    pub db_tablespace: Option<&'static str>,
     pub min: Option<i64>,
     pub max: Option<i64>,
     /// Exact, bounded integer values use JSON numbers. Wide integers use strings.
@@ -398,6 +402,8 @@ impl Field {
             factory: false,
             text_format: None,
             max_len: None,
+            db_comment: None,
+            db_tablespace: None,
             min: None,
             max: None,
             numeric_integer: false,

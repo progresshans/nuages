@@ -47,6 +47,10 @@ pub(super) enum Change {
         model: String,
         column: String,
     },
+    ColumnMetadata {
+        model: String,
+        column: String,
+    },
     AlterKeys {
         model: String,
         add: Vec<super::keys::Key>,
@@ -119,6 +123,10 @@ pub(super) struct Column {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal_default: Option<LiteralDefault<String>>,
     pub max_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_tablespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<i64>,
     pub target: Option<String>,
@@ -355,6 +363,8 @@ impl Table {
                     LiteralDefault::Text(s) => LiteralDefault::Text(s.to_owned()),
                 }),
                 max_len: field.max_len,
+                db_comment: field.db_comment.map(str::to_owned),
+                db_tablespace: field.db_tablespace.map(str::to_owned),
                 min: field.min,
                 target: field.target.map(Into::into),
                 on_delete: field.on_delete,
@@ -421,6 +431,7 @@ impl Table {
             }
         }
         for column in &self.columns {
+            self.validate_metadata(column)?;
             column.validate_default(&self.name)?;
             if column.native && !column.kind.supports_native() {
                 return Err(Error::Schema(format!(
@@ -492,13 +503,14 @@ impl Table {
     ) -> impl Iterator<Item = (String, String)> + '_ {
         self.indexes
             .iter()
-            .map(|key| {
+            .map(move |key| {
                 let name = self.index_name(key);
                 let sql = format!(
-                    "CREATE INDEX {} ON {} ({})",
+                    "CREATE INDEX {} ON {} ({}){}",
                     ident(&name),
                     ident(&self.name),
-                    column_list(key)
+                    column_list(key),
+                    self.index_placement(key, dialect)
                 );
                 (name, sql)
             })
@@ -792,7 +804,8 @@ impl Schema {
                     "changing scope on {name} needs an explicit migration"
                 )));
             }
-            if let Some(change) = after.key_change(name, before)? {
+            let previous = after.metadata_changes(name, before, &mut steps);
+            if let Some(change) = after.key_change(name, &previous)? {
                 steps.push(change);
             }
             if before.checks != after.checks {
@@ -864,6 +877,11 @@ impl Schema {
         let mut sql = Vec::new();
         for change in changes {
             match change {
+                Change::ColumnMetadata { .. } => {
+                    return Err(Error::Schema(
+                        "column metadata requires migration format 2".into(),
+                    ));
+                }
                 Change::AlterChecks { .. } => {
                     return Err(Error::Schema(
                         "model CHECK changes require migration format 5".into(),

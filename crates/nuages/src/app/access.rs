@@ -123,6 +123,26 @@ impl Project {
 
     pub(super) fn access_notes(&self, issues: &mut Vec<Check>) {
         for (&name, m) in &self.models {
+            for field in m.fields {
+                use crate::db::Dialect;
+                let dialect = self.database.dialect();
+                let comment = field.db_comment.is_some() && dialect == Dialect::Sqlite;
+                let space = field.db_tablespace.is_some() && dialect != Dialect::Postgres;
+                if comment || space {
+                    let message = match (comment, space) {
+                        (true, true) => {
+                            "Column comments and index tablespaces are metadata only on SQLite."
+                        }
+                        (true, false) => "Column comments are metadata only on SQLite.",
+                        _ => {
+                            "Only PostgreSQL places the declared index in its requested tablespace."
+                        }
+                    };
+                    issues.push(Check::warning("nuages.model.storage_metadata",message,
+                        "Review the selected database before relying on physical annotations or index placement.")
+                        .subject(&format!("{name}.{}",field.name)).at(m.origin));
+                }
+            }
             let Some(declared) = m.explicit_model else {
                 continue;
             };

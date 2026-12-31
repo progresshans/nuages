@@ -305,6 +305,16 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 
 SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태를 확인한다. 최초 파일 DB는 `apply`로 준비한다. 서버 DB는 접속할 DB와 DDL 권한이 있는 계정이 필요하다. 서버 시작이나 요청 처리 중에는 마이그레이션을 자동 적용하지 않는다. 중요한 데이터가 있으면 적용 전에 복원 가능한 백업을 준비한다. 역적용은 [가역으로 기록한 인덱스·고유 제약·검사식 변경](#p8-기존-테이블-변경)과 역방향 함수를 등록한 데이터 이전, 테이블 변경이 없는 앱 이력 병합에서 명시적으로 실행한다.
 
+### 열 설명과 인덱스 위치의 변경
+
+[열 설명과 인덱스 위치](MODEL_FIELDS.md#열-설명과-인덱스-위치)는 저장 정의에 포함한다. 옵션이 없던 기존 파일과 생성 SQL은 유지한다. 기존 열 속성만 바꾼 경우 변경 미리보기는 `column_metadata`로 구분한다. 인덱스 추가·제거는 기존 키 변경 이력으로 처리한다. 설명 변경과 가역적인 키 변경을 동시에 요청하면 별도 이력으로 기록한다.
+
+- PostgreSQL은 [열 설명](https://www.postgresql.org/docs/17/sql-comment.html)과 [인덱스 위치](https://www.postgresql.org/docs/17/sql-createindex.html)를 DDL 트랜잭션 안에 적용한다. 설치된 이력에 지정된 값만 카탈로그와 대조한다. 인덱스 위치 이동 전에 대상 테이블스페이스 사용 권한과 운영 중 잠금 비용을 확인한다.
+- MySQL의 [열 설명](https://dev.mysql.com/doc/refman/8.4/en/create-table.html)은 1,024자 이하다. `nuages:`로 시작하는 표식과 [SQL 모드에 따라 해석이 달라지는 역슬래시](https://dev.mysql.com/doc/refman/8.4/en/string-literals.html)는 거절한다. 테이블의 복구 표식은 열 주석과 별도로 유지된다. 기존 열 설명 변경·삭제나 복구 표식이 필요한 열의 ADD·MODIFY에는 해당 선언을 쓸 수 없다. 기존 데이터의 이력이 이미 있는 경우에는 설명을 `help`나 모델 문서에 둘 수도 있다. 설치된 복구 표식을 수동으로 지우지 않는다.
+- SQLite에서 해당 속성만 바뀌면 데이터와 기존 테이블을 그대로 두고 변경 이력만 기록한다. `nuages check`의 `nuages.model.storage_metadata`에서 현재 엔진이 적용하지 않는 설정을 확인한다.
+
+[이력과 기존 행 확인](../crates/nuages/src/data/migration/metadata.rs) · [서버 DB에서 실제 열 읽기](../crates/nuages/tests/storage/query_flow/automatic.rs)
+
 ### 앱별 의존성과 기존 이력 이어 쓰기
 
 작은 앱은 기존 `migrations make`를 그대로 사용한다. 여러 앱이 각자 변경을 기록하려면 `--app`과 `--name`을 지정한다. `library.Book`의 소유자는 `library`이고 점 없는 모델은 `app`, 계정·작업 큐 같은 프레임워크 모듈은 `nuages`에 속한다. 앱과 변경 이름은 영문자·숫자·밑줄로 짓는다. 이름 앞의 숫자는 읽기 위한 관례다. 실제 순서는 의존성으로 정한다.

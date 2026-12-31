@@ -1,3 +1,4 @@
+mod annotations;
 mod baseline;
 use super::{
     Batch, Catalog, Dialect, Error, Fact, Migrations, Plan, READ_HISTORY, Result, State, Target,
@@ -85,6 +86,7 @@ fn stable_checks(table: &str, mut detail: String) -> String {
 }
 
 async fn catalog(conn: &mut PgConnection, plan: &Plan, applied: usize) -> Result<Catalog> {
+    annotations::verify(conn, plan, applied).await?;
     let names = plan.tables.iter().cloned().collect::<Vec<_>>();
     // The v3 account conversion could leave a gap before later additions.
     // Keep historical fingerprints byte-for-byte until a v8 DROP COLUMN is
