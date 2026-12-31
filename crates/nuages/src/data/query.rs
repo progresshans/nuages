@@ -154,6 +154,12 @@ pub(crate) fn scalar(field: &Field, value: Json) -> Result<Scalar> {
         (Kind::Document, value) => {
             Ok(super::JsonDocument::unwrap_wire(value, field.nullable)?.scalar())
         }
+        (Kind::Float, Json::Number(n)) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(Store::scalar)
+            .ok_or(Error::Invalid(field.name)),
+        (Kind::Binary, Json::String(s)) => Ok(s.parse::<super::Binary>()?.scalar()),
         (Kind::Bool, Json::Bool(b)) => Ok(Scalar::Bool(b)),
         (Kind::Date, Json::String(s)) => Ok(s.parse::<super::Date>()?.scalar()),
         (Kind::LocalTime, Json::String(s)) => Ok(s.parse::<super::LocalTime>()?.scalar()),
@@ -211,6 +217,11 @@ impl<M: Model> Assignment<M> {
         let value = match (field.kind, self.1.literal()?) {
             (_, Scalar::Null) if field.nullable => Json::Null,
             (Kind::Text | Kind::UuidRef, Scalar::Text(v)) => Json::String(v.clone()),
+            (Kind::Integer, Scalar::Integer(v)) if field.numeric_integer => Json::from(*v),
+            (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => {
+                Json::from(f64::from_bits(*bits))
+            }
+            (Kind::Binary, Scalar::Binary(bytes)) => Json::String(hex::encode(bytes)),
             (Kind::Integer | Kind::Ref, Scalar::Integer(v)) => v.json(),
             (Kind::Bool, Scalar::Bool(v)) => v.json(),
             (Kind::Date, Scalar::Integer(v)) => super::Date::from_raw(*v)?.json(),
@@ -1083,6 +1094,13 @@ fn bind_value(sql: &mut Sql, kind: Kind, name: &'static str, value: &Scalar) -> 
         {
             sql.push_bind(None::<String>)
         }
+        Scalar::Null if kind == Kind::Float => sql.push_bind(None::<f64>),
+        Scalar::Null if kind == Kind::Binary => sql.push_bind(None::<Vec<u8>>),
+        Scalar::Binary(bytes) => sql.push_bind(bytes.as_slice()),
+        Scalar::Float(bits) if f64::from_bits(*bits).is_finite() => {
+            sql.push_bind(f64::from_bits(*bits))
+        }
+        Scalar::Float(_) => return Err(Error::Invalid(name)),
         Scalar::Null => sql.push_bind(None::<i64>),
         Scalar::Integer(n) => sql.push_bind(*n),
         Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(name)),
@@ -1255,6 +1273,8 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
                     return Err(Error::Invalid(field.name));
                 }
             }
+            (Kind::Float, Scalar::Float(bits)) if f64::from_bits(*bits).is_finite() => (),
+            (Kind::Binary, Scalar::Binary(_)) => (),
             (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
             (Kind::Integer, Scalar::Integer(n)) => field
                 .validate_integer(*n)

@@ -55,6 +55,12 @@ pub(crate) struct Column {
 impl Column {
     pub(crate) fn scalar(&self, dialect: Dialect) -> Option<&'static str> {
         match (dialect, self.data_type.as_str()) {
+            (Dialect::Sqlite, "real") | (Dialect::Postgres | Dialect::MySql, "double") => {
+                Some("f64")
+            }
+            (Dialect::Sqlite, "blob")
+            | (Dialect::Postgres, "bytea")
+            | (Dialect::MySql, "tinyblob" | "blob" | "mediumblob" | "longblob") => Some("Binary"),
             (Dialect::Sqlite, "bool" | "boolean") => Some("bool"),
             (_, "bigint")
             | (Dialect::Sqlite, "int" | "integer" | "smallint")

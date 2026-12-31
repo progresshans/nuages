@@ -139,6 +139,14 @@ pub struct Input {
     non_negative: bool,
     confirm: Option<&'static str>,
 }
+pub(crate) fn float_input(field: &Field, text: &str) -> std::result::Result<Value, FieldError> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(Value::from)
+        .ok_or_else(|| FieldError::new(field.name, "invalid_value"))
+}
+
 impl Input {
     fn new(name: &'static str, kind: Kind) -> Self {
         Self {
@@ -537,6 +545,9 @@ impl Input {
                 value = bind::form_bool(f, &value)?;
             }
         }
+        if f.kind == Kind::Float && html && !value.is_null() {
+            value = float_input(f, value.as_str().ok_or_else(invalid)?)?;
+        }
         if f.numeric_integer && html && !value.is_null() {
             let text = value.as_str().ok_or_else(invalid)?;
             value = f.integer_input(text)?.into();
@@ -845,8 +856,8 @@ impl Form {
                             && !input
                                 .source
                                 .is_some_and(|(source, _)| !source.implicit_null()))
-                            || (v == "" && !f.allows_blank())
-                            || v.as_array().is_some_and(Vec::is_empty)
+                            || (v == "" && f.kind != Kind::Binary && !f.allows_blank())
+                            || (input.repeated && v.as_array().is_some_and(Vec::is_empty))
                             || (!f.nullable && f.kind == Kind::Bool && v == false)
                     })
                 {

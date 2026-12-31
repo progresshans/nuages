@@ -90,13 +90,14 @@ async fn both_transports_share_one_submission_budget_per_browser() -> Result<()>
 async fn explicit_blank_and_omission_have_distinct_guest_receipts() -> Result<()> {
     #[derive(Model)]
     #[model(name = "desk.Delivery", table = "blank_receipts")]
-    #[schema(fields(id, note))]
+    #[schema(fields(id, note, blob))]
     struct Delivery {
         id: Key<Self>,
         #[column(unique, max_len = 64)]
         receipt: String,
         #[column(blank, default = "initial")]
         note: String,
+        blob: Option<Binary>,
     }
     let app = App::new("Desk")
         .accounts(Accounts::username())
@@ -104,7 +105,9 @@ async fn explicit_blank_and_omission_have_distinct_guest_receipts() -> Result<()
         .form(
             FormView::new(
                 "send",
-                Form::new().field(Input::for_create(Delivery::NOTE)),
+                Form::new()
+                    .field(Input::for_create(Delivery::NOTE))
+                    .field(Input::for_create(Delivery::BLOB)),
                 || json!({"type":"object"}),
                 |ctx, values| async move {
                     let stored = ctx
@@ -123,6 +126,9 @@ async fn explicit_blank_and_omission_have_distinct_guest_receipts() -> Result<()
         (json!({}), true),
         (json!({"note":""}), true),
         (json!({"note":""}), false),
+        (json!({"note":"","blob":null}), false),
+        (json!({"note":"","blob":""}), true),
+        (json!({"note":"","blob":""}), false),
     ] {
         let response = browser
             .post_json("/send/", payload)
@@ -139,7 +145,16 @@ async fn explicit_blank_and_omission_have_distinct_guest_receipts() -> Result<()
                 .all(),
         )
         .await?;
-    assert_eq!(notes, ["initial", ""]);
+    assert_eq!(notes, ["initial", "", ""]);
+    let blobs = app
+        .scope(
+            Delivery::query()
+                .order_by(|d| d.id.asc())
+                .values(|d| d.blob)
+                .all(),
+        )
+        .await?;
+    assert_eq!(blobs, [None, None, Some(Binary::default())]);
     app.close().await?;
     Ok(())
 }

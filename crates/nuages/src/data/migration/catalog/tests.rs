@@ -27,11 +27,32 @@ pub(in crate::data::migration) async fn exercise(
         "CREATE INDEX legacy_title ON legacy_book(title)".into(),
         "CREATE INDEX newest_stock ON legacy_book(stock DESC)".into(),
         "INSERT INTO legacy_book(title) VALUES ('not-in-the-draft')".into(),
-        format!("CREATE TABLE ambiguous_value (id {key}, score REAL NOT NULL)"),
+        format!("CREATE TABLE ambiguous_value (id {key}, score NUMERIC(10,4) NOT NULL)"),
+        format!(
+            "CREATE TABLE binary_measure (id {key}, reading {} NOT NULL, payload {})",
+            if pool.dialect() == Dialect::Sqlite {
+                "REAL"
+            } else {
+                "DOUBLE PRECISION"
+            },
+            if pool.dialect() == Dialect::Postgres {
+                "BYTEA"
+            } else {
+                "BLOB"
+            }
+        ),
         "CREATE TABLE alternative_key (code VARCHAR(16) PRIMARY KEY)".into(),
         format!("CREATE TABLE nuages_internal (id {key}, token VARCHAR(80))"),
     ] {
         db::query(sql).execute(pool).await?;
+    }
+    if pool.dialect() != Dialect::MySql {
+        db::query("CREATE UNIQUE INDEX binary_only ON binary_measure(payload)")
+            .execute(pool)
+            .await?;
+        db::query("CREATE INDEX binary_pair ON binary_measure(reading,payload)")
+            .execute(pool)
+            .await?;
     }
     let project = base().project(root)?;
     crate::data::sql::exercise(&project).await?;
@@ -51,6 +72,9 @@ pub(in crate::data::migration) async fn exercise(
     assert_eq!(t.references[0].on_delete, "SET NULL");
     let draft = project.inspect_db(&[]).await?;
     for part in [
+        "pub struct BinaryMeasure",
+        "pub reading: f64",
+        "pub payload: Option<Binary>",
         "pub struct LegacyBook",
         "pub struct LegacyPublisher",
         "pub id: Key<Self>",
@@ -75,6 +99,20 @@ pub(in crate::data::migration) async fn exercise(
     ] {
         assert!(!draft.source.contains(absent), "{draft:?}");
     }
+    if pool.dialect() != Dialect::MySql {
+        assert_eq!(
+            draft
+                .warnings
+                .iter()
+                .filter(|w| w.contains("omitted an index on binary data"))
+                .count(),
+            2
+        );
+        assert!(
+            !draft.source.contains("unique(payload)")
+                && !draft.source.contains("index(reading, payload)")
+        );
+    }
     assert!(draft.warnings.iter().any(|w| w.contains("ambiguous_value")));
     assert!(draft.warnings.iter().any(|w| w.contains("alternative_key")));
     assert!(
@@ -85,10 +123,10 @@ pub(in crate::data::migration) async fn exercise(
     );
     assert!(draft.warnings.iter().any(|w| w.contains("index")));
     let selected = project
-        .inspect_db(&["legacy_publisher", "legacy_book"])
+        .inspect_db(&["binary_measure", "legacy_publisher", "legacy_book"])
         .await?;
     let reversed = project
-        .inspect_db(&["legacy_book", "legacy_publisher"])
+        .inspect_db(&["legacy_book", "legacy_publisher", "binary_measure"])
         .await?;
     assert_eq!(selected.source, draft.source);
     assert_eq!(reversed.source, selected.source);

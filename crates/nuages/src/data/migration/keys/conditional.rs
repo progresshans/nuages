@@ -71,7 +71,9 @@ impl Table {
             }
             let mut seen = BTreeSet::new();
             for column in &key.columns {
-                if !seen.insert(column) || self.column(column)?.kind == Kind::Document {
+                if !seen.insert(column)
+                    || matches!(self.column(column)?.kind, Kind::Document | Kind::Binary)
+                {
                     return Err(invalid());
                 }
             }
