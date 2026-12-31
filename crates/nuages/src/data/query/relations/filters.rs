@@ -7,11 +7,17 @@ use std::any::TypeId;
 
 impl<M: Model> QuerySet<M> {
     pub(in crate::data::query) fn condition(&self) -> Filter<M> {
-        self.source
-            .filters
-            .iter()
-            .cloned()
-            .fold(self.source.scope.clone(), Filter::and)
+        if self.source.filters.is_empty() {
+            return self.source.scope.clone();
+        }
+        // Reusing a child query must keep the same row bindings as executing
+        // it directly, including independently chained collection filters.
+        Filter::new(Expr::Filters(
+            std::iter::once(&self.source.scope)
+                .chain(&self.source.filters)
+                .map(|term| term.0.clone())
+                .collect(),
+        ))
     }
 
     /// Match a parent if any child in this query references it. Multiple

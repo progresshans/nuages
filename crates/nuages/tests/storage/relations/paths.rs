@@ -220,16 +220,32 @@ pub(super) async fn exercise(tx: &mut Transaction, schedule: &Schedule) -> Resul
     let missing = Show::filter(|s| s.lead.is_null());
     assert_eq!(tx.keys(&missing).await?, [workshop]);
     let unnamed = Show::filter(|s| s.lead.name.is_null());
-    assert_eq!(tx.keys(&unnamed).await?, [closing]);
+    assert_eq!(tx.keys(&unnamed).await?, [workshop, closing]);
+    let existing = unnamed.clone().filter(|s| s.lead.is_not_null());
+    assert_eq!(tx.keys(&existing).await?, [closing]);
+    let named = Show::filter(|s| s.lead.name.is_not_null());
+    assert_eq!(tx.keys(&named).await?, [opening, preview]);
+    assert_eq!(
+        tx.keys(&Show::filter(|s| s.lead.name.eq(None))).await?,
+        [workshop, closing]
+    );
+    // The last field is required. Only the absent intermediate can yield NULL.
+    assert_eq!(
+        tx.keys(&Show::filter(|s| s.lead.owner.name.is_null()))
+            .await?,
+        [workshop]
+    );
+    assert_eq!(
+        tx.keys(&Show::filter(|s| s.lead.listed.is_not_null()))
+            .await?,
+        [opening, preview, closing]
+    );
+    let no_show = Ticket::filter(|t| t.show.lead.owner.name.is_null());
+    assert_eq!(tx.one(&no_show).await?.seat, 5);
     let unlisted = Show::exclude(|s| s.lead.listed);
     assert_eq!(tx.keys(&unlisted).await?, [preview, workshop]);
 
-    // Opening has a valid ticket and a ticket for seat 2, but those are
-    // different rows. An explicit any binds both conditions to one ticket.
-    let separate = Show::filter(|s| s.tickets.valid & s.tickets.seat.eq(2));
-    assert_eq!(tx.keys(&separate).await?, [opening]);
-    let same = Show::filter(|s| s.tickets.any(|t| t.valid & t.seat.eq(2)));
-    assert!(!tx.exists(&same).await?);
+    same_child(tx, schedule).await?;
     let none = Show::filter(|s| s.tickets.none(|t| !t.valid));
     assert_eq!(tx.keys(&none).await?, [preview, workshop, closing]);
     let empty = Show::filter(|s| s.tickets.is_empty() & !s.speakers.exists());
@@ -243,11 +259,76 @@ pub(super) async fn exercise(tx: &mut Transaction, schedule: &Schedule) -> Resul
     // a related predicate, even when a different OR branch would match.
     let notes = Show::filter(|s| s.open | s.speakers.any(|p| p.notes.is_null()));
     let reviews = Show::filter(|s| s.open | !s.lead.reviews.count().gte(1));
-    for probe in [&notes, &reviews] {
+    let hidden = Show::filter(|s| s.open | (s.speakers.listed & s.speakers.notes.is_null()));
+    let guarded = Show::filter(|s| s.open | s.lead.reviews.speaker.name.is_null());
+    for probe in [&notes, &reviews, &hidden, &guarded] {
         assert!(matches!(
             assert_queries(0, tx.count(probe)).await,
             Err(Error::Forbidden)
         ));
     }
+    Ok(())
+}
+
+async fn same_child(tx: &mut Transaction, schedule: &Schedule) -> Result<()> {
+    let [opening, preview, workshop, closing] = schedule.ids;
+    // Opening has valid tickets and a ticket for seat 2, but no valid
+    // ticket for that seat. Reuse the filtered query inside a subquery too.
+    let same = Show::filter(|s| s.tickets.valid & s.tickets.seat.eq(2));
+    assert!(!assert_queries(1, tx.exists(&same)).await?);
+    let any = Show::filter(|s| s.tickets.any(|t| t.valid & t.seat.eq(2)));
+    assert!(!tx.exists(&any).await?);
+    let split = Show::filter(|s| s.tickets.valid).filter(|s| s.tickets.seat.eq(2));
+    assert_eq!(tx.keys(&split).await?, [opening]);
+    let explicit = Show::filter(|s| s.tickets.any(|t| t.valid) & s.tickets.any(|t| t.seat.eq(2)));
+    assert_eq!(tx.keys(&explicit).await?, [opening]);
+    let deliberate = Show::filter(|s| s.tickets.valid & s.tickets.any(|t| t.seat.eq(2)));
+    assert_eq!(tx.keys(&deliberate).await?, [opening]);
+    let parent = Team::filter_expr(split.subquery::<Team>().related(Show::TEAM)?.exists());
+    assert_eq!(tx.keys(&parent).await?, [schedule.team]);
+    let absent = Team::filter_expr(same.related(Show::TEAM)?);
+    assert!(!tx.exists(&absent).await?);
+
+    let both = Show::filter(|s| s.tickets.valid & s.tickets.seat.lt(4));
+    assert_eq!(tx.keys(&both).await?, [opening]);
+    let excluded = Show::exclude(|s| s.tickets.valid & s.tickets.seat.eq(2));
+    assert_eq!(tx.keys(&excluded).await?, schedule.ids);
+    let negated = Show::filter(|s| s.tickets.valid & !s.tickets.seat.eq(2));
+    assert_eq!(tx.keys(&negated).await?, [preview, closing]);
+    // Closing has a valid ticket for seat 6 but its priority is NULL.
+    // Negating UNKNOWN still yields UNKNOWN. Exclusion keeps non-matches.
+    let local_null =
+        Show::filter(|s| !(s.priority.eq(Some(1)) & s.tickets.valid & s.tickets.seat.eq(6)));
+    assert_eq!(tx.keys(&local_null).await?, [opening, preview, workshop]);
+    let excluded_null =
+        Show::exclude(|s| s.priority.eq(Some(1)) & s.tickets.valid & s.tickets.seat.eq(6));
+    assert_eq!(tx.keys(&excluded_null).await?, schedule.ids);
+    let mixed_null =
+        Show::filter(|s| !((s.priority.eq(Some(1)) | s.tickets.seat.eq(2)) & s.tickets.valid));
+    assert_eq!(tx.keys(&mixed_null).await?, [workshop]);
+    // Mixed OR must share the ticket when the other arm fails. A parent
+    // with no ticket can still qualify on its own fields.
+    let mixed = Show::filter(|s| s.tickets.valid & (s.tickets.seat.eq(2) | s.name.eq("Closing")));
+    assert_eq!(tx.keys(&mixed).await?, [closing]);
+    let optional =
+        Show::filter(|s| s.name.eq("Workshop") | (s.tickets.valid & s.tickets.seat.lt(4)));
+    assert_eq!(tx.keys(&optional).await?, [opening, workshop]);
+
+    // Bind both edges of the through relationship. Draft is not listed,
+    // even though the same show also has a listed speaker.
+    let panel = Show::filter(|s| s.speakers.name.eq("Draft") & s.speakers.listed);
+    assert!(!tx.exists(&panel).await?);
+    let unnamed = Show::filter(|s| s.speakers.name.is_null() & s.speakers.listed);
+    assert_eq!(tx.keys(&unnamed).await?, [opening]);
+    let no_ticket = Show::filter(|s| s.tickets.seat.is_null());
+    assert_eq!(tx.keys(&no_ticket).await?, [workshop]);
+    let nested = Team::filter(|t| t.shows.name.eq("Preview") & t.shows.tickets.seat.eq(2));
+    assert!(!tx.exists(&nested).await?);
+    let deeper = Team::filter(|t| t.shows.tickets.valid & t.shows.tickets.seat.eq(2));
+    assert!(!tx.exists(&deeper).await?);
+    // A synthetic NULL row from a different OR arm isn't an actual show
+    // with zero tickets. The empty second team does not qualify.
+    let actual = Team::filter(|t| t.shows.lead.name.is_null() & t.shows.tickets.count().eq(0));
+    assert_eq!(tx.keys(&actual).await?, [schedule.team]);
     Ok(())
 }

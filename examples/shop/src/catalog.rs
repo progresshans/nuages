@@ -141,3 +141,27 @@ pub async fn seed(app: &Application, username: &str) -> Result<Seed> {
         product_ids,
     })
 }
+
+/// Search inside one tag label. The catalog still shows the product's
+/// other tags, and the buyer must belong to the selected organization.
+pub async fn search_tag(
+    mut cmd: Command,
+    org: Key<Organization>,
+    phrase: &str,
+    uncategorized_only: bool,
+    page: u32,
+) -> Result<Page<ProductView>> {
+    membership(&mut cmd, org).await?;
+    let mut matches = ProductView::query().filter(|p| {
+        phrase
+            .split_whitespace()
+            .fold(Filter::all(), |terms, word| {
+                terms & p.tags.name.icontains(word)
+            })
+    });
+    if uncategorized_only {
+        matches = matches.filter(|p| p.category.name.is_null());
+    }
+    cmd.run(matches.order_by(|p| p.id.asc()).page((page, PAGE_SIZE)))
+        .await
+}

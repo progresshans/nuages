@@ -16,9 +16,38 @@ let sellers = Organization::filter(|org| {
 클로저에서 조회 계획을 만들 때는 SQL을 실행하지 않는다. 실행할 때 각 경로를 부모와 연결된 서브쿼리로 평가한다. 같은 상품에 태그가 여러 개 일치해도 상품은 한 번만 나온다. [Shop의 조직별 조회](../examples/shop/tests/commerce/isolation.rs)가 두 조건을 실제 데이터로 확인한다.
 
 - `p.category.belongs_to(id)`는 저장된 키를 비교한다. `p.category.is_null()`은 분류가 없는 상품을 찾는다. `p.category.name.eq("Books")`에는 분류 행이 있어야 한다. 이 조건으로 `exclude`하면 분류가 없는 상품도 남는다.
-- `p.tags.name.eq("Paper") & p.tags.name.eq("Stationery")`는 두 태그를 각각 찾는다. 한 행이 조건을 모두 만족해야 하면 `p.tags.any(|t| t.name.contains("Paper") & t.name.contains("A5"))`로 묶는다.
+- 한 번의 `filter`에서 같은 역참조·다대다 경로를 반복하면 같은 자식 행이 조건을 만족해야 한다. [Shop 태그 검색](../examples/shop/src/catalog.rs)의 `search_tag`는 검색어를 한 태그 이름 안에서 모두 찾는다. 태그 두 개를 각각 찾으려면 아래처럼 조건을 두 번 준다.
 - `none(|t| ...)`은 조건을 만족하는 대상이 없을 때, `is_empty()`는 대상이 하나도 없을 때 참이다. `exists()`는 대상이 있는지 확인한다. `count()`는 다대다 연결이 중복돼도 서로 다른 대상 키의 개수를 비교한다.
 - 저장 조회에서 부모·중간·대상 모델 모두 직접 조회가 가능해야 한다. 각 단계의 조직 범위와 참조 열, 참조한 대상 열의 공개 여부를 검사한다. 리소스에 추가하는 조건에는 로컬 열만 허용한다. 관계를 따라 리소스 정책을 우회할 수 없다.
+
+## 같은 자식과 서로 다른 자식 구분하기
+
+```rust
+let same = Product::filter(|p| {
+    p.tags.name.contains("Paper") & p.tags.name.contains("A5")
+});
+let both = Product::filter(|p| p.tags.name.eq("Paper"))
+    .filter(|p| p.tags.name.eq("Stationery"));
+let explicit = Product::filter(|p| {
+    p.tags.any(|t| t.name.eq("Paper")) & p.tags.any(|t| t.name.eq("Stationery"))
+});
+```
+
+이전 버전에서 한 조건에 태그 두 개의 일치를 요구했다면 `both` 또는 `explicit`으로 옮긴다. 각각의 `filter`와 `any`는 독립적으로 일치하는 행을 찾는다. 새 조건은 [Django의 다중 관계 필터](https://docs.djangoproject.com/en/6.1/topics/db/queries/#spanning-multi-valued-relationships)처럼 호출 단위로 묶는다. 결과는 일치하는 자식 수와 무관하게 부모당 한 행이다. `filter_expr`에 전달한 한 식도 똑같이 처리된다.
+
+한 `exclude`에 결합한 조건은 같은 자식이 전부 만족할 때 부모를 제외한다. 예를 들어 `exclude(|s| s.tickets.valid & s.tickets.seat.eq(2))`는 유효한 2번 좌석 입장권이 있는 공연만 뺀다. 이는 `s.tickets.none(|t| t.valid & t.seat.eq(2))`와 같다. `!`로 경로 조건을 부정하면 해당 조건의 존재 여부 전체가 반전된다. 자식의 필드를 부정하려면 `any` 안에 쓴다. `count()`도 별도 집합을 센다.
+
+## 관계가 없을 때의 NULL
+
+```rust
+let missing = Show::filter(|s| s.lead.is_null());
+let unnamed = Show::filter(|s| s.lead.name.is_null());
+let blank_name = Show::filter(|s| s.lead.is_not_null() & s.lead.name.is_null());
+```
+
+`missing`은 발표자가 없는 공연, `unnamed`는 발표자가 없거나 이름이 NULL인 공연, `blank_name`은 발표자가 있지만 이름이 NULL인 공연을 찾는다. 마지막 열이 필수여도 경로 중간이 선택 참조이면 `is_null()`을 쓸 수 있다. 컬렉션은 자식이 하나도 없거나 해당 열이 NULL인 자식이 있을 때 일치한다. 실제 자식이 있는 경우만 검사하려면 `any` 안에서 열을 비교한다. `is_not_null()`은 끝까지 이어지는 경로와 값이 모두 필요하다.
+
+경로에 비공개 열이나 직접 읽을 수 없는 모델이 있으면 빈 결과나 다른 OR 조건에 관계없이 실행 전에 실패한다. [관계 조건 검사](../crates/nuages/tests/storage/relations/paths.rs)
 
 ## 단일 관계를 따라 선택하고 정렬하기
 
