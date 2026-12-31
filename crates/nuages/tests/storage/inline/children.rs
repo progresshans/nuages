@@ -28,6 +28,7 @@ impl Policy for Label {
     const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
         if row.text == "Private" {
             fields.hide(Self::BATCH);
+            fields.hide(Self::TEXT);
         }
     });
 }
@@ -42,7 +43,12 @@ async fn start(root: &std::path::Path, labels: ChildWrites) -> Result<(Applicati
             Resource::new().api(LINES),
             ChildWrites::new().create().update().max_rows(2),
         )
-        .children("labels", Label::BATCH, Resource::new(), labels);
+        .children(
+            "labels",
+            Label::BATCH,
+            Resource::<Label>::new().order_by(|l| l.text).page_size(1),
+            labels,
+        );
     let project = App::new("Packing")
         .accounts(Accounts::username())
         .mount(parent)
@@ -191,6 +197,7 @@ async fn delete_only_controls_require_a_visible_parent_reference_and_declared_re
     let edit = format!("/batches/{parent}/edit/");
     let page = client.get(&edit).await?.expect_status(200);
     let html = page.text()?;
+    // The hidden initial sort key must not consume the one visible slot.
     assert!(html.contains("inline.labels.0.delete"));
     assert!(!html.contains("inline.labels.0.text"));
     assert!(!html.contains("inline.labels.1.id"));

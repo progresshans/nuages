@@ -254,6 +254,16 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
                 .narrow(|_| !Item::query().subquery::<Item>().exists())
                 .api("/nonlocal/"),
         )
+        .mount(
+            Resource::<Item>::new()
+                .name("catalog.ranked")
+                .read_only()
+                .api("/ranked/")
+                .order_by(|i| (i.target, i.stock.asc()))
+                .sortable(Item::STOCK)
+                .sortable(Item::TITLE)
+                .page_size(1),
+        )
         .project(dir.path())?;
     assert!(!mounted.has_direct_access::<Item>());
     let access = mounted.access_plan();
@@ -262,7 +272,12 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert!(!access[Item::NAME].audit_required);
     assert_eq!(
         access[Item::NAME].reports,
-        ["catalog.cards", "catalog.items", "catalog.nonlocal"]
+        [
+            "catalog.cards",
+            "catalog.items",
+            "catalog.nonlocal",
+            "catalog.ranked"
+        ]
     );
     assert!(mounted.migrations().make()?.is_none());
     let app = mounted.start().await?;
@@ -278,7 +293,27 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         .await?
         .expect_status(200)
         .json()?;
+    // Stock is a secondary default sort term. It must not admit a hidden
+    // row to lookahead, even when every stock value happens to be tied.
+    let mut client = app.client();
+    for path in ["/ranked/", "/ranked/?sort=stock"] {
+        assert_eq!(client.get(path).await?.expect_status(200).json()?, viewed);
+    }
+    let by_title = client
+        .get("/ranked/?sort=-title")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(by_title["items"][0]["title"], "Private stock");
+    assert!(by_title["items"][0].get("stock").is_none());
     let mut tx = app.snapshot().await?;
+    let mut ranked = tx.resource::<Item>("catalog.ranked")?;
+    assert_eq!(ranked.page(1).await?.into_json(), viewed);
+    assert_eq!(ranked.count().await?, 1);
+    let mut replaced = ranked.branch().order_by(|i| i.title);
+    assert_eq!(replaced.page(1).await?.into_json(), by_title);
+    assert_eq!(replaced.count().await?, 2);
+    assert_eq!(replaced.clear_ordering().count().await?, 1);
     assert!(matches!(tx.count(&all).await, Err(Error::Forbidden)));
     assert!(matches!(
         tx.resource::<Item>("missing"),

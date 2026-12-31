@@ -265,6 +265,9 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
             .filter_expr(filter.clone());
         let mut inputs = Inputs::default();
         inputs.require::<M, Site>(&mut query, fields);
+        if order.is_empty() {
+            resource.default_order_inputs(&mut inputs);
+        }
         Ok(Self {
             resource,
             actor,
@@ -340,37 +343,50 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         Ok(())
     }
 
-    pub(super) async fn get(&self, db: &mut Conn, id: M::Id) -> Result<Value> {
-        self.resource
+    // Key lookups follow the supplied identities. A list's implicit order
+    // must not hide a detail. Keep all explicit inputs, including a filter
+    // or caller-specified order that uses the same column as the default.
+    fn keyed(mut self) -> Result<Self> {
+        if !self.explicit_order && !self.resource.order.is_empty() {
+            self.inputs.clear_default_order();
+            self.query = self
+                .query
+                .order_by_expr(Order::<M>::new(M::field("id")?, false)?);
+        }
+        Ok(self)
+    }
+
+    pub(super) async fn get(self, db: &mut Conn, id: M::Id) -> Result<Value> {
+        let selection = self.keyed()?;
+        selection
+            .resource
             .projected_get(
                 db,
-                self.actor,
-                &self.query,
-                &self.inputs,
+                selection.actor,
+                &selection.query,
+                &selection.inputs,
                 id,
-                self.columns.as_deref(),
+                selection.columns.as_deref(),
             )
             .await
     }
 
-    pub(super) async fn get_many(
-        &self,
-        db: &mut Conn,
-        ids: &[M::Id],
-    ) -> Result<Vec<Option<Value>>> {
-        self.resource
-            .require_lookup_key(self.actor, self.columns.as_deref())?;
+    pub(super) async fn get_many(self, db: &mut Conn, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
+        let selection = self.keyed()?;
+        selection
+            .resource
+            .require_lookup_key(selection.actor, selection.columns.as_deref())?;
         let (keys, mut results) = keyed_rows(ids);
-        let values = self
+        let values = selection
             .resource
             .read_keys(
                 db,
-                self.actor,
-                &self.query,
+                selection.actor,
+                &selection.query,
                 &keys,
                 super::nested::KeyAccess::Lookup {
-                    inputs: &self.inputs,
-                    columns: self.columns.as_deref(),
+                    inputs: &selection.inputs,
+                    columns: selection.columns.as_deref(),
                 },
             )
             .await?;

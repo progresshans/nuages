@@ -1133,11 +1133,20 @@ fn predicate(
             paths::filters::render(sql, dialect, organization, expr, level)?;
         }
         Expr::Filters(terms) => {
+            // A reused child query formerly folded its scope and filters
+            // from the left. Preserve that cursor identity while each call
+            // still compiles its own independent relationship bindings.
+            for _ in 2..terms.len() {
+                sql.push("(");
+            }
             for (index, term) in terms.iter().enumerate() {
                 if index != 0 {
                     sql.push(" AND ");
                 }
                 predicate(sql, dialect, organization, term, level)?;
+                if index > 0 && index + 1 < terms.len() {
+                    sql.push(")");
+                }
             }
         }
         Expr::Not(child) => {

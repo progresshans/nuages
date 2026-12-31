@@ -105,6 +105,7 @@ pub(super) fn resource() -> Resource<Reservation> {
             .column(Reservation::PERFORMANCE)
             .column(Reservation::PICKUP_DAY)
             .column(Reservation::PICKUP_DESK)
+            .column(Reservation::BOOKED_AT)
             .column(Reservation::PRICE_USD)
             .column(Reservation::CONFIRMED)
             .action(CONFIRM)

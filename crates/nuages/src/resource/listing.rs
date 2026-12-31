@@ -120,6 +120,8 @@ impl<M> Controls<'_, M> {
 #[derive(Default)]
 pub(super) struct Inputs<'a> {
     required: Fields,
+    // Keep defaults distinct from an explicit sort or filter on the same field.
+    default_order: Fields,
     search: Option<(&'a str, Vec<Search>)>,
 }
 
@@ -143,12 +145,17 @@ impl Inputs<'_> {
         self.required.extend(fields);
     }
 
+    pub(super) fn clear_default_order(&mut self) {
+        self.default_order.clear();
+    }
+
     // The caller has already checked the actor's access to every input
     // (including sort and the actual search disjunction) before building SQL.
     pub(super) fn row_rule<M: Policy<Site>, Site>(&self) -> Option<super::RowAccess<M>> {
         let rule = super::mask::rule::<M, Site>()?;
         self.required
             .iter()
+            .chain(&self.default_order)
             .copied()
             .chain(
                 self.search
@@ -160,7 +167,12 @@ impl Inputs<'_> {
     }
 
     pub(super) fn permits<M: Model>(&self, row: &M, access: &FieldAccess<M>) -> bool {
-        if !self.required.iter().all(|f| access.permits(f)) {
+        if !self
+            .required
+            .iter()
+            .chain(&self.default_order)
+            .all(|f| access.permits(f))
+        {
             return false;
         }
         let Some((needle, fields)) = &self.search else {
@@ -341,6 +353,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             self.validate_controls(&admin.listing)?;
             let selected =
                 |field: &&Field| admin.columns.is_empty() || admin.columns.contains(field);
+            for field in self.controls(true).sortable {
+                if !selected(field) {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: sortable admin fields must be selected",
+                        self.name, field.name
+                    )));
+                }
+            }
             for condition in &admin.listing.conditions {
                 if condition.label.trim().is_empty()
                     || condition.fields.is_empty()
@@ -453,15 +473,40 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )));
         }
         for term in &self.order {
-            if term.is_related() || !self.list_scalar(term.field()) {
+            let field = term.field();
+            if term.is_related() || !self.list_scalar(field) {
                 return Err(Error::Schema(format!(
                     "{}.{}: list ordering requires a readable scalar",
-                    self.name,
-                    term.field().name
+                    self.name, field.name
+                )));
+            }
+            // Staff links already identify each row by key. All other
+            // registered sort terms must belong to the selected list.
+            if super::mask::declared::<M, Site>(field)
+                || !field.kind.is_key()
+                    && self.admin.as_ref().is_some_and(|admin| {
+                        !admin.columns.is_empty() && !admin.columns.contains(&field)
+                    })
+            {
+                return Err(Error::Schema(format!(
+                    "{}.{}: default list ordering requires a visible column",
+                    self.name, field.name
                 )));
             }
         }
         Ok(())
+    }
+
+    /// Explicit resource defaults are inputs just like a requested sort.
+    /// Declared masks were rejected at install. For an arbitrary callback,
+    /// check every term on each row before slicing. Do not promote an
+    /// internal fallback key to a caller-selected field.
+    pub(super) fn default_order_inputs(&self, inputs: &mut Inputs<'_>) {
+        if M::ROW_ACCESS.is_some() {
+            inputs
+                .default_order
+                .extend(self.order.iter().map(|term| term.field()));
+        }
     }
 
     /// A caller's selection replaces the registered defaults. As with filters,
@@ -634,6 +679,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                 }
             }
+        }
+        if order.is_none() {
+            self.default_order_inputs(&mut inputs);
         }
         if let Some(guard) = super::mask::visibility::<M, Site>(&inputs.required) {
             filters.push(guard);

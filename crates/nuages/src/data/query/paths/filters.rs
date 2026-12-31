@@ -81,18 +81,24 @@ impl<'a> Bindings<'a> {
         org: Option<Scope>,
         expr: &Expr,
         root: usize,
+        nested: bool,
     ) -> Result<()> {
+        // The caller of render already enclosed the root. Keep exactly
+        // one pair per expression without a shared binding. The SQL and
+        // its bound values identify an existing cursor's selection.
+        let group = nested && matches!(expr, Expr::And(..) | Expr::Or(..) | Expr::Path { .. });
+        if group {
+            sql.push("(");
+        }
         match expr {
             Expr::And(left, right) | Expr::Or(left, right) => {
-                sql.push("(");
-                self.condition(sql, dialect, org, left, root)?;
+                self.condition(sql, dialect, org, left, root, true)?;
                 sql.push(if matches!(expr, Expr::And(..)) {
                     " AND "
                 } else {
                     " OR "
                 });
-                self.condition(sql, dialect, org, right, root)?;
-                sql.push(")");
+                self.condition(sql, dialect, org, right, root, true)?;
             }
             Expr::Path { edges, test } => {
                 let mut parent = 0;
@@ -113,7 +119,10 @@ impl<'a> Bindings<'a> {
                     sql.push(format!("(q{level}.id IS NOT NULL AND "));
                 }
                 // One-off paths stay independent indexed existence probes.
-                for edge in rest {
+                for (i, edge) in rest.iter().enumerate() {
+                    if i > 0 {
+                        sql.push("(");
+                    }
                     let next = level + 1;
                     sql.push(format!(
                         "EXISTS (SELECT 1 FROM {} AS q{next} WHERE ",
@@ -129,14 +138,17 @@ impl<'a> Bindings<'a> {
                     // child's UNKNOWN is a non-match, unlike a local NULL.
                     sql.push(" IS TRUE");
                 }
-                for _ in rest {
-                    sql.push(")");
+                for i in 0..rest.len() {
+                    sql.push(if i == 0 { ")" } else { "))" });
                 }
                 if guard {
                     sql.push(")");
                 }
             }
             _ => predicate(sql, dialect, org, expr, root)?,
+        }
+        if group {
+            sql.push(")");
         }
         Ok(())
     }
@@ -157,7 +169,7 @@ pub(in crate::data::query) fn render(
         .enumerate()
         .filter(|(_, step)| step.joined);
     let Some((first, anchor)) = joined.clone().next() else {
-        return plan.condition(sql, dialect, org, expr, root);
+        return plan.condition(sql, dialect, org, expr, root, false);
     };
 
     if plan.local_terms {
@@ -165,7 +177,7 @@ pub(in crate::data::query) fn render(
         // and no other child makes the condition TRUE. EXISTS would
         // give FALSE instead, changing a surrounding SQL NOT.
         sql.push("TRUE IN (SELECT ");
-        plan.condition(sql, dialect, org, expr, root)?;
+        plan.condition(sql, dialect, org, expr, root, true)?;
         sql.push(" FROM ");
     } else {
         sql.push("EXISTS (SELECT 1 FROM ");
@@ -197,7 +209,7 @@ pub(in crate::data::query) fn render(
         } else {
             " AND "
         });
-        plan.condition(sql, dialect, org, expr, root)?;
+        plan.condition(sql, dialect, org, expr, root, true)?;
     }
     sql.push(")");
     Ok(())
