@@ -852,12 +852,27 @@ async fn named_keys_bind_by_name_and_share_constraints_with_links_and_openapi() 
             || json!({"type":"string"}),
             |ctx, keys| async move {
                 assert!(ENTRY.url_with(&ctx, &keys, &[("page", "0")]).is_err());
+                assert!(ctx.url_for_query("queue", &[], &[("room", "01")]).is_err());
                 ctx.json(ENTRY.url_with(&ctx, &keys, &[("page", "2")])?)
             },
         )
         .public()
         .paged();
-    let (_dir, app) = start(App::new("Desk").route(route)).await?;
+    let queue = Route::get(
+        "queue",
+        "/queue/",
+        || json!({"type":"object"}),
+        |ctx: Context| async move {
+            ctx.json(json!({
+                "rooms":ctx.query::<Vec<Key<Room>>>("room")?,
+                "ticket":ctx.query::<UuidKey<Pass>>("ticket")?,
+            }))
+        },
+    )
+    .public()
+    .query(QueryParam::key::<Room>("room").required().repeated())
+    .query(QueryParam::key::<Pass>("ticket"));
+    let (_dir, app) = start(App::new("Desk").route(route).route(queue)).await?;
     let mut visitor = app.client();
     let id = "ed05a5ef-746c-44d8-a02c-2b312a1a214b";
     let url = format!("/rooms/9007199254740997/{id}/");
@@ -884,5 +899,38 @@ async fn named_keys_bind_by_name_and_share_constraints_with_links_and_openapi() 
     let key = |name: &str| &params.iter().find(|p| p["name"] == name).unwrap()["schema"];
     assert_eq!(key("ticket")["format"], "uuid");
     assert_eq!(key("room")["pattern"], "^[1-9][0-9]*$");
+    let queue = spec["paths"]["/queue/"]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    let query = |name: &str| queue.iter().find(|p| p["name"] == name).unwrap();
+    let rooms = query("room");
+    assert_eq!(rooms["required"], true);
+    assert_eq!(rooms["schema"]["items"], *key("room"));
+    assert_eq!(query("ticket")["schema"], *key("ticket"));
+    let schema = jsonschema::draft202012::new(&rooms["schema"]).unwrap();
+    let ids = json!(["9223372036854775807", "2", "9223372036854775807"]);
+    assert!(schema.is_valid(&ids));
+    let result = visitor
+        .get(&format!(
+            "/queue/?room=9223372036854775807&room=2&room=9223372036854775807&ticket={id}"
+        ))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(result, json!({"rooms":ids,"ticket":id}));
+    assert!(!schema.is_valid(&json!([])));
+    for value in ["0", "01", "-1", "", "9223372036854775808"] {
+        assert!(!schema.is_valid(&json!(["1", value])));
+        visitor
+            .get(&format!("/queue/?room=1&room={value}"))
+            .await?
+            .expect_status(400);
+    }
+    visitor
+        .get(&format!("/queue/?room=1&ticket={}", id.to_uppercase()))
+        .await?
+        .expect_status(400);
+    visitor.get("/queue/").await?.expect_status(400);
+    app.close().await;
     Ok(())
 }

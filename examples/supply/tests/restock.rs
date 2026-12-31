@@ -127,10 +127,12 @@ async fn inventory(client: &mut Client) -> Result<()> {
     let notebook = json!({"id":"2","sku":"N-10","on_hand":"4"});
     let pencil = json!({"id":"1","sku":"P-10","on_hand":"3"});
     assert_eq!(scan, json!({"items": [notebook, pencil, null, notebook]}));
-    client
-        .get("/api/stock-check/?id=0")
-        .await?
-        .expect_status(400);
+    for query in ["", "id=0", "id=01", "id=1&id=abc", "id=9223372036854775808"] {
+        client
+            .get(&format!("/api/stock-check/?{query}"))
+            .await?
+            .expect_status(400);
+    }
     let screen = client.get("/staff/").await?.expect_status(200);
     let html = screen.text()?.replace("&#x2f;", "/");
     assert!(html.contains("Pencil") && !html.contains("Notebook"));
@@ -467,6 +469,21 @@ fn report_contracts(spec: &serde_json::Value) {
         &spec["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
     };
     let scan = response("/api/stock-check/");
+    let query = spec["paths"]["/api/stock-check/"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "id")
+        .unwrap();
+    assert_eq!(query["in"], "query");
+    assert_eq!(query["required"], true);
+    assert_eq!(query["style"], "form");
+    assert_eq!(query["explode"], true);
+    assert_eq!(query["schema"]["minItems"], 1);
+    let key = &query["schema"]["items"];
+    assert_eq!(key["type"], "string");
+    assert_eq!(key["pattern"], "^[1-9][0-9]*$");
+    assert_eq!(key["maxLength"], 19);
     assert_eq!(scan["additionalProperties"], false);
     let item = &scan["properties"]["items"]["items"];
     assert_eq!(item["type"], json!(["object", "null"]));

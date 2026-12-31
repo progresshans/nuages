@@ -386,6 +386,7 @@ pub fn app() -> App {
 | `.slug("slug")`, `.segment("name")` | slug는 영문자·숫자·하이픈·밑줄, segment는 UTF-8 한 구간이다. 빈 구간·점 경로·구분자·제어 문자는 허용하지 않는다. 명시하지 않은 동적 인자는 양의 정수 키다. 불일치 시 404다. |
 | `.query("q")` | 선택 문자열 한 개다. `QueryParam::text`·`integer`·`boolean`은 문자열·부호 있는 64비트 정수·`true` 또는 `false`를 받는다. `.required()`는 키를 요구한다. 빈 문자열도 제출된 텍스트다. |
 | `.query(QueryParam::text("tag").repeated())` | 반복 키 순서를 유지한다. `ctx.query::<Vec<&str>>("tag")?`로 읽는다. 한 건이어도 목록이다. 선택 키 누락은 `None`이다. 형식 오류·필수 키 누락·미등록 키·허용하지 않은 중복은 400이다. |
+| `.query(QueryParam::key::<Product>("id").required().repeated())` | 모델 키 타입으로 [Supply의 스캔 목록](../examples/supply/src/stock_check.rs)을 선언한다. 정수 키는 `ctx.query::<Vec<Key<Product>>>("id")?`로 읽는다. UUID를 쓰는 모델이면 `UuidKey`로 읽는다. 링크를 만들 때와 요청을 받을 때 같은 형식을 검사하고 OpenAPI에도 문자열로 표시한다. 대상의 존재 여부와 조회 권한은 업무 코드에서 확인한다. |
 | `.paged()`와 언어 | `page`는 1부터 시작하는 페이지, `lang`은 기본 `ko`·`en`과 앱에 등록한 언어를 받는다. 둘을 일반 조회 인자로 재등록할 수 없다. 커스텀 HTML 템플릿은 언어 전환 시 선언된 조회값을 보존한다. |
 | `ctx.url_for_query` | 서비스나 [자동 목록](#자동-목록의-링크와-필터-이름)의 경로 이름과 디코딩된 경로·조회 쌍을 받는다. 입력과 같은 규칙을 적용하고 한 번 인코딩한다. 조회값이 필요 없으면 `ctx.url_for`를 쓴다. |
 | `Route::page` | HTML GET을 등록한다. `ctx.template("guide.html", data)`는 등록된 템플릿에 `page`로 값을 제공한다. HTML은 OpenAPI와 API 전용 앱의 경로에서 제외한다. |

@@ -778,6 +778,7 @@ fn path_schema(kind: PathKind) -> Value {
 fn service_query(query: &QueryParam) -> Value {
     let item = match query.kind {
         QueryKind::Text => json!({"type":"string"}),
+        QueryKind::Key(shape) => path_schema(shape),
         QueryKind::Integer => json!({
             "type":"integer","format":"int64","minimum":i64::MIN,"maximum":i64::MAX
         }),
