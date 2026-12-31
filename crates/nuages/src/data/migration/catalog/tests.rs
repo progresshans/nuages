@@ -46,6 +46,14 @@ pub(in crate::data::migration) async fn exercise(
     ] {
         db::query(sql).execute(pool).await?;
     }
+    if pool.dialect() != Dialect::MySql {
+        db::query("CREATE UNIQUE INDEX binary_only ON binary_measure(payload)")
+            .execute(pool)
+            .await?;
+        db::query("CREATE INDEX binary_pair ON binary_measure(reading,payload)")
+            .execute(pool)
+            .await?;
+    }
     let project = base().project(root)?;
     crate::data::sql::exercise(&project).await?;
     let catalog = read(pool).await?;
@@ -90,6 +98,20 @@ pub(in crate::data::migration) async fn exercise(
         "AmbiguousValue",
     ] {
         assert!(!draft.source.contains(absent), "{draft:?}");
+    }
+    if pool.dialect() != Dialect::MySql {
+        assert_eq!(
+            draft
+                .warnings
+                .iter()
+                .filter(|w| w.contains("omitted an index on binary data"))
+                .count(),
+            2
+        );
+        assert!(
+            !draft.source.contains("unique(payload)")
+                && !draft.source.contains("index(reading, payload)")
+        );
     }
     assert!(draft.warnings.iter().any(|w| w.contains("ambiguous_value")));
     assert!(draft.warnings.iter().any(|w| w.contains("alternative_key")));
