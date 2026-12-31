@@ -368,6 +368,8 @@ BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations status
 
 [저자 카드](src/authors.rs)는 목록과 연결 결과에서 같은 타입을 쓴다. [대출](src/loans.rs)·[예약](src/holds.rs)은 URL로 대상을 정하는 빈 입력 객체와 각 영수증을 선언한다. 대출자가 아닌 회원에게는 대출 가능 여부만 보이며 `loan`은 `null`이다. [가격 이전](src/quotes.rs)도 한 응답 타입으로 소수 네 자리를 유지한다. 각 응답의 타입은 직렬화와 OpenAPI에서 함께 사용한다.
 
+[대출 가능 여부](src/loans.rs)는 `ctx.read`에서 도서 공개 여부와 현재 대출을 한 시점에 조회한다. 보호된 도서는 `Command::with` 안에서 리소스의 `values(|b| b.is_public).get(book)`으로 허용된 값만 선택한다. 대출은 재시도할 때마다 권한과 현재 대출자를 확인한다. 반납은 `#[atomic]` 함수가 대출 기록을 잠그고 반납 시각과 변경 이력을 함께 확정한다.
+
 [앱의 네 가지 선언](src/lib.rs)에서 `catalog()`는 원문 열을 제거한 기존 서재다. `with_authors()`와 `with_loans()`는 각각 저자와 대출만 추가한다. `app()`은 두 기능을 함께 제공한다. [실행 파일](src/main.rs)의 `BOOKS_MIGRATION_STAGE`는 `migrations` 명령에서만 사용하며 서버를 시작할 때는 지정하지 않는다.
 
 ### 기존 DB 유지와 이력 병합

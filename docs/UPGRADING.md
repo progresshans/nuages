@@ -28,7 +28,8 @@ let current = app.audit_key::<Notice>(Notice::ADMIN_RESOURCE, id).await?;
 - `get(id)`와 `get(&ids)`는 입력의 모양으로 결과 타입을 정한다. `get(text.parse()?)`의 타입이 모호하면 `text.parse::<Key<Item>>()?`처럼 입력 키를 지정한다. 단건 누락은 오류이며 묶음은 요청한 순서에 None을 남긴다. 기존 get_many도 사용할 수 있다.
 - 예전에는 한 filter 안에서 같은 컬렉션의 두 조건이 다른 자식을 가리킬 수 있었다. 이제 [한 호출은 같은 자식](RELATION_PATHS.md#같은-자식과-서로-다른-자식-구분하기)을 요구한다. 두 태그를 원하면 두 filter 또는 두 any로 나눈다. 참조가 반드시 있어야 하는 NULL 검사에는 `s.lead.is_not_null() & s.lead.name.is_null()`을 쓴다.
 - 모델의 ordering을 설정하면 명시적인 순서가 없는 조회와 직원 화면의 기본 순서가 바뀔 수 있다. 결과 집합이나 순서가 달라진 기존 커서는 첫 화면부터 다시 읽는다. UUID의 대소로 등록 시점을 가정하지 않는다.
-- 잠금 조회와 조건부 갱신은 atomic·명령·명시적인 쓰기 트랜잭션 안에서 사용한다. 잠금 목록은 모든 키가 유일하고 현재 조건에 일치해야 성공한다. [실제 Shop 서비스](../examples/shop/src/spending.rs)는 먼저 조직과 구매자를 확인한다.
+- `ctx.read(async |db| ...)`에서 명령을 직접 쓰던 보고서는 `ctx.read_with(async |db| ...)`로 옮긴다. [`ctx.read(async { ... })`](MODELS.md#현재-앱과-트랜잭션-고르기) 안에서는 일반 모델 호출과 `Actor::current()`가 한 스냅샷을 사용한다. 재시도 콜백에서 명령을 직접 빌린 채 별도 모델 메서드를 호출하지 않는다. 모델 중심 서비스는 `retry_atomic`에 전달한다.
+- `update_where`는 단독으로 실행하면 일반 갱신처럼 커밋된다. 다른 변경과 묶으려면 `atomic` 안에서 실행한다. 잠금 조회는 계속 쓰기 트랜잭션 안에서 사용한다. 잠금 목록은 모든 키가 유일하고 현재 조건에 일치해야 성공한다. [실제 Shop 서비스](../examples/shop/src/spending.rs)는 먼저 조직과 구매자를 확인한다.
 - API의 `list_as`, `detail_as`, `create_as`, `update_as`는 출력만 제한한다. 쓰기를 닫는 기존 `read_as`를 자동으로 바꾸지 않는다. [Agenda 공연](../examples/agenda/src/performances.rs)의 목록에는 좌석 문서가 없으므로 필요할 때 상세를 조회한다. 생성 클라이언트는 새 명세로 확인한다.
 
 ## 공개 QuerySet으로 이전할 때

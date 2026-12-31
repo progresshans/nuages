@@ -261,6 +261,8 @@ async fn command(app: &Application, _root: &Path, team: Key<Team>, seat: Key<Sea
         let second = app.stage_image(&png(28)).await?;
         (first, second, saved)
     };
+    #[cfg(feature = "images")]
+    let aborted = app.stage_image(&png(48)).await?;
     let mut cmd = app.command(owner).await?;
     cmd.scope(team)?;
     let request = cmd.request_id().to_owned();
@@ -297,7 +299,25 @@ async fn command(app: &Application, _root: &Path, team: Key<Team>, seat: Key<Sea
     })
     .await?;
     assert!(log.lock().unwrap().is_empty());
-    cmd.commit().await?;
+    cmd.run(async {
+        assert_eq!(Actor::current()?.key_for::<User>(), Some(owner));
+        let result = atomic(async {
+            Command::with(async |inner| {
+                #[cfg(feature = "images")]
+                inner.attach(seat, aborted).await?;
+                note(inner, &log, "ambient discard")?;
+                inner.record(seat, "ambient", &["code"], 1, true).await
+            })
+            .await?;
+            assert_eq!(Seat::get(seat).await?.id, seat);
+            Err::<(), _>(Error::Conflict("undo"))
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Conflict("undo"))));
+        assert_eq!(Seat::keys().await?, [seat]);
+        Ok(())
+    })
+    .await?;
     assert_eq!(*log.lock().unwrap(), ["confirmed"]);
     let audit = app.audit(Seat::NAME, seat.get()).await?;
     assert_eq!(audit.len(), 1);

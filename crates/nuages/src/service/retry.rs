@@ -1,5 +1,6 @@
 //! Explicit replay of a whole unit of work after a confirmed rollback.
 use super::*;
+use crate::data::current::{self, Unit};
 use std::time::Duration;
 
 /// Opt in to replay-safe transaction work. The first attempt is always
@@ -9,8 +10,9 @@ use std::time::Duration;
 /// Keep the callback free of external effects. Record durable work in the
 /// same transaction or use [Transaction::after_commit] for local work.
 /// Pool failures, timeouts, user conflicts and COMMIT errors are final.
-/// In a Send HTTP handler use an `async move |cmd| { ... }` closure that
-/// owns the input and borrows it on each attempt.
+/// Pass [retry_atomic] an `async move || { ... }` closure that owns its input
+/// and borrows it on each attempt. For explicit commands borrow the supplied
+/// command directly, without starting ambient ORM work in the same callback.
 #[derive(Debug, Clone)]
 pub struct Retry {
     retries: u32,
@@ -46,47 +48,33 @@ impl Retry {
         self
     }
 
-    async fn run<Owner, T, B, C, R>(
+    async fn run<T, B: Future<Output = Result<Box<Unit>>>>(
         &self,
         begin: impl Fn() -> B,
-        transaction: fn(&mut Owner) -> &mut Transaction,
-        mut work: impl AsyncFnMut(&mut Owner) -> Result<T>,
-        commit: impl FnOnce(Owner) -> C,
-        rollback: impl Fn(Owner) -> R,
-    ) -> Result<T>
-    where
-        B: Future<Output = Result<Owner>>,
-        C: Future<Output = Result<()>>,
-        R: Future<Output = Result<()>>,
-    {
+        mut work: impl AsyncFnMut() -> Result<T>,
+    ) -> Result<T> {
+        current::independent()?;
         let mut remaining = self.retries;
         loop {
-            let mut owner = begin().await?;
-            let conn = transaction(&mut owner).connection_mut();
-            let token = conn.transaction_token()?;
-            // Work can include a whole checkout, with nested savepoints and
-            // driver futures. Keep a single copy out of the enclosing retry
-            // and deadline futures, including when multiple attempts race.
-            let attempt = Box::pin(work(&mut owner));
+            let mut slot = Some(begin().await?);
+            // Each attempt owns its authenticated connection until the entire
+            // callback has finished. Keep one copy of the work future across
+            // the deadline and retry machinery, even for a complex checkout.
+            let attempt = Box::pin(current::lend(&mut slot, work()));
             let result = match &self.deadline {
                 Some(limit) => limit.wait(attempt).await?,
                 None => attempt.await,
             };
-            let conn = transaction(&mut owner).connection_mut();
+            let mut unit = slot.ok_or(Error::Storage)?;
+            let conn = unit.tx().connection_mut();
             conn.check_deadline()?;
-            if !token.ptr_eq(&conn.transaction_token()?) {
-                return Err(Error::Storage);
-            }
             let error = match result {
-                Ok(value) => {
-                    commit(owner).await?;
-                    return Ok(value);
-                }
+                Ok(value) => return unit.finish(Ok(value)).await,
                 Err(error) => error,
             };
             let restart =
                 remaining > 0 && matches!(error, Error::Unavailable) && conn.restart_required();
-            if let Err(cleanup) = rollback(owner).await {
+            if let Err(cleanup) = unit.rollback().await {
                 tracing::error!(reason = cleanup.code(), "transaction rollback failed");
                 return Err(error);
             }
@@ -105,24 +93,35 @@ impl Retry {
     }
 }
 
+/// Run a replay-safe write in the current application, creating a new
+/// transaction and rechecking the credential on each attempt. Repeat
+/// membership and business checks in the closure. Never replay an already
+/// running transaction, an arbitrary future or a user-visible side effect.
+/// See [Retry] for retryable failures and deadlines.
+pub async fn retry_atomic<T>(policy: Retry, work: impl AsyncFnMut() -> Result<T>) -> Result<T> {
+    policy
+        .run(|| current::begin_retry(policy.deadline.as_ref()), work)
+        .await
+}
+
 impl Application {
     /// Execute replay-safe storage work on a fresh transaction per attempt.
     /// The framework commits on success. See [Retry] for the replay boundary.
     pub async fn retry_transaction<T>(
         &self,
         policy: Retry,
-        work: impl AsyncFnMut(&mut Transaction) -> Result<T>,
+        mut work: impl AsyncFnMut(&mut Transaction) -> Result<T>,
     ) -> Result<T> {
         policy
             .run(
-                || {
-                    self.state
+                || async {
+                    let tx = self
+                        .state
                         .transaction_for(TxMode::Write, policy.deadline.as_ref())
+                        .await?;
+                    Ok(Box::new(Unit::Storage(tx)))
                 },
-                |tx| tx,
-                work,
-                Transaction::commit,
-                Transaction::rollback,
+                async move || Transaction::with(&mut work).await,
             )
             .await
     }
@@ -132,16 +131,18 @@ impl Application {
         &self,
         user: impl Into<AccountKey>,
         policy: Retry,
-        work: impl AsyncFnMut(&mut Command) -> Result<T>,
+        mut work: impl AsyncFnMut(&mut Command) -> Result<T>,
     ) -> Result<T> {
         let user = user.into();
         policy
             .run(
-                || self.start_local(user, TxMode::Write, policy.deadline.as_ref()),
-                |cmd| &mut cmd.tx,
-                work,
-                Command::commit,
-                Command::rollback,
+                || async {
+                    let cmd = self
+                        .start_local(user, TxMode::Write, policy.deadline.as_ref())
+                        .await?;
+                    Ok(Box::new(Unit::Service(cmd)))
+                },
+                async move || Command::with(&mut work).await,
             )
             .await
     }
@@ -153,18 +154,20 @@ impl Context {
     pub async fn retry_command<T>(
         &self,
         policy: Retry,
-        work: impl AsyncFnMut(&mut Command) -> Result<T>,
+        mut work: impl AsyncFnMut(&mut Command) -> Result<T>,
     ) -> Result<T> {
         if self.read_only {
             return Err(Error::Forbidden);
         }
         policy
             .run(
-                || self.request_command(TxMode::Write, policy.deadline.as_ref()),
-                |cmd| &mut cmd.tx,
-                work,
-                Command::commit,
-                Command::rollback,
+                || async {
+                    let cmd = self
+                        .request_command(TxMode::Write, policy.deadline.as_ref())
+                        .await?;
+                    Ok(Box::new(Unit::Service(cmd)))
+                },
+                async move || Command::with(&mut work).await,
             )
             .await
     }

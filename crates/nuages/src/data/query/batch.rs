@@ -71,7 +71,7 @@ impl<M: Model> QuerySet<M> {
         Ok(result)
     }
 
-    pub(in crate::data) async fn set_many<T: Store>(
+    pub(in crate::data) async fn set_many_on<T: Store>(
         &self,
         conn: &mut Conn,
         column: Column<M, T>,
