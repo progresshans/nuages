@@ -202,3 +202,89 @@ fn a_parent_editor_never_weakens_a_protected_childs_delete_guard() -> Result<()>
     assert!(matches!(app().project(root.path()), Err(Error::Schema(_))));
     Ok(())
 }
+
+#[tokio::test]
+async fn list_edits_and_filters_preserve_exact_prices_and_finite_readings() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "trade.Price", table = "trade_price", check(floor <= amount))]
+    struct Price {
+        id: Key<Self>,
+        title: String,
+        floor: WideDecimal<38, 12>,
+        amount: WideDecimal<38, 12>,
+        reading: f64,
+        version: Revision,
+    }
+    let app = App::new("Pricing")
+        .accounts(Accounts::username())
+        .admin(|admin| {
+            admin
+                .register::<Price>()
+                .list(|p| (p.title, p.amount, p.reading))
+                .filter_by(|p| (p.amount, p.reading))
+                .list_edit(|p| (p.amount, p.reading));
+        })
+        .test()
+        .await?;
+    let row = app
+        .scope(Price::create([
+            Price::TITLE.set("Exact quote".into()),
+            Price::FLOOR.set("2".parse()?),
+            Price::AMOUNT.set("3".parse()?),
+            Price::READING.set(-0.5),
+        ]))
+        .await?;
+    let mut staff = app
+        .staff::<Price>("analyst", &[Permission::View, Permission::Change])
+        .await?;
+    let list = "/admin/trade/price/";
+    let edit = "/admin/trade/price/edit-list/";
+    let page = staff.get(list).await?.expect_status(200);
+    assert!(page.text()?.contains("inputmode=\"decimal\""));
+    let price = "12345678901234567890123456.000000000001";
+    staff
+        .post_form(
+            edit,
+            &[
+                ("selected", "1:1"),
+                ("row:1:amount", price),
+                ("row:1:reading", "-2.25"),
+            ],
+        )
+        .await?
+        .expect_status(303);
+    let saved = app.scope(Price::get(row.id)).await?;
+    assert_eq!(saved.amount.to_string(), price);
+    assert_eq!(saved.reading, -2.25);
+    let page = staff
+        .get(&format!("{list}?amount={price}&reading=-2.25"))
+        .await?
+        .expect_status(200);
+    assert!(page.text()?.contains("Exact quote"), "{}", page.text()?);
+    let miss = staff
+        .get(&format!(
+            "{list}?amount=12345678901234567890123456.000000000002&reading=-2.25"
+        ))
+        .await?
+        .expect_status(200);
+    assert!(!miss.text()?.contains("Exact quote"));
+    assert!(
+        app.scope(Price::create([
+            Price::TITLE.set("Below the minimum".into()),
+            Price::FLOOR.set("2".parse()?),
+            Price::AMOUNT.set("1.999999999999".parse()?),
+            Price::READING.set(2.0),
+        ]))
+        .await
+        .is_err()
+    );
+    staff
+        .post_form(
+            edit,
+            &[("selected", "1:2"), ("row:1:amount", "1.0000000000001")],
+        )
+        .await?
+        .expect_status(422);
+    assert_eq!(app.scope(Price::get(row.id)).await?.amount, saved.amount);
+    Ok(())
+}

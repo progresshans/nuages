@@ -69,6 +69,16 @@ impl CheckOp {
                     precision: c,
                     scale: d,
                 },
+            )
+            | (
+                Kind::WideDecimal {
+                    precision: a,
+                    scale: b,
+                },
+                Kind::WideDecimal {
+                    precision: c,
+                    scale: d,
+                },
             ) => a == c && b == d,
             _ => false,
         }

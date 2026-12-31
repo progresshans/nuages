@@ -128,6 +128,21 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         )
         .await?;
         assert!(third.packet.is_none());
+        let mut client = app.client();
+        for (filter, id) in [
+            ("packet%3Ablank=empty", second.id),
+            ("packet%3Ablank=null", third.id),
+            ("packet=0000ff", first.id),
+        ] {
+            let response = client
+                .get(&format!("/api/samples/?{filter}"))
+                .await?
+                .expect_status(200)
+                .json()?;
+            let rows = response["items"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{filter}");
+            assert_eq!(rows[0]["id"], json!(id));
+        }
         for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             assert!(Sample::create([Sample::READING.set(bad)]).await.is_err());
             assert!(Sample::filter(|s| s.reading.eq(bad)).count().await.is_err());
@@ -192,7 +207,6 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
                 .await?,
             (-3.75, None)
         );
-        let mut client = app.client();
         let filtered = client
             .get("/api/samples/?reading=1.25")
             .await?

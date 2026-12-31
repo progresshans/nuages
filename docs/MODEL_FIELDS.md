@@ -96,6 +96,7 @@ assert_eq!(total.to_string(), "24691357802469135780246912.000000000002");
 
 - 부호 있는 i128 단위로 1~38자리를 표현한다. 초과 자릿수·범위·음수 0을 거절한다. `checked_add`·`checked_sub`·`checked_mul_int`·`checked_mul`·`checked_sum`은 오류를 반환하며 곱셈에서 임의로 반올림하지 않는다.
 - 일반 열은 10의 P제곱을 더하고 P+1자리 숫자로 맞춘다. 이 표현은 음수와 양수의 순서를 보존하고 SQLite에서도 실수 변환을 피한다. `#[column(native)]`는 PostgreSQL과 MySQL에서 정확한 NUMERIC/DECIMAL 열을 사용한다. MySQL 네이티브 소수 자릿수는 30까지다. 기존 DB에 같은 정밀도·스케일의 열이 있으면 [명시적인 기본 타입 연결](../crates/nuages/src/data/migration/catalog/tests/native.rs)을 사용한다.
+- 모델 없이 금액을 입력받을 때는 `Form::new().field(Input::wide_decimal::<38, 12>("amount").non_negative())`를 쓴다. 사용자 정의 DTO의 필드에는 `WideDecimal<38, 12>`를 직접 지정한다. 같은 정밀도·소수 자릿수와 저장 방식을 쓰는 두 열의 관계는 `#[model(check(floor <= amount))]`처럼 DB 제약으로 선언할 수 있다.
 - [직접 조회와 입력](../crates/nuages/tests/storage/query_flow/physical.rs)에서 값 비교, 순서, NULL과 최솟값을 다룬다. 64비트 단위에 의존하는 기존 SQL 합계·평균과 식 연산은 WideDecimal에 노출하지 않는다. 고정 폭의 기존 열을 바꾸려면 별도 새 열과 검증된 데이터 변환을 사용한다.
 
 ## 부동소수점과 바이트

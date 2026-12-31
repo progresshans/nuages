@@ -133,6 +133,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         | Kind::Integer
                         | Kind::Bool
                         | Kind::Decimal { .. }
+                        | Kind::WideDecimal { .. }
+                        | Kind::Float
                         | Kind::Date
                         | Kind::LocalTime
                         | Kind::UtcDateTime
