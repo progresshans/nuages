@@ -117,7 +117,7 @@ impl Inventory {
         &mut self,
         scope: &str,
         name: &str,
-        control: Control,
+        control: &Control,
         required: bool,
         bounded: bool,
     ) {

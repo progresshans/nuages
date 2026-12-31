@@ -80,7 +80,10 @@ def plan(paths):
             filters += ("defaults::",)
         forms = module(src + "forms", src + "route/form_view",
                        src + "resource/bind", src + "resource/schema")
-        if module(src + "i18n", tests + "i18n"):
+        # Translation inventories borrow form and resource controls. Cover
+        # non-Copy choices in the very same storage binary as the form test.
+        if module(src + "i18n", tests + "i18n", src + "forms/control",
+                  src + "resource/schema", src + "data/file_path", tests + "forms/file_paths"):
             features.add("nuages/i18n")
             filters += ("i18n::",)
         if scalar or module(src + "dto", src + "spec/references", tests + "dto"):
@@ -213,6 +216,12 @@ def check_tools(paths):
                         or "auth::password::" not in by_target.get("nuages", ())
                         or "login::" not in by_target.get("storage", ())):
                     raise SystemExit(f"wrong password and session coverage for {path_set}")
+            controls = "crates/nuages/src/forms/control.rs"
+            checks, enabled = plan([controls])
+            if "nuages/i18n" not in enabled or not any(
+                    test == "storage" and "i18n::" in filters and "forms::" in filters
+                    for _, test, filters in checks):
+                raise SystemExit("form controls require the shared form and i18n harness")
             routes = [
                 ("crates/nuages-derive/src/queryset.rs", {"nuages-derive", "storage"}),
                 ("crates/nuages-cli/src/main.rs", {"new", "nuages-cli", "module"}),
