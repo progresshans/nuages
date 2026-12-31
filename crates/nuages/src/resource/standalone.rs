@@ -102,6 +102,8 @@ where
     }
 }
 
+mod screens;
+
 type Fields = Vec<&'static Field>;
 
 #[derive(Default)]
@@ -118,6 +120,7 @@ struct Options {
     read_only: bool,
     history_names: bool,
     page_size: Option<u32>,
+    pages: Vec<screens::Page>,
 }
 
 struct Entry {
@@ -333,6 +336,9 @@ where
         });
         if let Some(size) = options.page_size {
             resource.size = size;
+        }
+        for page in options.pages {
+            resource = page.attach(resource);
         }
         resource.install(registry)
     })
