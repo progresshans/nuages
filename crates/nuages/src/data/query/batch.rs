@@ -39,20 +39,21 @@ impl<M: Model> QuerySet<M> {
         Ok(results.items)
     }
 
-    // Select the exact same storage columns as a model read. Staff actions
-    // keep the raw rows private so typed value reads can use the model
-    // codecs without another query, or re-encoding dates and decimals.
-    pub(crate) async fn action_rows(
+    // The action supplies its own accumulator. A confirmation can fold
+    // rows into a digest without retaining the result set. Execution keeps
+    // the authorized raw rows for typed reads on the same connection.
+    pub(crate) async fn visit_action_rows(
         &self,
         conn: &mut Conn,
         keys: Option<&[M::Id]>,
         lock: bool,
-    ) -> Result<Vec<Row>> {
+        identity_only: bool,
+        mut visit: impl FnMut(Row) -> Result<()> + Send,
+    ) -> Result<()> {
         let dialect = conn.dialect();
         let key = Column::<M, M::Id>::__new(M::field("id")?);
         let ordered = self.clone().order_by_expr(key.asc());
         let width = ordered.key_capacity(dialect, 0)?;
-        let mut rows = Vec::new();
         let mut chunks = keys.map(|keys| keys.chunks(width));
         loop {
             let query;
@@ -63,16 +64,34 @@ impl<M: Model> QuerySet<M> {
             } else {
                 &ordered
             };
-            let mut sql = selected.rows(dialect, &[], None, None)?;
+            let fields = M::FIELDS
+                .iter()
+                .filter(|f| !identity_only || f.kind.is_key() || f.kind == Kind::Revision);
+            let mut sql = selected.select_rows(dialect, fields, &[], None, None)?;
             if lock {
                 sql.push(dialect.for_update());
             }
-            rows.extend(sql.fetch_all(&mut *conn).await?.into_iter().map(Row));
+            // Drain the current statement on a policy/decoding error.
+            // The driver can then return its connection to the pool just
+            // as it would after an ordinary materialized read.
+            let mut result = Ok(());
+            sql.stream(
+                conn,
+                |raw| Ok(Row(raw)),
+                |row| {
+                    if result.is_ok() {
+                        result = visit(row);
+                    }
+                    std::future::ready(Ok(()))
+                },
+            )
+            .await?;
+            result?;
             if chunks.is_none() {
                 break;
             }
         }
-        Ok(rows)
+        Ok(())
     }
 
     pub(in crate::data) async fn lock_many(

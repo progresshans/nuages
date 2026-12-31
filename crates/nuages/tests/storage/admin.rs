@@ -6,6 +6,7 @@ mod editorial;
 mod fields;
 mod functions;
 mod pages;
+mod preview;
 mod ranking;
 mod staff;
 mod standalone;
