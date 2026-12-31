@@ -834,7 +834,9 @@ impl Form {
                         // Likewise a nullable default can be cleared explicitly.
                         (v.is_null()
                             && !input.source.is_some_and(|(source, _)| {
-                                source.default.is_some() || source.literal_default.is_some()
+                                source.factory
+                                    || source.default.is_some()
+                                    || source.literal_default.is_some()
                             }))
                             || (v == "" && !f.allows_blank())
                             || v.as_array().is_some_and(Vec::is_empty)

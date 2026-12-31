@@ -467,6 +467,10 @@ impl Field {
         error
     }
 
+    pub(crate) fn generated_on_omission(&self) -> bool {
+        self.factory || matches!(self.literal_default, Some(LiteralDefault::Now))
+    }
+
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
         !self.nullable
