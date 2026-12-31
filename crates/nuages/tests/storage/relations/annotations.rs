@@ -305,6 +305,8 @@ struct Programme {
 struct FullSpeaker {
     #[source]
     speaker: Speaker,
+    // This result is intentionally rejected before decoding.
+    #[allow(dead_code)]
     #[count(owner.shows)]
     appearances: i64,
 }
@@ -313,6 +315,8 @@ struct FullSpeaker {
 struct Shadow {
     #[source]
     show: Show,
+    // Deliberate collision with a parent column.
+    #[allow(dead_code)]
     #[count(tickets)]
     name: i64,
 }
