@@ -112,6 +112,7 @@ impl DraftTable {
                 c.primary_key == Some(i + 1)
                     && !c.nullable
                     && c.issue.is_none()
+                    && matches!(c.scalar, Some("i64" | "String" | "bool"))
                     && !table.columns[c.position - 1].identity
             }),
         };
@@ -120,7 +121,7 @@ impl DraftTable {
                 DraftStatus::Skipped,
                 Some(issue(
                     "primary_key",
-                    "expected a non-null integer id or an ordered composite key with non-null scalar members",
+                    "expected a non-null integer id or ordered, non-null integer, text or boolean key members",
                 )),
             )
         } else if columns.iter().all(|c| c.issue.is_none()) {
