@@ -127,6 +127,20 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         }
         let mut forms = vec![];
         let mut more = false;
+        let embedded = r.standalone.as_ref().is_some_and(|owner| owner.inline_only);
+        // Pager links load the same authorized parent. A posted draft
+        // always keeps its submitted child ids and versions instead.
+        let number = if embedded
+            && draft.is_none()
+            && ctx
+                .query
+                .get("inline")
+                .is_some_and(|value| value == self.name)
+        {
+            ctx.page()?
+        } else {
+            1
+        };
         let mut allow_add = self.can_add(&actor);
         // A failed submission still needs its original slots to let the
         // editor correct or clear a draft. The command rechecks the link.
@@ -189,7 +203,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 r.default_order_inputs(false, &mut inputs);
                 let page = if let Some(rule) = inputs.row_rule::<M, Site>() {
                     let base = M::fields(Some(&actor));
-                    let window = crate::data::ListWindow::page(1, limit as u32)?;
+                    let window = crate::data::ListWindow::page(number, limit as u32)?;
                     query
                         .permitted_page(db, window, &[], |row| {
                             let access = base.with_row(row, Some(&actor), rule);
@@ -198,7 +212,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                         .await?
                         .map(|((row, _), ())| row)
                 } else {
-                    query.page_on(db, 1, limit as u32).await?
+                    query.page_on(db, number, limit as u32).await?
                 };
                 more = page.has_next;
                 page.items
@@ -270,7 +284,19 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 group["label"] = title.into();
             }
         }
-        if more && (admin || r.pages.is_some()) {
+        if embedded {
+            let link = |page: u32| {
+                let page = page.to_string();
+                let query = crate::web::encode([("inline", self.name), ("page", page.as_str())]);
+                format!("{}?{query}#inline-{}", ctx.path, self.name)
+            };
+            if number > 1 {
+                group["previous_url"] = link(number - 1).into();
+            }
+            if more && let Some(next) = number.checked_add(1) {
+                group["next_url"] = link(next).into();
+            }
+        } else if more && (admin || r.pages.is_some()) {
             let area = if admin { "admin" } else { "page" };
             group["more_url"] = r.link(ctx, area, "list", None)?.into();
         }
@@ -418,6 +444,14 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
+    fn parent_paging(&self) -> bool {
+        self.resource
+            .standalone
+            .as_ref()
+            .is_some_and(|owner| owner.inline_only)
+            && (self.writes.update || self.writes.delete)
+    }
+
     fn admin_only(&self) -> bool {
         self.admin_only
     }
@@ -480,7 +514,18 @@ impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
     ) -> FormFuture<'a, Result<Value>> {
         Box::pin(async move {
             match self.read(tx, ctx, parent, draft, issue, admin).await {
-                Err(Error::Forbidden | Error::NotFound) if draft.is_none() => Ok(Value::Null),
+                // A hidden child group should not prevent an ordinary
+                // parent edit. An explicit request for that group must
+                // still report the denial after a grant is revoked.
+                Err(Error::Forbidden | Error::NotFound)
+                    if draft.is_none()
+                        && !ctx
+                            .query
+                            .get("inline")
+                            .is_some_and(|value| value == self.name) =>
+                {
+                    Ok(Value::Null)
+                }
                 other => other,
             }
         })

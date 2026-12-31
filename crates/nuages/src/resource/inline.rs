@@ -123,6 +123,7 @@ pub(super) trait Group: Send + Sync {
     #[cfg(feature = "i18n")]
     fn resource_name(&self) -> &'static str;
     fn admin_only(&self) -> bool;
+    fn parent_paging(&self) -> bool;
     fn writes(&self) -> ChildWrites;
     fn contract(&self) -> crate::spec::Children;
     fn repeated(&self, repeated: &mut crate::forms::Repeated);
