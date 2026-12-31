@@ -1,7 +1,7 @@
 //! Custom presentations consume a scoped page. The application doesn't
 //! need to name the editor's internal row type or reconstruct user grants.
 use super::{Actor, AdminRegistration, EditorKey, Model, Resource, StaffRow};
-use crate::{Context, Page as Rows, Response, Result};
+use crate::{Context, Response, Result, data::Page as Rows};
 use serde_json::Value;
 use std::sync::Arc;
 
