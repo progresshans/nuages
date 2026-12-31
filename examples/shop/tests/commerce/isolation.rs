@@ -27,7 +27,7 @@ pub(super) async fn check(
     ));
     let foreign_org = tx
         .insert::<Organization>(vec![
-            Organization::SLUG.set("annex".into()),
+            Organization::SLUG.set("annex".parse()?),
             Organization::NAME.set("Annex".into()),
         ])
         .await?
@@ -53,10 +53,9 @@ pub(super) async fn check(
     assert!(matches!(tx.scope(foreign_org), Err(Error::Forbidden)));
     // The path uses the same typed links as catalog editing and projection.
     // Each step is scoped, including the link and tag with a repeated name.
+    let demo = "demo".parse::<Slug>()?;
     let stationery = Product::filter(|p| {
-        p.category.organization.slug.eq("demo")
-            & p.tags.name.eq("Stationery")
-            & p.tags.count().gte(2)
+        p.category.organization.slug.eq(demo) & p.tags.name.eq("Stationery") & p.tags.count().gte(2)
     });
     assert_eq!(
         assert_queries(1, tx.keys(&stationery)).await?,
@@ -134,7 +133,13 @@ pub(super) async fn check(
             assert_eq!(notebook.id, fixture.notebook);
             assert_eq!(notebook.organization.id, fixture.org);
             assert_eq!(
-                notebook.category.as_ref().unwrap().organization.slug,
+                notebook
+                    .category
+                    .as_ref()
+                    .unwrap()
+                    .organization
+                    .slug
+                    .as_str(),
                 "demo"
             );
             assert_eq!(

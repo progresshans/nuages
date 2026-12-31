@@ -7,6 +7,9 @@ mod guest;
 mod model_text;
 mod url;
 
+#[cfg(feature = "sqlite")]
+mod builtin;
+
 use nuages::prelude::*;
 use serde_json::{Value, json};
 

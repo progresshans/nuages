@@ -92,7 +92,7 @@ pub async fn seed(app: &Application, username: &str) -> Result<Seed> {
     let mut cmd = app.command(user).await?;
     let (org, _) = cmd
         .get_or_create(
-            [Organization::SLUG.set("demo".into())],
+            [Organization::SLUG.set("demo".parse()?)],
             [Organization::NAME.set("Demo Stationery".into())],
         )
         .await?;

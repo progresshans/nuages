@@ -10,6 +10,9 @@ type Check<T> = std::result::Result<T, &'static str>;
 pub enum TextFormat {
     Email,
     Slug,
+    UnicodeSlug,
+    Uuid,
+    IpAddr,
     /// Absolute HTTP(S) link with a host and no embedded credentials.
     Url,
     Choices(&'static [(&'static str, &'static str)]),
@@ -57,6 +60,22 @@ impl TextFormat {
     fn check(self, value: &str) -> Check<()> {
         match self {
             Self::Email if !crate::mail::valid_address(value) => Err("invalid_email"),
+            Self::Uuid if value.parse::<super::Uuid>().is_err() => Err("invalid_value"),
+            Self::IpAddr
+                if !value
+                    .parse::<super::IpAddr>()
+                    .is_ok_and(|ip| ip.to_string() == value) =>
+            {
+                Err("invalid_value")
+            }
+            Self::UnicodeSlug
+                if value.is_empty()
+                    || !value
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '-' || c == '_') =>
+            {
+                Err("invalid_value")
+            }
             Self::Slug if !crate::input::valid_slug(value) => Err("invalid_value"),
             Self::Url if !web_url(value) => Err("invalid_url"),
             Self::Choices(entries) if !entries.iter().any(|(key, _)| *key == value) => {

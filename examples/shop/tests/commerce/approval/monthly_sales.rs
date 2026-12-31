@@ -34,7 +34,7 @@ async fn boundaries(
     let mut tx = app.transaction().await?;
     let org = tx
         .insert(vec![
-            Organization::SLUG.set("monthly".into()),
+            Organization::SLUG.set("monthly".parse()?),
             Organization::NAME.set("Monthly".into()),
         ])
         .await?
