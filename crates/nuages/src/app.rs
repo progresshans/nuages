@@ -91,6 +91,7 @@ struct ModelPlan {
     protected: bool,
     staff_permissions: bool,
     explicit_model: Option<Registration>,
+    link_endpoints: Option<[(&'static str, TypeId); 2]>,
     reports: std::collections::BTreeSet<&'static str>,
     fields: &'static [Field],
     account_reference: fn(&str) -> Option<TypeId>,

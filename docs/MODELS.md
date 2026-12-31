@@ -1360,7 +1360,30 @@ DTO만 선언하면 자체 공개 스키마가 없는 저장 모델에서도 명
 
 #### 같은 다대다 관계 읽고 변경하기
 
-[Shop](../examples/shop/src/models.rs)은 상품과 태그를 잇는 두 필수 참조를 한 곳에서 지정한다. `ManyToMany`는 기존 중간 모델을 사용하며 새 테이블을 만들지 않는다. 정수와 UUID 참조는 각 모델의 키 타입으로 결정한다.
+상품과 태그처럼 두 대상의 연결만 필요한 경우 부모의 모델 선언에 관계 이름과 대상을 적는다.
+
+```rust
+#[derive(Model)]
+#[model(name = "shop.Product", table = "shop_product", many_to_many(tags = Tag))]
+struct Product {
+    id: Key<Self>,
+    name: String,
+}
+
+let app = App::new("Shop").model::<Product>().model::<Tag>();
+let products = Product::filter(|p| p.tags.name.eq("Paper"));
+Product::TAGS.edit(&mut tx, product_id)?.add(&tag_ids).await?;
+Product::TAGS.edit(&mut tx, product_id)?.replace(&new_ids).await?;
+Product::TAGS.reverse().edit(&mut tx, tag_id)?.remove(&[product_id]).await?;
+```
+
+양쪽 모델을 등록하면 `ProductTagsLink`가 함께 등록된다. `App`과 `Migrations`에서 같은 스키마를 생성한다. 이 예에서는 `shop_product_tags` 테이블에 정수 기본 키, 두 필수 참조 `source_id`와 `target_id`, 쌍의 고유 제약과 역방향 색인을 둔다. 정수와 UUID 참조는 각 대상의 저장 타입과 일치한다. 같은 모델로 향하는 `many_to_many(related = Self)`도 방향을 유지한다. 한 방향을 추가해도 반대 방향이 자동으로 생기지 않는다.
+
+- 범위가 없는 모델에서는 한쪽을 삭제하면 연결 행만 함께 삭제한다. 캐시를 사용하는 보고서는 양쪽 모델과 연결 모델을 모두 무효화 대상으로 등록한다. 조직별 모델은 부모의 조직 열을 포함한 고유 제약·색인과 복합 외래키를 사용하며, 연결이 있는 동안 삭제를 제한한다.
+- 양쪽 모델에 모두 직접 접근할 수 있을 때만 자동 연결 모델을 직접 조회하고 편집할 수 있다. 연결 자체에 감사나 정책이 필요하거나 수량·상태 등 별도 속성이 있으면 중간 모델을 직접 선언한다.
+- 기존 테이블을 채택할 때는 이름과 열의 순서, 키, 고유 제약, 색인과 삭제 정책까지 비교한다. [Shop](../examples/shop/src/models.rs)은 `many_to_many(tags = Tag, link = ProductTag, table = "shop_product_tag", from = product, to = tag)`로 기존 `shop.ProductTag`와 `product_id`, `tag_id`를 그대로 쓴다. [이전 검사](../examples/shop/tests/commerce/upgrade.rs)는 변경 전 연결 키와 조직·태그가 일치하는지 확인한다.
+
+직접 만든 중간 모델과 핸들을 쓰는 경우에는 `many_to_many(tags = Tag, through = Product::TAGS)`로 기존 관계를 연결한다. 이 선언은 새 테이블을 추가하지 않는다.
 
 ```rust
 use nuages::data::ManyToMany;

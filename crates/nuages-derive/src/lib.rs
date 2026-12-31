@@ -2,6 +2,7 @@
 mod annotations;
 mod check;
 mod choices;
+mod links;
 mod load;
 mod named;
 mod ordering;
@@ -544,6 +545,10 @@ impl Column {
 }
 
 fn expand(input: DeriveInput) -> Result<Tokens> {
+    expand_model(input, None)
+}
+
+fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result<Tokens> {
     let model = &input.ident;
     let vis = &input.vis;
     if !input.generics.params.is_empty() {
@@ -692,7 +697,10 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             "expected a nonempty ASCII table identifier",
         ));
     }
-    let rt = runtime(path)?;
+    let rt = match link {
+        Some(link) => link.rt.clone(),
+        None => runtime(path)?,
+    };
     let mut descriptors = Vec::new();
     let mut editor_fields = Vec::new();
     let mut account_refs = Vec::new();
@@ -865,6 +873,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 const _: () = assert!(matches!(#store::KIND, #expected), "default must match the column type");
             });
         }
+        let native = link.map_or_else(|| quote!(#native), |link| link.native(ident));
         let has_min = min.is_some();
         let has_relation = !related.is_empty() || from_actor || on_delete.is_some();
         let set_null = on_delete.as_ref().is_some_and(|id| id == "SetNull");
@@ -967,6 +976,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             return Err(first);
         }
     }
+    let (link_models, link_entries) =
+        paths.links(&rt, model, vis, &name, &table, scope.as_ref())?;
     let scope = scope.map_or(quote!(None), |name| quote!(Some(stringify!(#name))));
     let unique = unique.iter().map(|names| quote!(&[#(#names),*]));
     let indexes = indexes.iter().map(|names| quote!(&[#(#names),*]));
@@ -990,6 +1001,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         quote!(stringify!(#ident) => Some((::core::any::TypeId::of::<#ty>(), |row| &row.#ident)))
     });
     Ok(quote! {
+        #link_models
         #(#checks)*
         impl #rt::Entity for #model {
             const KEY_KIND:#rt::Kind= <#id_type as #rt::Store>::KIND;
@@ -1012,6 +1024,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const SCOPE: Option<&'static str> = #scope;
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
+            #link_entries
             #default_order
             #model_checks
             #partial_keys

@@ -55,7 +55,8 @@ pub struct Tag {
 #[derive(Model)]
 #[model(name = "shop.Product", table = "shop_product", scope = organization,
         unique(organization, code), index(organization, category),
-        many_to_many(tags = Tag, through = Product::TAGS))]
+        many_to_many(tags = Tag, link = ProductTag, table = "shop_product_tag",
+                     from = product, to = tag))]
 pub struct Product {
     pub id: Key<Product>,
     #[column(on_delete = Restrict)]
@@ -71,24 +72,6 @@ pub struct Product {
     pub price_minor: i64,
     #[column(min = 0)]
     pub stock: i64,
-}
-
-#[derive(Model)]
-#[model(name = "shop.ProductTag", table = "shop_product_tag", scope = organization,
-        unique(organization, product, tag), index(organization, tag))]
-pub struct ProductTag {
-    pub id: Key<ProductTag>,
-    #[column(on_delete = Restrict)]
-    pub organization: Ref<Organization>,
-    #[column(on_delete = Restrict)]
-    pub product: Ref<Product>,
-    #[column(on_delete = Restrict)]
-    pub tag: Ref<Tag>,
-}
-
-impl Product {
-    pub const TAGS: nuages::data::ManyToMany<Product, ProductTag, Tag> =
-        nuages::data::ManyToMany::new(ProductTag::PRODUCT, ProductTag::TAG);
 }
 
 #[derive(Model)]
@@ -148,7 +131,6 @@ pub fn register(app: App) -> App {
         .model::<Category>()
         .model::<Tag>()
         .model::<Product>()
-        .model::<ProductTag>()
         .model::<Purchase>()
         .model::<Line>()
 }
