@@ -49,6 +49,7 @@ site.register::<Book>()
     .at("/desk/books/")
     .label("도서")
     .group("도서관")
+    .field(Book::TITLE, FieldOptions::new().trim())
     .list(|b| (b.id, b.title))
     .search(|b| b.title)
     .sortable(|b| b.title)
@@ -56,6 +57,10 @@ site.register::<Book>()
 ```
 
 `.filter_by(...)`로 정확히 일치하는 값을 고를 수 있다. `.read_only()`는 직원에게 변경 권한이 있어도 해당 등록의 쓰기를 닫는다. 목록·검색·정렬·필터에 비공개 열을 지정하면 앱 구성 시 오류를 낸다.
+
+`.field(...)`는 참조가 아닌 열에 기존 `Schema::field`의 설정을 적용한다. 위 예에서는 직원이 제출한 제목의 양쪽 공백을 제거한다. 공백만 입력하면 필수 제목이 비어 저장되지 않는다. 기존 데이터나 다른 API의 입력 규칙은 바꾸지 않는다. 같은 열의 설정은 하나의 `FieldOptions`에 묶는다.
+
+`.list(...)`의 선택은 목록과 상세, 이력에 표시할 열 이름에 적용한다. 목록에서 뺀 열도 모델이 편집을 허용하면 폼에 나타날 수 있다. 입력 자체를 막으려면 모델의 쓰기 방향을 제한하거나 편집기에서 `FieldOptions::read_only()`를 지정한다. 생성에 반드시 필요한 열을 폼에서 임의로 생략할 수 없다.
 
 버전 열이 있는 모델은 목록에서 여러 행을 함께 수정할 수 있다.
 

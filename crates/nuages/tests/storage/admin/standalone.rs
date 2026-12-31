@@ -253,6 +253,19 @@ fn an_independent_editor_cannot_bypass_a_protected_mount_or_expose_a_private_col
         app().admin(|site| {
             site.register::<Title>().list(|t| t.editor_secret);
         }),
+        app().admin(|site| {
+            site.register::<Title>()
+                .field(Title::EDITOR_SECRET, FieldOptions::new().trim());
+        }),
+        app().admin(|site| {
+            site.register::<Title>()
+                .field(Title::TEXT, FieldOptions::new().max_len(33));
+        }),
+        app().admin(|site| {
+            site.register::<Title>()
+                .field(Title::TEXT, FieldOptions::new().trim())
+                .field(Title::TEXT, FieldOptions::new().label("Title"));
+        }),
     ] {
         assert!(matches!(
             declaration.project(root.path()),

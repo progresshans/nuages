@@ -4,6 +4,7 @@ use nuages::prelude::*;
 
 pub(super) fn register(site: &mut AdminSite) {
     site.register::<Author>()
+        .field(Author::NAME, FieldOptions::new().trim())
         .list(|a| (a.id, a.name))
         .search(|a| a.name)
         .order_by(|a| a.name.asc())
