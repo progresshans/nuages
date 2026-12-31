@@ -64,6 +64,8 @@ let app = App::new("Manuals")
 | `POST /articles/{id}/cover/` | HTML 업로드 폼이 multipart로 `file`, `version`, `csrf`를 보낸다. 성공하면 글 상세로 303 이동한다. |
 | `POST /articles/{id}/cover/delete/` | HTML 삭제 폼은 `version`과 `csrf`만 URL 인코딩해 보낸다. 성공하면 글 상세로 303 이동한다. |
 
+[직원 화면](ADMIN.md#직원-전용-파일과-표지-관리)은 관리자의 기본 경로 아래에 별도 업로드·해제·미리보기 주소를 만든다. 직원 전용 등록은 공개 이미지 URL이나 API 명세를 추가하지 않는다.
+
 표의 이미지 주소는 화면 경로를 등록한 Board 기준이다. 화면 경로를 선언하지 않으면 바이너리 조회 주소도 API 기본 경로 아래에 만든다. 클라이언트는 경로를 조립하지 않고 응답의 `display_url`과 `thumbnail_url`을 사용한다. 메타데이터의 `id`는 글 ID와 별개로 발급한 32자리 16진수 문자열이고, `version`은 글의 현재 버전이다.
 
 본문 저장과 첨부는 별도 명령이다. 일반 글 PATCH에 파일·저장 키·임의 URL을 섞어 보낼 수 없다. 작성자가 버전 2인 초안에 이미지를 붙이면 버전이 3이 된다. 버전 2로 다시 교체하면 편집 권한이 있는 동안은 409다. 편집자가 글을 승인한 뒤에는 독자가 현재 이미지를 볼 수 있고, 게시 권한이 없는 작성자의 교체는 403이 된다. 교체·연결 해제·글 삭제 후 이전 파일 URL은 404다. [Board 권한](SECURITY.md)과 [첨부 명령](../crates/nuages/src/resource/covers.rs)을 함께 적용한다.
@@ -122,7 +124,7 @@ let app = App::new("Manuals")
 
 ## P13 파일과 외부 저장소
 
-`files`를 켜고 버전 필드와 쓰기 API가 있는 리소스에 [첨부 항목](../crates/nuages/src/attachments.rs)을 등록한다. 처음 등록하면 `migrations make`와 `migrations apply`로 `attachments` 모듈을 설치한다. `images`는 별도로 선택할 수 있다.
+`files`를 켜고 버전 필드가 있으며 쓰기를 허용하는 리소스에 [첨부 항목](../crates/nuages/src/attachments.rs)을 등록한다. 처음 등록하면 `migrations make`와 `migrations apply`로 `attachments` 모듈을 설치한다. `images`는 별도로 선택할 수 있다.
 
 ```rust
 let events = Resource::<Event>::new()

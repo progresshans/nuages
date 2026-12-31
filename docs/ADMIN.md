@@ -66,6 +66,23 @@ let app = app.admin(catalog)
 
 `.list`, `.search`, `.filter_by`, `.sortable`, `.order_by`, `.page_size`, `.list_edit`, `.page_for`, `.at`, `.read_only`는 양쪽 등록이 공유한다. 일반 편집기의 `.field`와 `.related`는 모델에서 추론한 화면을 조정한다. 보호된 화면의 입력 규칙과 관계 선택기는 기존 리소스에서 지정한다. [등록 순서와 정책 검사](../crates/nuages/tests/storage/admin/bindings.rs)
 
+### 직원 전용 파일과 표지 관리
+
+[파일·이미지 필드](FILES.md#모델에서-파일과-이미지를-선언하기)를 가진 버전 모델에는 기존 정책을 사용하는 직원 화면을 등록한다. 아래 예는 `Manual`에 선언한 필드를 `/staff/manuals/` 아래에서만 사용한다.
+
+```rust
+const MANUALS: ResourceHandle<Manual> = ResourceHandle::new("desk.manuals");
+
+let app = App::new("Manuals")
+    .accounts(Accounts::username())
+    .admin_site("/staff/")
+    .admin(|admin| { admin.resource(MANUALS); })
+    .file_storage(FileStorage::local())
+    .mount(MANUALS.builder().model_media());
+```
+
+상세·수정 화면에는 허용된 문서와 대표 이미지의 축소본을 보여 준다. 소유 행을 먼저 저장하고 파일을 별도의 폼으로 올리면, 버전과 권한을 다시 검사한 뒤 상세로 돌아간다. 공개 HTML이나 JSON 경로를 따로 등록하지 않아도 된다. 직원의 파일 링크는 직원 경로를 사용하고 내려받을 때도 현재 관리자 접근 권한과 행·첨부별 공개 범위를 검사한다. 교체와 삭제에는 관리 권한과 해당 행의 편집 권한이 추가로 필요하다. [직원 전용 등록과 권한 검사](../crates/nuages/tests/storage/attachments/staff.rs)
+
 ### 목록 조정
 
 ```rust

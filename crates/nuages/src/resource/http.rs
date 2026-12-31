@@ -297,16 +297,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         #[cfg(feature = "images")]
         if let Some(options) = &self.image {
-            for (name, path, method, format, body, spec, handler) in self.cover_routes(options) {
-                let route = attach("", format, false);
-                registry.endpoints.push(route(
-                    method,
-                    &path,
-                    name,
-                    body,
-                    spec,
-                    View::Cover(handler),
-                ));
+            for admin in [false, true] {
+                for (name, path, method, format, body, spec, handler) in
+                    self.cover_routes(options, admin)
+                {
+                    let route = attach("", format, admin);
+                    registry.endpoints.push(route(
+                        method,
+                        &path,
+                        name,
+                        body,
+                        spec,
+                        View::Cover(handler),
+                    ));
+                }
             }
         }
         Ok(())
@@ -381,7 +385,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             #[cfg(feature = "images")]
             View::Cover(route) => {
-                self.cover_command(ctx, route, id.ok_or(Error::NotFound)?)
+                self.cover_command(ctx, route, id.ok_or(Error::NotFound)?, admin)
                     .await
             }
             _ => {
@@ -630,9 +634,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             out["links"]["edit"] = self
                 .link(ctx, if admin { "admin" } else { "page" }, "edit", id)?
                 .into();
-            if self.has_cover() && self.pages.is_some() {
-                out["links"]["cover"] = self.link(ctx, "page", "cover", id)?.into();
-                out["links"]["cover_delete"] = self.link(ctx, "page", "cover_delete", id)?.into();
+            if self.has_cover() && (admin || self.pages.is_some()) {
+                let area = if admin { "admin" } else { "page" };
+                out["links"]["cover"] = self.link(ctx, area, "cover", id)?.into();
+                out["links"]["cover_delete"] = self.link(ctx, area, "cover_delete", id)?.into();
             }
         }
         if (admin || self.pages.is_some()) && model.allows(actor, Action::Delete) {
@@ -668,10 +673,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .current(&mut *db, M::TABLE, item.row.id().object_id())
                 .await?
         {
-            layout["media"]["cover"] =
-                self.cover_metadata(ctx, item.row.id().object_id(), &file, item.row.revision())?;
+            layout["media"]["cover"] = self.cover_metadata(
+                ctx,
+                item.row.id().object_id(),
+                &file,
+                item.row.revision(),
+                admin,
+            )?;
         }
-        #[cfg(not(feature = "images"))]
+        #[cfg(feature = "files")]
+        if admin && !self.attachments.is_empty() {
+            layout["attachments"] = self.file_controls(ctx, db, &item.row, true).await?;
+        }
+        #[cfg(not(any(feature = "images", feature = "files")))]
         let _ = db;
         Ok(())
     }
@@ -818,7 +832,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .await?;
         #[cfg(feature = "files")]
         if with_files {
-            layout["attachments"] = self.file_controls(ctx, db, &row.row).await?;
+            layout["attachments"] = self.file_controls(ctx, db, &row.row, false).await?;
         }
         drop(read);
         ctx.render(self.detail, layout, 200)
@@ -913,8 +927,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let mut row = self.present_row(ctx, &item, admin, &columns)?;
             #[cfg(feature = "images")]
             if let Some(file) = covers.get(&item.row.id().object_id()) {
-                row["media"]["cover"] =
-                    self.cover_metadata(ctx, item.row.id().object_id(), file, item.row.revision())?;
+                row["media"]["cover"] = self.cover_metadata(
+                    ctx,
+                    item.row.id().object_id(),
+                    file,
+                    item.row.revision(),
+                    admin,
+                )?;
             }
             if admin && self.has_pickers() {
                 row["links"]["pickers"] =
