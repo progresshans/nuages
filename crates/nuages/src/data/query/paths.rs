@@ -1,15 +1,16 @@
 //! Typed paths never read or retain a model instance. Only following a field
 //! instantiates another selector set, even across cycles and self-references.
-//! A terminal comparison folds the selected edges into the ordinary predicate
-//! tree, keeping every intermediate model visible to the storage authorizer.
+//! Bare comparisons keep their full path until SQL compilation, when one
+//! filter can bind multiple predicates to the same related row.
 use super::{
     Column, Compare, Entity, Expr, Field, Filter, Key, ManyToMany, Marker, Model, Ordered, Ref,
-    Relation, Restriction, Scope, Store, UuidKey, UuidRef, change, relations, restriction,
+    Relation, Restriction, Scalar, Scope, Store, UuidKey, UuidRef, change, relations, restriction,
     subqueries::Link,
 };
 use crate::{Result, data::HasColumns};
 use std::{any::TypeId, marker::PhantomData, ops::Deref, sync::Arc};
 
+pub(super) mod filters;
 mod joins;
 pub(in crate::data) use joins::ScalarJoins;
 mod order;
@@ -31,6 +32,8 @@ pub struct Edge {
     pub(crate) table: &'static str,
     pub(crate) via: &'static Field,
     pub(crate) forward: bool,
+    // Two different collections may start at the same through-table FK.
+    declaration: usize,
     pub(crate) validate: fn(&'static Field) -> Result<()>,
     pub(crate) read: fn(&'static Field) -> Result<()>,
     pub(in crate::data) restriction: fn(Option<Scope>) -> Result<Restriction>,
@@ -61,6 +64,7 @@ impl Edge {
             table: M::TABLE,
             via,
             forward,
+            declaration: 0,
             validate,
             read: change::readable::<M>,
             restriction: restriction::<M>,
@@ -95,11 +99,14 @@ pub trait Path: sealed::Path + 'static {
 fn wrap<P: Path>(child: Filter<P::Target>) -> Filter<P::Root> {
     let mut edges = Vec::new();
     P::edges(&mut edges);
-    let expr = edges
-        .into_iter()
-        .rev()
-        .fold(child.0, |expr, edge| edge.wrap(expr, None));
-    Filter(expr, PhantomData)
+    if edges.is_empty() {
+        Filter(child.0, PhantomData)
+    } else {
+        Filter::new(Expr::Path {
+            edges,
+            test: child.0,
+        })
+    }
 }
 
 #[doc(hidden)]
@@ -194,12 +201,39 @@ impl<P: Path, T: Store, const I: usize> FieldPath<P, T, I> {
         )
     }
 }
-impl<P: Path, T, const I: usize> FieldPath<P, Option<T>, I> {
+// A required leaf can still be absent after an optional hop. This also
+// includes a path through a collection with no matching row.
+#[doc(hidden)]
+pub trait Nullable<T>: Path {}
+impl<M: Model, T> Nullable<Option<T>> for Root<M> {}
+impl<P: Path, M: Model, T, const I: usize> Nullable<T> for Collection<P, M, I> where Self: Path {}
+macro_rules! nullable_path {
+    ($reference:ident) => {
+        impl<P: Nullable<T>, M: Model, T, const I: usize> Nullable<T>
+            for FieldPath<P, $reference<M>, I>
+        where
+            Self: Path,
+        {
+        }
+        impl<P: Path, M: Model, T, const I: usize> Nullable<T>
+            for FieldPath<P, Option<$reference<M>>, I>
+        where
+            Self: Path,
+        {
+        }
+    };
+}
+nullable_path!(Ref);
+nullable_path!(UuidRef);
+
+impl<P: Nullable<T>, T, const I: usize> FieldPath<P, T, I> {
+    /// Match either an absent relationship or a NULL terminal field.
     pub fn is_null(self) -> Filter<P::Root> {
-        wrap::<P>(self.0.is_null())
+        wrap::<P>(Filter::new(Expr::Eq(self.0.field(), Scalar::Null)))
     }
+    /// Require the complete path to exist and the field to be non-NULL.
     pub fn is_not_null(self) -> Filter<P::Root> {
-        wrap::<P>(self.0.is_not_null())
+        wrap::<P>(!Filter::new(Expr::Eq(self.0.field(), Scalar::Null)))
     }
 }
 macro_rules! belongs_to {
@@ -327,8 +361,9 @@ impl<M: Model, T: Model> CollectionLink<M, T> {
     }
 }
 
-/// One reverse or many-to-many declaration. Separate comparisons can match
-/// different rows. Group conditions in `any` to require a single matching row.
+/// One reverse or many-to-many declaration. Within one filter, comparisons
+/// on the same path bind one child. Separate filters or explicit `any` calls
+/// can match different children.
 pub struct Collection<P, T, const I: usize>(Marker<(P, T)>);
 impl<P, T, const I: usize> Copy for Collection<P, T, I> {}
 impl<P, T, const I: usize> Clone for Collection<P, T, I> {
@@ -352,7 +387,10 @@ where
     fn edges(out: &mut Vec<Edge>) {
         P::edges(out);
         let link = P::Target::relation();
-        out.push(link.reverse);
+        out.push(Edge {
+            declaration: I,
+            ..link.reverse
+        });
         out.extend(link.through);
     }
 }

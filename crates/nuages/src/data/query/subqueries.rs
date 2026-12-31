@@ -163,13 +163,17 @@ impl Expr {
     // model. In a resource's trusted visibility rule there is no storage
     // transaction to authorize arbitrary source models. Keep the existing
     // explicit relation scopes there, and reject general storage selections.
-    fn check_subquery(&self, read: Option<Reader>) -> Result<()> {
+    pub(super) fn check_subquery(&self, read: Option<Reader>) -> Result<()> {
         match self {
             Self::And(a, b) | Self::Or(a, b) => {
                 a.check_subquery(read)?;
                 b.check_subquery(read)
             }
             Self::Not(expr) | Self::Exclude(expr) => expr.check_subquery(read),
+            Self::Filters(terms) => terms.iter().try_for_each(|term| term.check_subquery(read)),
+            // Path compilation checks the actual target and each intermediate
+            // reference. A trusted resource scope has no such storage grants.
+            Self::Path { .. } => read.map(|_| ()).ok_or(Error::Forbidden),
             Self::Related {
                 link, predicate, ..
             } => match &link.kind {

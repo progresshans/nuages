@@ -77,11 +77,24 @@ impl Edge {
         parent: usize,
         level: usize,
     ) -> Result<()> {
-        sql.push(format!(
-            " LEFT JOIN {} AS q{level} ON q{level}.id = q{parent}.{}",
-            ident(self.table),
-            ident(self.via.column),
-        ));
+        sql.push(format!(" LEFT JOIN {} AS q{level} ON ", ident(self.table)));
+        self.link(sql, dialect, organization, parent, level)
+    }
+
+    pub(super) fn link(
+        self,
+        sql: &mut Statement,
+        dialect: Dialect,
+        organization: Option<Scope>,
+        parent: usize,
+        level: usize,
+    ) -> Result<()> {
+        let column = ident(self.via.column);
+        if self.forward {
+            sql.push(format!("q{level}.id = q{parent}.{column}"));
+        } else {
+            sql.push(format!("q{level}.{column} = q{parent}.id"));
+        }
         // The target scope stays in ON. In WHERE it would remove
         // parents with an absent or out-of-scope reference.
         self.restrict(sql, dialect, organization, level)

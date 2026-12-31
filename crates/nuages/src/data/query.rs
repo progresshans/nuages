@@ -369,8 +369,14 @@ enum Expr {
     Computed(Box<change::Comparison>),
     And(Arc<Expr>, Arc<Expr>),
     Or(Arc<Expr>, Arc<Expr>),
+    // Each item is a separate filter call when a QuerySet becomes a subquery.
+    Filters(Vec<Arc<Expr>>),
     Not(Arc<Expr>),
     Exclude(Arc<Expr>),
+    Path {
+        edges: Vec<paths::Edge>,
+        test: Arc<Expr>,
+    },
     Related {
         model: TypeId,
         table: &'static str,
@@ -391,7 +397,8 @@ impl Expr {
                 b.visit_local(field)
             }
             Self::Not(inner) | Self::Exclude(inner) => inner.visit_local(field),
-            Self::Related { .. } => Err(Error::Forbidden),
+            Self::Filters(terms) => terms.iter().try_for_each(|term| term.visit_local(field)),
+            Self::Related { .. } | Self::Path { .. } => Err(Error::Forbidden),
             Self::Computed(test) => test.visit_local(field),
             Self::Compare(left, _, Operand::Column(right)) => {
                 field(left)?;
@@ -713,6 +720,11 @@ impl<M: Entity> QuerySet<M> {
     fn all_relations(&self, permits: impl Fn(TypeId, &str) -> bool) -> bool {
         fn allowed(expr: &Expr, permits: &impl Fn(TypeId, &str) -> bool) -> bool {
             match expr {
+                Expr::Path { edges, test } => {
+                    edges.iter().all(|edge| permits(edge.model, edge.table))
+                        && allowed(test, permits)
+                }
+                Expr::Filters(terms) => terms.iter().all(|term| allowed(term, permits)),
                 Expr::Related {
                     model,
                     table,
@@ -1036,14 +1048,16 @@ fn predicate(
             };
             sql.push(",").push_bind(value.as_str()).push(") > 0");
         }
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            predicate(sql, dialect, organization, a, level)?;
-            sql.push(if matches!(expr, Expr::And(..)) {
-                " AND "
-            } else {
-                " OR "
-            });
-            predicate(sql, dialect, organization, b, level)?;
+        Expr::And(..) | Expr::Or(..) | Expr::Path { .. } => {
+            paths::filters::render(sql, dialect, organization, expr, level)?;
+        }
+        Expr::Filters(terms) => {
+            for (index, term) in terms.iter().enumerate() {
+                if index != 0 {
+                    sql.push(" AND ");
+                }
+                predicate(sql, dialect, organization, term, level)?;
+            }
         }
         Expr::Not(child) => {
             sql.push("NOT ");

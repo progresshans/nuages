@@ -65,6 +65,9 @@ pub(super) async fn check(
     let sellers =
         Organization::filter(|o| o.products.any(|p| p.category.is_null() & p.tags.exists()));
     assert_eq!(assert_queries(1, tx.keys(&sellers)).await?, [fixture.org]);
+    let both =
+        Product::filter(|p| p.tags.name.eq("Stationery")).filter(|p| p.tags.name.eq("Paper"));
+    assert_eq!(assert_queries(1, tx.keys(&both)).await?, [fixture.notebook]);
     let broad = QuerySet::new(Product::ID.eq(outside.id).or(Filter::all()));
     assert_eq!(tx.count(&broad).await?, 2);
     assert!(matches!(
@@ -209,6 +212,29 @@ pub(super) async fn check(
         .await?
         .expect_status(404);
     app.client().get(&products).await?.expect_status(401);
+
+    // Two different labels cannot jointly match one phrase. Even when
+    // the category is absent the result stays inside the buyer's scope.
+    use shop_app::catalog::search_tag;
+    let split = search_tag(
+        app.snapshot_for(fixture.buyer).await?,
+        fixture.org,
+        "station paper",
+        false,
+        1,
+    )
+    .await?;
+    assert!(split.items.is_empty());
+    let uncategorized = search_tag(
+        app.snapshot_for(fixture.buyer).await?,
+        fixture.org,
+        "sta ery",
+        true,
+        1,
+    )
+    .await?;
+    assert_eq!(uncategorized.items.len(), 1);
+    assert_eq!(uncategorized.items[0].id, fixture.pen);
 
     let mut tx = fixture.tx(app).await?;
     // One more than a page, with two tag links on the first product.
