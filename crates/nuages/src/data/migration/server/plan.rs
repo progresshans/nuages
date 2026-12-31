@@ -913,6 +913,13 @@ pub(super) fn column_definition(
             "BIGINT".into()
         }
         Kind::Ref => "BIGINT".into(),
+        Kind::Binary if mysql => "LONGBLOB".into(),
+        Kind::Binary => "BYTEA".into(),
+        Kind::Float if mysql => "DOUBLE".into(),
+        Kind::Float => {
+            checks.push(format!("{name} BETWEEN '-1.7976931348623157e308'::float8 AND '1.7976931348623157e308'::float8"));
+            "DOUBLE PRECISION".into()
+        }
         Kind::Document if c.native && mysql => "JSON".into(),
         Kind::Document if c.native => "JSONB".into(),
         // Keep the document text. Native JSON columns can normalize numbers

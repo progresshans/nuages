@@ -40,6 +40,7 @@ fn type_name(name: &str, taken: &mut BTreeSet<String>) -> String {
                 | "Ok"
                 | "Err"
                 | "String"
+                | "Binary"
                 | "Vec"
                 | "Default"
                 | "Result"

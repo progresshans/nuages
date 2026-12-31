@@ -23,6 +23,7 @@ mod current;
 #[cfg(feature = "html")]
 #[path = "permissions.rs"]
 mod permissions;
+mod physical;
 mod unique;
 
 // An unoptimized build can reserve space for every scenario's future
@@ -47,6 +48,7 @@ fn run(url: Option<String>) -> Result<()> {
     let with_slots = |published, masks, slots| {
         let app = App::new("Sessions").accounts(Accounts::username());
         let app = automatic::register(app);
+        let app = physical::register(app);
         let app = bounds::register(app, published);
         let app = comparisons::register(app);
         let app = composite::register(app, slots);
@@ -125,6 +127,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| through::exercise(&app))?;
     steps.run(|| unique::exercise(&app))?;
     steps.run(|| automatic::exercise(&app))?;
+    steps.run(|| physical::exercise(&app))?;
     steps.run(|| current::exercise(&app))?;
     let (offers, memos) = steps.run(|| listing::exercise(&app))?;
     steps.run(|| nested_reads::exercise(&app, &directory))?;

@@ -100,7 +100,7 @@ pub(super) fn marker(
         }
     }
     let has_check = match column.kind {
-        Kind::Ref | Kind::UuidRef | Kind::Document => false,
+        Kind::Ref | Kind::UuidRef | Kind::Document | Kind::Binary | Kind::Float => false,
         Kind::Integer => column.min.is_some(),
         _ => true,
     };
