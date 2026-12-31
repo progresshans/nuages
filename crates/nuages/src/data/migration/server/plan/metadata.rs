@@ -43,7 +43,15 @@ pub(in crate::data::migration::server) fn preserve_marker(
     Ok(())
 }
 
-pub(super) fn comment(steps: &mut Vec<Step>, dialect: Dialect, table: &Table, column: &Column) {
+/// Called by every path that creates a column. Existing columns may
+/// additionally need to *remove* a comment, handled by change() below.
+pub(super) fn created(steps: &mut Vec<Step>, dialect: Dialect, table: &Table, column: &Column) {
+    if column.db_comment.is_some() {
+        comment(steps, dialect, table, column);
+    }
+}
+
+fn comment(steps: &mut Vec<Step>, dialect: Dialect, table: &Table, column: &Column) {
     if dialect == Dialect::Postgres {
         let literal = column.db_comment.as_ref().map_or_else(
             || "NULL".to_owned(),
@@ -188,6 +196,66 @@ mod tests {
         title: String,
         #[column(db_comment = "Title's older label")]
         previous: Option<String>,
+    }
+
+    #[test]
+    fn required_destinations_receive_comments_after_fill_and_copy() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "meta.Price", table = "meta_price")]
+        struct Price {
+            id: Key<Self>,
+            amount: i64,
+        }
+        #[derive(Model)]
+        #[model(name = "meta.Price", table = "meta_price")]
+        struct Filled {
+            id: Key<Self>,
+            amount: i64,
+            #[column(db_comment = "Display currency")]
+            currency: String,
+            #[column(db_comment = "Quantity sold")]
+            quantity: i64,
+            #[column(db_comment = "Audited price")]
+            verified: bool,
+            #[column(db_comment = "Previous amount")]
+            previous: i64,
+        }
+
+        let root = tempfile::tempdir()?;
+        Migrations::new(root.path()).model::<Price>().make()?;
+        let filled = Migrations::new(root.path()).model::<Filled>();
+        filled.make_with(&[
+            Upgrade::fill::<Filled>("currency", "EUR"),
+            Upgrade::fill_integer::<Filled>("quantity", 1),
+            Upgrade::fill_bool::<Filled>("verified", false),
+            Upgrade::copy::<Filled>("amount", "previous"),
+        ])?;
+        let pg = Plan::compile(filled.ready()?, Dialect::Postgres)?;
+        let sql = &pg.batches[1].steps;
+        for (column, comment) in [
+            ("currency", "Display currency"),
+            ("quantity", "Quantity sold"),
+            ("verified", "Audited price"),
+            ("previous", "Previous amount"),
+        ] {
+            let add = sql
+                .iter()
+                .position(|s| s.sql.contains(&format!("ADD COLUMN \"{column}\"")))
+                .unwrap();
+            let annotate = sql
+                .iter()
+                .position(|s| {
+                    s.sql.contains(&format!(
+                        "COMMENT ON COLUMN \"meta_price\".\"{column}\" IS E'{comment}'"
+                    ))
+                })
+                .unwrap();
+            assert!(annotate > add);
+        }
+        assert!(
+            matches!(Plan::compile(filled.ready()?,Dialect::MySql),Err(Error::Schema(message)) if message.contains("DDL recovery"))
+        );
+        Ok(())
     }
 
     #[test]

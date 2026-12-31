@@ -433,8 +433,8 @@ impl Plan {
                         );
                         let checks = t.checks.iter().map(|c| c.name(t)).collect();
                         steps.push(Step::new(dialect, &t.name, Target::Table(checks), &sql, ""));
-                        for column in t.columns.iter().filter(|c| c.db_comment.is_some()) {
-                            metadata::comment(&mut steps, dialect, t, column);
+                        for column in &t.columns {
+                            metadata::created(&mut steps, dialect, t, column);
                         }
                         for (index, sql) in t.index_sql_for(dialect) {
                             // MySQL installs an exact supporting index and FK
@@ -467,9 +467,7 @@ impl Plan {
                             &head,
                             &tail,
                         ));
-                        if c.db_comment.is_some() {
-                            metadata::comment(&mut steps, dialect, t, c);
-                        }
+                        metadata::created(&mut steps, dialect, t, c);
                         if c.kind.is_ref() {
                             foreign_keys.push(foreign(
                                 dialect,
@@ -1267,6 +1265,7 @@ fn transform(
                 format!("ALTER TABLE {table} MODIFY COLUMN {definition}")
             };
             steps.push(Step::new(dialect, &t.name, target, &enforce, &tail));
+            metadata::created(steps, dialect, t, column);
         }
         Edit::BoolDefault { .. } | Edit::LiteralDefault { .. } if dialect == Dialect::Postgres => {
             let operation = match column.default_sql(dialect) {
