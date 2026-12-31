@@ -58,7 +58,16 @@ fn columns(
             report.differences.push(format!("{field}: missing column"));
             continue;
         };
-        if column.primary_key != expected.kind.is_key().then_some(1) {
+        let primary_position = if table.primary.is_empty() {
+            expected.kind.is_key().then_some(1)
+        } else {
+            table
+                .primary
+                .iter()
+                .position(|key| key == &expected.name)
+                .map(|i| i + 1)
+        };
+        if column.primary_key != primary_position {
             report
                 .differences
                 .push(format!("{field}: primary key mismatch"));
