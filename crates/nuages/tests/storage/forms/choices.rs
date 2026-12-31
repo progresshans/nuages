@@ -237,3 +237,79 @@ fn every_choice_must_fit_and_defaults_must_already_be_canonical() -> Result<()> 
     }
     Ok(())
 }
+
+#[cfg(all(feature = "sqlite", feature = "html"))]
+#[tokio::test]
+async fn omitted_enum_inputs_keep_choices_without_exposing_stored_or_secret_values() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "news.Intake", table = "news_intake")]
+    #[schema(fields(id, title, omit, again, masked(write_only)))]
+    struct Intake {
+        id: Key<Self>,
+        #[column(max_len = 8)]
+        title: String,
+        omit: Stage,
+        again: Stage,
+        masked: Stage,
+    }
+    impl Policy for Intake {
+        const STAFF_PERMISSIONS: bool = true;
+    }
+    let app = App::new("News")
+        .accounts(Accounts::username())
+        .mount(
+            Resource::<Intake>::new()
+                .name("news.intakes")
+                .api("/intakes/")
+                .default_admin()
+                .with_schema(
+                    Schema::new()
+                        .field(Intake::OMIT, FieldOptions::new().omit_from_response())
+                        .field(Intake::AGAIN, FieldOptions::new().redisplay_input())
+                        .field(Intake::MASKED, FieldOptions::new().redisplay_input()),
+                ),
+        )
+        .test()
+        .await?;
+    let mut staff = app.staff::<Intake>("operator", &Permission::ALL).await?;
+    let form = staff.get("/admin/intakes/add/").await?.expect_status(200);
+    assert_eq!(form.text()?.matches("<select ").count(), 2);
+    assert!(form.text()?.contains("type=\"password\""));
+    let invalid = staff
+        .post_form(
+            "/admin/intakes/add/",
+            &[
+                ("title", "too long for title"),
+                ("omit", "in-print"),
+                ("again", "in-print"),
+                ("masked", "in-print"),
+            ],
+        )
+        .await?
+        .expect_status(422);
+    assert_eq!(
+        invalid
+            .text()?
+            .matches("value=\"in-print\" selected")
+            .count(),
+        1
+    );
+    let saved = staff
+        .post_json(
+            "/intakes/",
+            json!({
+                "title":"Paper", "omit":"in-print","again":"in-print","masked":"in-print"
+            }),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(saved, json!({"id":"1","title":"Paper"}));
+    let edit = staff
+        .get("/admin/intakes/1/change/")
+        .await?
+        .expect_status(200);
+    assert!(!edit.text()?.contains("value=\"in-print\" selected"));
+    app.close().await?;
+    Ok(())
+}

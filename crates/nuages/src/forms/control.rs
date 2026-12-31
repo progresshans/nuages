@@ -20,6 +20,7 @@ impl Control {
     pub fn inherit_choices(&mut self, field: &Field) {
         if !self.select()
             && field.readable
+            && !matches!(field.name, "password" | "password_confirm" | "token")
             && let Some(crate::data::TextFormat::Choices(entries)) = field.text_format
         {
             self.choices = Some(entries);
