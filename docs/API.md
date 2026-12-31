@@ -1,5 +1,27 @@
 # Nuages 공개 API와 게시판 예제
 
+## 하나의 API에서 작업별 응답 선택하기
+
+[Agenda의 공연 목록](../examples/agenda/src/performances.rs)은 목록에서 큰 좌석 문서를 빼고 상세와 편집에는 그대로 제공한다. 리소스의 허용 필드와 입력 검증을 바꾸지 않고, 허용된 결과를 더 작게 만드는 설정이다.
+
+```rust
+schema!(Card for Story, fields(id, title), read_only);
+schema!(Detail for Story, fields(id, title, body, version), read_only);
+schema!(Receipt for Story, fields(id, version), read_only);
+
+let stories = Resource::<Story>::new()
+    .api("/stories/")
+    .list_as::<Card>()
+    .detail_as::<Detail>()
+    .create_as::<Receipt>()
+    .update_as::<Receipt>();
+```
+
+- 목록과 상세는 각각 독립적이다. 생성과 수정은 별도 지정이 없으면 상세 설정을 따른다. 명명한 전이도 상세 설정을 따른다. 지정하지 않은 출력은 기존 리소스 응답을 유지한다. 삭제는 본문 없이 응답한다.
+- 모델의 읽을 수 있는 필드 중 id를 포함해 선택한다. 응답에는 기존 별칭과 관계 표현을 사용하며 선택에 없는 계산 필드는 제외한다. 사용자나 행 정책은 여기서도 추가로 필드를 가릴 수 있다. 변경 후 조회 범위에서 벗어나면 기존의 빈 응답 규칙을 유지한다.
+- 열을 선택해도 생성·수정 폼, PATCH의 버전 검사, HTML·관리자, 별도 뷰나 보고서의 계약은 그대로다. `read_as`나 `read_only`가 막은 쓰기는 열리지 않는다. 외부에 제공하면 안 되는 열은 정책이나 스키마에서 제한한다. 출력 설정만으로 검색·정렬 권한을 제한하지 않는다.
+- [실행과 OpenAPI 검사](../crates/nuages/tests/storage/resource_reads/responses.rs)는 별칭·계정별 필드 가림과 작업별 결과, 그대로 유지한 입력과 오래된 수정 거절을 대조한다.
+
 [공개 QuerySet 재설계 목표와 예시](QUERYSET.md) · [진행 단계](ROADMAP.md#지금) · [이전 안내](UPGRADING.md)
 
 [Board](../examples/board/src)는 `nuages new`로 만드는 기본 앱이다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [Press](#다른-크레이트의-모델에-프로젝트-정책-적용하기)는 Board의 모델에 다른 정책과 화면을 연결하고, [Shop](#7-주문과-재고를-함께-저장할-때)은 여러 모델을 한 명령에서 처리한다. 현재 지원 범위는 [로드맵](ROADMAP.md)을 참고한다.

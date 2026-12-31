@@ -241,6 +241,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         #[cfg(feature = "images")]
         let mut media_changed = matches!(mutation, Mutation::Attach(_) | Mutation::Detach);
         let signup = matches!(mutation, Mutation::Signup(_));
+        // Narrow the write response after policy and revision checks. An
+        // inline child or file operation has its own output contract.
+        use super::responses::Operation as Output;
+        let columns = if admin || ctx.form {
+            None
+        } else {
+            match &mutation {
+                Mutation::Create(_) => self.responses.columns(Output::Create),
+                Mutation::Edit(_) | Mutation::ParentEdit(_) => {
+                    self.responses.columns(Output::Update)
+                }
+                Mutation::Transition(..) => self.responses.columns(Output::Detail),
+                _ => None,
+            }
+        };
         let (key, action, fields, rev, deleted, notify) = match mutation {
             Mutation::Create(input) | Mutation::Signup(input) => {
                 if !self.can_create(Some(&actor)) {
@@ -569,7 +584,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             Value::Null
         } else {
             match self.after_write(tx.connection_mut(), &actor, key).await {
-                Ok(item) => item.project(self),
+                Ok(item) => item.select(self, columns),
                 Err(Error::NotFound) => Value::Null,
                 Err(other) => return Err(other),
             }
