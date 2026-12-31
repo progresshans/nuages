@@ -171,7 +171,7 @@ jobs:
             echo "Client $app verified"
             sha256sum "$RUNNER_TEMP/$app.json" "$app.generated.js" "$app.generated.d.ts"
           done
-          npm test
+          NUAGES_SUPPLY_SCHEMA="$RUNNER_TEMP/supply.json" npm test
           npm run check:types
           npm run build
       - name: Check Rust API documentation links

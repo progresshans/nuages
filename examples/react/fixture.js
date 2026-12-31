@@ -9,8 +9,10 @@ export function clientSchema(client, operations, relocate = path => path) {
   for (const [name, contract] of Object.entries(operations)) {
     const path = relocate(contract.path);
     const write = contract.method !== "GET";
-    const parameters = Object.entries(contract.query).map(([name, schema]) =>
-      ({ name, schema, in: "query", required: false }));
+    const parameters = Object.entries(contract.query).map(([name, schema]) => ({
+      name, schema, in: "query", required: contract.requiredQuery?.includes(name) ?? false,
+      ...(schema.type === "array" ? { style: "form", explode: true } : {}),
+    }));
     for (const key of ["org", "id"]) {
       if (contract[key]) parameters.push({ name: key, in: "path", required: true, schema: contract[key] });
     }

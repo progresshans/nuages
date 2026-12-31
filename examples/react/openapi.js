@@ -87,6 +87,8 @@ function requireContract(condition, name, title = "Nuages") {
 
 export const keyPattern = "^[1-9][0-9]*$";
 export const amountPattern = "^(0|[1-9][0-9]*)$";
+export const digitsPattern = "^[0-9]+$";
+export const uuidPattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 export const nonBlankPattern = "[^\\s\\u0085]|\\uFEFF";
 // Match the framework's condition as literal data. An arbitrary regular
 // expression or branch from a server must never reach the browser validator.
@@ -189,7 +191,11 @@ function schema(source, location, input = false) {
       case "description": case "title": case "default":
         break;
       case "format":
-        check(["uint32", "password"].includes(value), key);
+        if (value === "uuid") {
+          check(kinds.includes("string") && source.pattern === uuidPattern &&
+            source.minLength === 36 && source.maxLength === 36, key);
+          result.format = value;
+        } else check(["uint32", "password"].includes(value), key);
         break;
       case "readOnly": case "writeOnly":
         check(typeof value === "boolean" && (!value || (key === "writeOnly") === input), key);
@@ -224,7 +230,8 @@ function schema(source, location, input = false) {
       case "not": result.not = exclusion(source, location); break;
       case "pattern":
         // Never compile a regular expression supplied by the server.
-        check(kinds.includes("string") && [keyPattern, amountPattern, nonBlankPattern].includes(value), key);
+        check(kinds.includes("string") &&
+          [keyPattern, amountPattern, digitsPattern, uuidPattern, nonBlankPattern].includes(value), key);
         result.pattern = value;
         break;
       case "x-empty-as-null":
@@ -324,18 +331,24 @@ function inferred(method, path, op, id) {
 }
 
 function operation(name, method, path, source, definition, title) {
-  if (definition.infer) definition = inferred(method, path, source, definition.id);
+  const custom = definition.infer === true;
+  if (custom) definition = inferred(method, path, source, definition.id);
   const write = method !== "GET";
   const { key = false, org = false, body, access } = definition;
   const id = definition.id ?? name;
   const ok = (condition, reason = "") =>
     requireContract(condition, id + (reason ? "." + reason : ""), title);
 
-  // Literal same-origin segments only. Organization keys sit between the
-  // collection and the requested resource. An object key is always final.
+  // Literal same-origin segments only. A custom handler may have a child
+  // collection after its single id. Named profiles still require a final id.
   const segments = path.split("/");
   ok(segments.shift() === "" && segments.pop() === "" && segments.length > 0, "path");
-  if (key) ok(segments.pop() === "{id}", "path.id");
+  if (key) {
+    const at = segments.indexOf("{id}");
+    ok(at > 0 && (custom || at === segments.length - 1) &&
+      (!org || segments.indexOf("{org}") < at), "path.id");
+    segments.splice(at, 1);
+  }
   if (org) {
     const at = segments.indexOf("{org}");
     ok(at > 0 && at < segments.length - 1, "path.org");
@@ -353,12 +366,16 @@ function operation(name, method, path, source, definition, title) {
       : Object.keys(rule).length === 1 && Array.isArray(rule.session) && !rule.session.length), "security");
   if (definition.version || access === "public") ok(security.some(rule => !Object.keys(rule).length), "security");
 
+  // An id in the query belongs to the query object, including on a path
+  // that also has a positional id. Reject duplicates within each location.
   const params = new Map();
+  const pathParams = custom ? new Map() : params;
   ok(Array.isArray(source.parameters), "parameters");
   for (const param of source.parameters) {
+    const bucket = param?.in === "path" ? pathParams : params;
     ok(typeof param?.name === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(param.name) &&
-      !params.has(param.name), "parameters");
-    params.set(param.name, param);
+      !bucket.has(param.name), "parameters");
+    bucket.set(param.name, param);
   }
   for (const header of ["X-CSRF-Token", "Origin"]) {
     const param = params.get(header);
@@ -380,21 +397,37 @@ function operation(name, method, path, source, definition, title) {
   }
   lifecycle(source, definition, contract, ok);
   for (const property of [...(org ? ["org"] : []), ...(key ? ["id"] : [])]) {
-    const param = params.get(property);
+    const param = pathParams.get(property);
     const where = "parameters." + property;
     ok(param?.in === "path" && param.required === true && param.schema?.type === "string" &&
       param.schema.pattern === keyPattern, where);
     contract[property] = schema(param.schema, id + "." + where, true);
-    params.delete(property);
+    pathParams.delete(property);
   }
+  if (custom) ok(pathParams.size === 0, "parameters.path");
   if (definition.paged) ok(params.get("page")?.schema?.type === "integer", "parameters.page");
+  const requiredQuery = [];
+  const scalar = type => ["string", "integer", "boolean"].includes(type);
   contract.query = Object.fromEntries([...params.keys()].sort().map(field => {
     const param = params.get(field);
-    ok(param.in === "query" && param.required === false, "parameters." + field);
-    const rule = schema(param.schema, id + ".parameters." + field, true);
-    ok(["string", "integer", "boolean"].includes(rule.type), "parameters." + field);
+    const where = "parameters." + field;
+    ok(param.in === "query" && (param.required === false || (custom && param.required === true)), where);
+    if (param.required) requiredQuery.push(field);
+    const rule = schema(param.schema, id + "." + where, true);
+    if (custom) {
+      ok((param.style === undefined || param.style === "form") &&
+        (param.explode === undefined || param.explode === true) &&
+        !param.allowReserved && !param.content, where);
+    }
+    if (custom && rule.type === "array") {
+      ok(param.style === "form" && param.explode === true && rule.minItems === 1 &&
+        (rule.maxItems === undefined || rule.maxItems >= 1) && scalar(rule.items.type), where);
+    } else {
+      ok(scalar(rule.type), where);
+    }
     return [field, rule];
   }));
+  if (requiredQuery.length) contract.requiredQuery = requiredQuery;
   if (body) {
     ok(source.requestBody?.required === true && record(source.requestBody.content) &&
       Object.keys(source.requestBody.content).length === 1, "requestBody");

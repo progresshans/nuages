@@ -31,7 +31,8 @@ function javascript(client, title, operations) {
     descriptors.push(`  ${name}: {\n${fields.join("\n")}\n  },`);
     const params = [...args, "query"];
     if (operation.conditional) params.push("headers");
-    const signature = params.map(key => args.includes(key) ? key : key + " = {}").join(", ");
+    const signature = params.map(key =>
+      args.includes(key) || (key === "query" && operation.requiredQuery) ? key : key + " = {}").join(", ");
     const inputs = params.join(", ");
     methods.push(`    ${name}: (${signature}) => call("${name}", { ${inputs} }),`);
   }
