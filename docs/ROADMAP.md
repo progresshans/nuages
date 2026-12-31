@@ -4,28 +4,48 @@
 
 ### A–D · 모델 하나로 일반 업무와 운영 화면 만들기
 
-**설계 채택, 구현 진행 중.** 기준은 [기존 QuerySet 통합](#공개-queryset-재설계)이다. 아래 번호는 사용자 동작을 찾는 색인이다. 실제 제공 여부는 구현 링크와 실행 결과를 확인한다. [구조](ARCHITECTURE.md#모델과-화면) · [조회 의미](QUERYSET.md#통합한-공개-계약) · [입력과 결과](MODELS.md#모델에서-입력과-출력으로) · [관리자](WEB.md#독립-관리자) · [개발과 검증](DELIVERY.md#모델과-관리자-개발)
+**A–D 구현·소비 앱 적용·통합 검증 완료.** [기존 QuerySet](#공개-queryset-재설계)을 바탕으로 저장 모델, 서비스, 입출력과 직원 화면의 책임을 나눴다. [통합 검사와 재검증](RELEASE.md#모델과-관리자-통합-검증)에서 36개 항목에 관련된 실행 환경과 한계를 확인할 수 있다. [구조](ARCHITECTURE.md#모델과-화면) · [조회 의미](QUERYSET.md#통합한-공개-계약) · [입력과 결과](MODELS.md#모델에서-입력과-출력으로) · [관리자](WEB.md#독립-관리자) · [개발과 검증](DELIVERY.md#모델과-관리자-개발)
 
-| 범위 | 목표와 소비 앱 |
+| 항목 | 제공하는 동작과 확인 경로 |
 |---|---|
-| A1–A2 | 사용자 정의 조건·결과 변환·비동기 집계와 실행. Supply 스캐너에서 단건·복수 키를 같은 이름으로 조회하고 순서·중복·가림을 보존한다. |
-| A3–A4 | 한 필터의 동일 자식과 분리된 조건, 관계 전체의 NULL 가능성을 Shop·공연 자료로 비교한다. |
-| A5–A6 | 독립 집계의 결과를 조건·정렬에 재사용하고 이름 있는 결과에 담는다. Board의 전체 댓글 수와 미리보기 수를 구분한다. |
-| A7–A10 | 모델 기본 정렬과 커서, 관계 지연 접근 실험, 사전 로딩과 페이지 부착 구분, Shop 7곳과 Agenda 6곳의 직접 생성 호출을 정리한다. |
-| B1–B4 | 모델·리소스·관리자 등록을 분리한다. 직원 CRUD 권한과 관리자 이력은 자동 적용하고 업무 전반의 감사는 명시적으로 선택한다. |
-| B5–B8 | 주문·초대·영수증의 트랜잭션, 앱별 설치·라우터와 CLI 시작 구조, 기존 보호 모델과 이력의 이전을 확인한다. |
-| C1–C4 | 필드 정보·타입·기본값, 생성·변경별 입력, 가상 입력과 여러 필드 검증을 HTML·JSON에서 공유한다. |
-| C5–C9 | 관계 입력 키와 응답 분리, 작업별 스키마, 집계와 중첩 결과, OpenAPI와 실제 응답, 수동 명세의 타입 기반 이전을 검증한다. |
-| D1–D4 | 모델 한 줄 등록, 폼과 기본 CRUD, 직원 및 그룹 권한, 변경·삭제와 같은 트랜잭션에서 남기는 이력을 검증한다. |
-| D5–D9 | 관계 검색·정렬·선택기, 계산 열, 인라인과 일괄 변경, 사용자 정의 화면과 서비스 호출, 깊은 목록의 SQL 비용을 확인한다. |
+| A1 | [사용자 정의 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)에서 받은 조건과 호출 주체를 유지하며 결과 타입을 바꾸거나 비동기 집계를 실행한다. |
+| A2 | [단건과 여러 키](MODELS.md#여러-키를-한-번에-조회하기)를 같은 `get`으로 읽는다. [Supply 스캐너](../examples/supply/src/stock_check.rs)에서 입력 순서·중복·누락을 유지한다. |
+| A3 | [다중 관계](RELATION_PATHS.md#같은-자식과-서로-다른-자식-구분하기)의 한 필터와 별도 호출, 명시적인 `any`를 구분한다. [Shop](../examples/shop/tests/commerce/isolation.rs)에서 조직 경계와 중복을 검증한다. |
+| A4 | [공연과 출연자](../crates/nuages/tests/storage/relations/paths.rs)의 참조가 없거나 대상 열이 NULL인 경우와 두 조건이 모두 참인 동일 자식을 검사한다. |
+| A5 | [집계와 별칭](ANNOTATIONS.md)을 조건·정렬·결과에 다시 사용한다. 독립 관계의 수를 곱하지 않으며 키 순서로 반환할 때 정렬에만 쓰는 집계를 생략한다. |
+| A6 | [Shop 태그 집계](../examples/shop/src/catalog.rs)는 `#[derive(Annotations)]`로 집계 결과에 이름을 붙이고 장바구니에서도 여러 키를 받는다. |
+| A7 | [모델 기본 정렬](ORDERING.md)을 조회·화면별로 교체할 수 있다. 커서와 키 읽기에서 [가려진 값 처리](../crates/nuages/tests/storage/resource_reads/ordering.rs)를 구분한다. |
+| A8 | [세 DB, 60개 조건](ORM_PERFORMANCE.md#실험-결과와-선택)에서 두 단계 경로를 비교했다. 일반 객체의 지연 읽기는 `load`를 유지한다. |
+| A9 | [관계 조회](QUERYSET.md)에서 `with`·`prefetch`를 유지한다. [Board의 요약 목록](../examples/board/examples/discussion/tags.rs)은 허용된 한 페이지에 댓글 미리보기·전체 댓글 수·태그를 붙인다. |
+| A10 | [Shop 7곳과 Agenda 6곳](https://github.com/progresshans/nuages/pull/583)의 직접 생성 코드를 모델 조회로 옮겼다. 복잡한 식에 사용하는 열 상수와 열 선택기는 유지한다. |
+| B1 | [일반 저장 모델](ADMIN.md#모델을-유지하면서-http-경로-추가)에 별도로 `App::resource`를 추가할 수 있다. |
+| B2 | [보호 모델](../crates/nuages/tests/storage/resource_reads/independent.rs)의 기존 `mount`, 필수 감사와 조직 범위는 원본 저장소에 우회 접근을 허용하지 않는다. |
+| B3 | [독립 관리자](ADMIN.md#한-줄로-직원용-편집기-등록)를 등록해도 API가 열리지 않는다. 별도 정책이 있는 화면은 같은 모델의 리소스에서 조립한다. |
+| B4 | [변경 이력](ADMIN.md)은 직원 편집에 기본 적용한다. 일반 업무에는 명시한 감사와 기존 필수 조건을 적용한다. |
+| B5 | [서비스 트랜잭션](../crates/nuages/src/data/writes.rs)에서 잠금·조건부 갱신을 실행한다. [주문](../examples/shop/src/orders.rs)과 [승인](../examples/shop/src/approval.rs)은 기존 주체와 트랜잭션을 이어 쓴다. |
+| B6 | [Desk Kit](../examples/desk-kit/src/lib.rs)는 앱별 설치와 의존성 선언을 공유한다. [Board](../examples/board/src/lib.rs)는 모델·뷰·직원 화면을 분리한다. 서비스와 저장소 계층은 선택한다. |
+| B7 | [이전 안내](UPGRADING.md#모델과-직원-화면을-분리할-때)와 [재시작 검사](../crates/nuages/tests/storage/resource_reads/independent.rs)에서 등록 순서가 바뀌어도 데이터·이력·필수 제약을 보존한다. |
+| B8 | [CLI](../crates/nuages-cli/src/new.rs)는 모델과 경로를 나눠 만들고 HTML 앱에는 관리자 모듈을 추가한다. [Lantern](../dev/lantern/src/lib.rs)도 같은 방식으로 조립한다. |
+| C1 | [모델 필드](MODELS.md#모델에서-입력과-출력으로)의 저장 타입·제약·방향에서 폼, 관리 화면, API 정보를 얻는다. |
+| C2 | [생성·수정 시각](MODEL_FIELDS.md)과 [문자열 규칙·선택값](TEXT_FIELDS.md)을 추가했다. 기존 행을 읽는 행위로 기본값을 다시 쓰지 않는다. |
+| C3 | [모델 폼](MODEL_FORMS.md)은 공통 열에서 생성과 수정의 입력 방향, 생략·NULL·빈 값의 차이를 정한다. [Agenda 프로필](../examples/agenda/src/profile.rs)에 적용했다. |
+| C4 | [프로필 폼 검사](../crates/nuages/tests/storage/forms/fields.rs)에서 저장 열과 확인용 비밀번호·약관을 함께 검증한다. [Agenda 문의](../examples/agenda/src/inquiries.rs)는 HTML·JSON에서 같은 정규화를 쓴다. |
+| C5 | [관계 키와 중첩 출력](MODELS.md#관계-키를-입력하고-중첩-객체로-읽기)을 분리한다. [허용된 출력만 읽되 입력은 검증한다](../crates/nuages/tests/storage/resource_reads/responses.rs). |
+| C6 | [목록·상세·생성·수정](API.md#하나의-api에서-작업별-응답-선택하기) 응답을 따로 지정한다. [Agenda의 좌석 문서](../examples/agenda/src/performances.rs)는 목록에서 제외한다. |
+| C7 | [중첩 DTO](MODELS.md#관계까지-포함하는-사용자-정의-dto)는 고정된 타입으로 생성한다. 계정에 따라 필드가 달라지는 Board는 [권한을 검사한 결과](../examples/board/tests/flows/discussion.rs)와 집계에 이름을 붙여 조합한다. |
+| C8 | [공통 입력과 명세](WEB.md)를 HTML·JSON에서 검증하고 [선택한 브라우저 계약](../examples/react/README.md)의 필수·반복 쿼리, 키, 빈 값과 TypeScript 선언을 확인한다. |
+| C9 | [Books 저자](../examples/books/src/authors.rs)·[대출](../examples/books/src/loans.rs)·[예약](../examples/books/src/holds.rs)과 [Supply 재고 이동](../examples/supply/src/inventory/movements.rs)의 수동 응답 명세를 타입에서 만든다. |
+| D1 | `site.register::<Book>();`으로 [기본 편집기](ADMIN.md#한-줄로-직원용-편집기-등록)를 등록한다. [Books](../examples/books/src/admin.rs)에서는 저자 편집기를 커스터마이즈했다. |
+| D2 | [기본 CRUD](../crates/nuages/tests/storage/admin/standalone.rs)는 편집 가능 열을 추론한다. [Books의 이름 교정](../examples/books/tests/library/reading.rs)은 서비스와 입력 규칙을 공유한다. |
+| D3 | [직원 및 그룹 권한](SECURITY.md#직원별-권한을-지정하는-방법)을 모델별로 확인한다. 읽기 전용 화면과 관련 모델의 조회 권한을 구분한다. |
+| D4 | [변경·삭제와 이력](../crates/nuages/tests/storage/admin/standalone/operations.rs)을 함께 커밋하거나 롤백한다. 단순 조회는 기록하지 않는다. |
+| D5 | [Agenda 입장 내역](../examples/agenda/src/talks.rs)에 단일 참조 이름 검색·정렬·빈 값 필터를 적용한다. 조건부 관계 자동완성에는 [리소스 선택기](../crates/nuages/src/resource/picker.rs)를 쓴다. |
+| D6 | [Supply 발주 순위](../examples/supply/src/demand.rs)는 권한 범위 안에서 관계별 건수를 계산하고 정렬한 뒤 페이지를 자른다. |
+| D7 | [Agenda의 인라인·일괄 작업](../examples/agenda/tests/types/presentations.rs)과 [Supply 직원 작업](../examples/supply/tests/restock/desk.rs)에서 권한과 동시 변경을 확인한다. |
+| D8 | [사용자 정의 조회 화면](ADMIN.md#직원용-조회-화면과-내려받기)은 허가된 결과를 사용한다. 변경은 [업무를 수행하는 명령](../examples/supply/src/purchasing.rs)으로 분리한다. |
+| D9 | [200페이지 검색](ORM_PERFORMANCE.md#관리자-200페이지-검색-비용)에 로그인 세션·직원 권한·HTML을 포함해 수신 행·SQL·판정 비용과 실제 표시 순서를 비교한다. |
 
-**구현 확인 경로**
-- A — [키 조회](MODELS.md#여러-키를-한-번에-조회하기), [관계 조건](RELATION_PATHS.md), [정렬](ORDERING.md), [계산 결과](ANNOTATIONS.md), [명시적 지연 조회를 유지한 이유](ORM_PERFORMANCE.md#실험-결과와-선택). `get(&ids)`는 관계가 포함된 이름 있는 결과까지 지원한다.
-- B — [기존 앱 이전](UPGRADING.md#모델과-직원-화면을-분리할-때), [트랜잭션에 연결한 쓰기](../crates/nuages/src/data/writes.rs), [모델별 권한과 이력](ADMIN.md). 기존 보호 등록은 그대로 유지한다.
-- C — [자동 시각](MODEL_FIELDS.md), [문자열과 열거형](TEXT_FIELDS.md), [모델 폼](MODEL_FORMS.md), [작업별 JSON](API.md#하나의-api에서-작업별-응답-선택하기), [중첩 DTO](MODELS.md#관계까지-포함하는-사용자-정의-dto). 기존 계약 유지는 [Books](../examples/books/src/authors.rs), [Shop](../examples/shop/src/catalog.rs), [Supply](../examples/supply/src/stock_check.rs)의 소비 앱에서 확인한다.
-- D — [기본 직원 편집기](ADMIN.md), [직원별 목록 변경](../crates/nuages/tests/storage/admin/standalone/operations.rs), [Supply 발주 순위](../examples/supply/src/demand.rs), [Agenda 인라인과 일괄 작업](../examples/agenda/tests/types/presentations.rs).
-
-공통 소스와 공개 타입은 한 명이 통합한다. A의 독립적인 조건·결과·지연 로딩 실험과 B의 등록 경계를 먼저 병렬 진행한다. C의 공통 필드 계약에서 폼·응답·D의 기본 화면으로 나누고, 고급 화면에서 결합한다. 마지막에는 Shop·Agenda·Supply·Board·Books·Desk Kit, 새 앱 Lantern, 이전 앱 Orchard의 기능과 데이터를 비교한다. 패키지 공개 발행과 운영 배포는 이 범위에 없다.
+[기능별 CI와 리뷰](DELIVERY.md#모델과-관리자-개발)는 변경한 경로에서 실행했다. 서버 DB·기존 앱 이전·설치와 복구는 통합 시 확인했다. [필드 타입별 경계](MODEL_FIELDS.md#저장-타입과-입력-타입을-정하는-법), [독립 편집기와 보호된 화면](WEB.md#독립-관리자) 및 [클라이언트 생성 범위](../examples/react/README.md)를 유지한다. 공개 발행과 운영 배포는 별도 결정으로 남겨 두었다.
 
 ### 공개 QuerySet 재설계
 
@@ -48,7 +68,7 @@
 
 [통합 소스](https://github.com/progresshans/nuages/tree/3801e88317471cc972f6ec20a48c01776d148873)의 [서버 DB·설치·복구 검증](https://github.com/progresshans/nuages/actions/runs/52737649313)과 [워크스페이스 재실행](https://github.com/progresshans/nuages/actions/runs/52768071987/job/163325503453)을 구분한다. [실제 주문 목록](../examples/shop/src/orders.rs)은 직접 ID를 모으는 코드를 관계 일괄 조회로 바꿨다. [독립 앱 Lantern](../dev/lantern/src/desk.rs)은 질문의 제목과 ID만 읽는 사용자별 추천 목록을 시험한다. [Orchard](../dev/orchard/README.md)는 원래의 런타임과 앱을 보존하고, 후보 런타임에서는 허용한 조회 호출의 변경만 반영한다.
 
-기능별 브랜치는 검토 가능한 독립 단위부터 함께 열고 경량 CI와 Codex 검토를 확인한 뒤 일반 머지로 통합한다. 서버 DB와 설치 검사, 전체 조합은 관련된 통합 시점에만 실행한다. 다음 집중 분야는 모델·폼·응답 스키마·관리자의 통합 사용성이다.
+기능별 브랜치는 검토 가능한 독립 단위부터 함께 열고 경량 CI와 Codex 검토를 확인한 뒤 일반 머지로 통합한다. 서버 DB와 설치 검사, 전체 조합은 관련된 통합 시점에만 실행한다. 모델·폼·응답 스키마·관리자의 후속 결과는 [A–D](#지금)에서 확인한다.
 
 ### 이전 통합 기준
 

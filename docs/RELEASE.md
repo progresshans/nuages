@@ -2,6 +2,45 @@
 
 **개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p66-앱을-현행-개발판으로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
 
+## 모델과 관리자 통합 검증
+
+[A–D 사용자 동작 36개](ROADMAP.md#지금) · [기존 앱 이전](UPGRADING.md#모델과-직원-화면을-분리할-때) · [일반 병합·검토 내역](reference/ad-pr.csv) · [관계 조회 비용](ORM_PERFORMANCE.md#실험-결과와-선택)
+
+[첫 통합 후보](https://github.com/progresshans/nuages/actions/runs/52913926906)는 [c409e925](https://github.com/progresshans/nuages/tree/c409e925af6df8948861e63558e5fcd60c4565dc)다. 워크스페이스·설치·패키지·복구와 브라우저 검사가 통과했다. **Rust 문서의 링크 한 곳 때문에 첫 실행의 전체 상태는 실패로 남아 있다.** 문서 수정 후 [해당 검사를 다시 실행해 통과했다](https://github.com/progresshans/nuages/actions/runs/52915396915/job/163822561180). 첫 후보와 [수정 병합본](https://github.com/progresshans/nuages/compare/c409e925af6df8948861e63558e5fcd60c4565dc...abbc5d3d31397d63c78d8b67e65f32960b42e6ca)의 차이는 Rust 문서 주석, 검증 워크플로와 실행 안내다. 이 수정으로 앱 실행 코드는 바뀌지 않았다.
+
+### 하나의 워크스페이스 빌드로 확인한 범위
+
+[Linux 워크스페이스](https://github.com/progresshans/nuages/actions/runs/52913926906/job/163817708191)에서 Rust 1.95.0, `--workspace --all-features --locked`와 `verify` 프로필로 한 번 빌드했다. 최초 빌드는 5분 3초, Cargo 산출물은 462개였다. 기본 실행과 문서 예제 합계는 **746개 통과, 실패 0개, 별도 실행 대상 40개**다.
+
+- [기본 실행에서 제외된 40개 대조](reference/ad-manual-selection.csv) 중 26개를 PostgreSQL 17과 MySQL 8.4에서 각각 별도 DB에 실행했다. 이전 시나리오별로 반복한 실행을 합치면 서버별 44회였다. SQLite와 두 서버에서 중단한 백필을 재개했다.
+- 나머지 14개 중 메일·캐시·객체 저장소 시험 5개, 백업과 복원 1개, 업무별 비용·부하 측정 7개를 같은 빌드의 실행 파일로 확인했다. 로그인 해시 간 선택 비교 `load::comparison::product_logins` 1개는 이번에 실행하지 않았다. 별도 실행이나 DB별 반복은 기본 통과 수에 더하지 않았다.
+- [직원 검색 200페이지](ORM_PERFORMANCE.md#관리자-200페이지-검색-비용)에서는 인증과 서버 렌더링을 포함해 세 DB에서 같은 20건을 확인했다. SQLite에서 10만 행의 읽기 방식별 ID 합계는 5,000,050,000으로 일치했다. 전체 행을 보관할 때와 스트리밍할 때의 프로세스 최고 RSS는 Agenda 87.83·65.57 MiB, Supply 65.94·61.55 MiB였다. [두 단계 관계의 문법 실험](ORM_PERFORMANCE.md#실험-결과와-선택)은 같은 표에 합치지 않고 별도 최적화 실행으로 비교했다.
+- PostgreSQL만 켠 API와 MySQL만 켠 API는 독립 프로젝트로 따로 빌드했다. 두 앱 모두 최초 이력 1건, 재적용 0건, 생성 201, 볼 수 없는 상세 404, 오래된 변경 409 및 재시작 후 데이터 보존을 확인했다.
+
+### 독립 프로젝트에서 시작하기
+
+[macOS의 소스 및 고정 Git 설치](https://github.com/progresshans/nuages/actions/runs/52913926906/job/163817707894)에서 네 앱 모두 기존 프로젝트 덮어쓰기를 거부했고, 별도 프로젝트에서 생성 코드로 실행한 소유권 검사가 통과했다. 같은 컴퓨터의 Cargo 대상을 공유했다. 빌드 시간에는 앱 설치와 HTTP 실행 시간이 들어가지 않는다.
+
+| 앱 | 설치 원본 | 빌드 시간(초) | 새 산출물 | 재사용 |
+|---|---|---:|---:|---:|
+| Notes | 소스 묶음 | 87.879 | 224 | 10 |
+| Lantern | 소스 묶음 | 5.948 | 3 | 231 |
+| API와 visits 모듈 | 고정 Git | 37.859 | 6 | 227 |
+| Board | 소스 묶음 | 61.067 | 81 | 192 |
+
+- Notes와 API는 첫 이력 1건, 재실행 0건, 생성 201, 다른 소유자의 상세 404, 오래된 수정 409와 정상 종료 후 재시작을 확인했다. Lantern은 접근할 수 없는 질문 404, 이전 버전 충돌 409, 생성 권한이 없는 직원의 추가 거절 403과 생성·편집 이력의 작업자를 비교했다. 알림 작업을 두 번 실행해 1건과 0건을 확인하고 다시 시작해 수정한 질문을 대조했다. Board의 검증에는 생성 프로젝트의 소유권 검사와 경로 설명이 포함된다.
+- [Linux 패키지 검사](https://github.com/progresshans/nuages/actions/runs/52913926906/job/163817708062)에서 소스·CLI·매크로·설명 파일의 체크섬을 대조했다. 격리한 레지스트리에서 설치한 CLI로 API와 모듈을 함께 빌드하고 이력 적용 1건, 재실행 0건을 확인했다. 공개 패키지 발행과 운영 배포는 수행하지 않았다.
+- [웹 계약 작업](https://github.com/progresshans/nuages/actions/runs/52913926906/job/163817707667)에서 Board, Shop, Agenda, Supply, 주문 요청의 실제 명세와 생성 파일 5쌍이 일치했다. Supply 스캐너의 실제 명세를 포함한 Node 테스트 60개, TypeScript 검사와 Vite 빌드가 통과했다. Books의 중간 경로 키는 예제 명세로 검사했다. 여러 경로 키를 임의로 조합하는 클라이언트는 지원 범위에 포함하지 않는다.
+- 웹 검사 다음 단계에서 `atomic` 함수와 속성 매크로를 구분하지 않은 Rust 문서 링크가 실패했다. [첫 수정](https://github.com/progresshans/nuages/pull/622)에서 함수와 매크로를 분리했으나 [같은 도구의 재검사](https://github.com/progresshans/nuages/actions/runs/52915124865/job/163821665360)에서 컴파일러가 제시한 `attribute@` 표기를 인식하지 못했다. [후속 수정](https://github.com/progresshans/nuages/pull/623)에서 함수에만 링크를 걸고 속성 매크로는 실제 호출 표기로 설명했다. [0b1311c5의 전체 기능 문서 검사](https://github.com/progresshans/nuages/actions/runs/52915396915/job/163822561180)는 통과했다. 이 재검사에서 제외한 앱·DB·패키지의 결과는 첫 후보의 기록이다.
+
+### 기존 앱 이전과 복구
+
+[Orchard의 격리 실행](https://github.com/progresshans/nuages/actions/runs/52913926906/job/163817707979)은 이전 버전과 후보 버전의 앱을 각각 빌드하고 같은 실행 파일을 세 DB에 연결해 서비스 재시작까지 시험했다. SQLite 3.45.1은 쓰기 잠금, PostgreSQL 17.12는 테이블 잠금, MySQL 8.4.13은 마이그레이션 잠금으로 중간 실패를 만들었다.
+
+- 복구를 포함한 이전에서는 실패 시 기존 상태를 유지하고 재개 시 적용 수가 차례로 1·1·0이었다. 영수증과 재고가 함께 롤백됐고 새 제약을 확인했다.
+- P66에서 넘어가는 경로는 HTTP 작업 28개와 기존 이력 8건을 보존했다. 중단 후 대기 중인 변경이 유지됐고 재개 시 적용 수는 1·0이었다. 호환되는 롤백은 허용하고 되돌릴 수 없는 작업은 거부했다. 세션 2개, 감사 5건, 알림 전달 1건과 예약 2건을 대조했다.
+- 따로 복원한 DB에서 추가 쓰기를 하고 원본이 바뀌지 않았음을 확인했다. 이번에는 시험용 스냅샷만 사용했다.
+
 ## QuerySet 공개 API 통합 검사
 
 [변경안과 사용 예](QUERYSET.md) · [이전 안내](UPGRADING.md#공개-queryset으로-이전할-때) · [검수표](ORM_CHECKLIST.md) · [관계 전략 비교](ORM_PERFORMANCE.md)

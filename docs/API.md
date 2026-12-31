@@ -35,8 +35,12 @@ let stories = Resource::<Story>::new()
 
 | 필요한 동작 | 먼저 쓸 API | 사용 예 |
 | --- | --- | --- |
-| 한 모델을 저장하고 편집한다 | `#[derive(Model)]`과 `#[schema(fields(...))]`로 저장 타입과 입출력 범위를 정하고, `App::mount`로 `Resource`를 등록한다. | [게시글과 승인 권한](#3-일반-모델과-게시글) |
+| 모델을 업무 코드에서만 사용한다 | `App::model::<Product>()`를 등록하고 `Product::get(id)`, `Product::get(&ids)`로 조회한다. | [Shop의 상품 조회](../examples/shop/src/catalog.rs) |
+| 기존 모델에 직원 편집기를 붙인다 | `App::admin`에 넘긴 함수에서 `site.register::<Book>();`을 호출하고 직원에게 모델 권한을 부여한다. | [직원 편집기](ADMIN.md#한-줄로-직원용-편집기-등록) |
+| 기존 모델 조회를 유지하며 API를 추가한다 | `App::resource`로 사용자 정책과 입출력 범위를 등록한다. 일반 ORM은 서버의 신뢰된 업무 코드에서만 쓴다. | [일반 저장 조회와 API의 공존](ADMIN.md#모델을-유지하면서-http-경로-추가) |
+| 일반 저장 접근을 막고 같은 정책으로 편집한다 | `#[derive(Model)]`과 `#[schema(fields(...))]`로 저장 타입과 입출력 범위를 정하고, `App::mount`로 `Resource`를 등록한다. | [게시글과 승인 권한](#3-일반-모델과-게시글) |
 | 같은 데이터에서 읽기 전용 목록을 만든다 | 응답만 선언하면 `schema!`, Rust 구조체도 공유하면 [`projection!`](#리소스와-응답이-열을-공유할-때)로 고르고 `.read_as::<Card>()`를 적용한다. 행 조건은 `.narrow(...)`로 더한다. | [게시한 글의 카드](#스키마가-더-필요할-때) |
+| 같은 API에서 목록만 가볍게 반환한다 | `.list_as::<Card>()`로 출력에 필요한 열을 지정한다. 생성·수정용 입력과 상세의 관계 필드는 유지된다. | [목록과 상세 응답](#하나의-api에서-작업별-응답-선택하기) |
 | 한 화면에서 이름, 표시나 쓰기 조건을 바꾼다 | `.with_schema(Schema::new()...)`에 `FieldOptions`와 생성·수정별 추가 입력을 지정한다. | [생성할 때만 초대 코드 받기](MODELS.md#등록과-수정에서-다른-입력-받기) |
 | HTML과 JSON에 같은 신청 절차를 제공한다 | `Form`에 필요한 입력만 고른다. 독립된 화면은 `FormView`에, 직접 만든 JSON 명령은 `Route::post` 등에 연결한다. | [Shop의 여러 상품 주문](../examples/shop/src/routes/checkout.rs) |
 | 여러 모델을 묶거나 별도 JSON 형식을 제공한다 | `dto` 기능을 켜고 `Route::get_typed`·`post_typed`에 핸들러를 등록한다. 요청과 응답 타입으로 OpenAPI를 만들고 실제 전송값도 검사한다. | [지출 확인 요청과 응답](WEB.md#요청과-응답-타입으로-json-경로-선언하기) |

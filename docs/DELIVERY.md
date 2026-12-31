@@ -8,6 +8,16 @@
 
 **바뀐 동작의 실패를 잡는 가장 작은 검사부터 실행한다.** 예를 들어 폼과 JSON이 공유하는 검증 조건은 한 곳에서 확인한다. HTML의 오류 위치나 JSON의 필드 경로, DB의 저장 제약도 바뀌었다면 해당 경로를 추가로 본다. 이 문서는 기능별 선택 기준이다. 표 전체를 PR 체크리스트로 사용하지 않는다. 보통 Cargo로 SQLite 앱을 확인한다. 엔진 경계를 바꿀 때만 `./db verify`로 필요한 DB를 고른다. 일상 변경에는 [PR의 가벼운 CI](#4-pr의-가벼운-ci)를 사용한다. [Linux 전체 검사](LOCAL_DEVELOPMENT.md#후보의-linux-전체-검사)는 후보를 선택해 수동으로 실행한다. [로컬 DB 도구](LOCAL_DEVELOPMENT.md)는 서버 DB가 필요한 작업에서 사용한다.
 
+### A–D 기능 통합
+
+[기능 PR의 마지막 커밋과 병합 이력](reference/ad-pr.csv)을 `main`의 첫 부모 순서로 대조했다. [첫 통합 후보](https://github.com/progresshans/nuages/tree/c409e925af6df8948861e63558e5fcd60c4565dc)까지 39개와 [문서 링크 재검사까지](https://github.com/progresshans/nuages/tree/abbc5d3d31397d63c78d8b67e65f32960b42e6ca)의 후속 2개를 합쳐 총 41개다. 동시에 열린 PR은 최대 6개였다. 각 병합의 첫 부모가 직전 `main`, 두 번째 부모가 해당 PR에서 `verify`와 Codex 검토를 마친 커밋이다. 최종 `verify` 실행 시간은 중앙값 178초, p95 239초였다. 큐 대기·자동 검토·수정 전 실행과 별도 후보 검사는 제외했다.
+
+리뷰 대화 6개를 처리했다. [#610에 추가로 들어온 의견](https://github.com/progresshans/nuages/pull/610#discussion_r5106493639)은 [출력 열과 정책 판정 분리](https://github.com/progresshans/nuages/pull/614)와 [실제 직원 조회 검사](https://github.com/progresshans/nuages/pull/619)까지 확인한 뒤 닫았다. 관리자 목록에 ID를 출력하지 않아도 보이는 행의 `first()`와 `one()`은 페이지 결과와 일치하며 숨긴 키를 입력하는 조회는 차단된다.
+
+- [직원 검색 측정](../crates/nuages/tests/storage/listing/profile.rs) 자체를 바꿀 때만 PR의 기존 storage 실행 파일로 해당 측정을 더 실행한다. 일반 목록 변경에 별도 빌드나 서버 세 대를 추가하지 않는다.
+- 브라우저 생성기는 기존 예제의 명세를 재사용한다. 수동 후보의 웹 검사에서도 Supply를 다시 컴파일하지 않고 이미 출력한 명세로 필수 반복 쿼리를 확인한다.
+- 기능별 경량 CI와 [통합 후 검증](RELEASE.md), [로컬 쓰기량](LOCAL_DEVELOPMENT.md#모델과-관리자-개발-중-관찰한-로컬-비용)은 서로 다른 관측이다.
+
 ## QuerySet 재설계에서 검사 나누기
 
 [변경안](QUERYSET.md)의 독립 영역을 병렬로 준비한다. 모델 매크로와 열 경로, 결과 타입 생성기, SQL 표현식과 공통 실행기를 별도로 검토하고, 같은 API를 바꾸는 소비 앱은 통합 시 한 번에 이전한다. 하나의 Cargo 대상과 잠금 파일을 공유한다. 자주 바뀌는 검사에만 로컬 SQLite를 쓰고 호환되는 테스트 필터를 한 실행에 묶는다. 큰 빌드는 증분 출력을 끄고 임시 공간 용량과 스왑을 점검한다.

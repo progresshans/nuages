@@ -8,7 +8,18 @@
 
 Django의 [기본 관리자 등록](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/#modeladmin-objects) 전후 기본 조회 SQL이 같았다. [모델 권한](https://docs.djangoproject.com/en/6.1/topics/auth/default/#default-permissions)은 애플리케이션에서도 쓰고 [LogEntry](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/#logentry-objects)는 관리자 변경을 기록한다. Nuages의 기존 보호 리소스는 등록 시 직접 조회 가능 여부까지 바꾼다. 이 차이가 B·D의 분리 근거다.
 
-소비 앱 65개 Rust 소스의 호출 지점을 비교했다. 직접 Query 생성은 14곳에서 13곳으로 줄었다. 남은 것은 Shop 승인 5·주문 2, Agenda 강연 5·초대 1곳이다. 직접 SQL 건수가 아니다. 수동 JSON 객체 스키마의 properties는 8파일 15곳이며 일부는 의도한 외부 형식이다. 고정 계약을 먼저 확인하고 반복 선언을 줄인다.
+A–D를 시작할 때 남아 있던 직접 QuerySet 생성은 Shop 승인 5·주문 2, Agenda 강연 5·초대 1곳이었다. [시작 소스](https://github.com/progresshans/nuages/tree/9e55834ebf1d548a8741733a913b2b1659132ed0)와 [소비 앱 이전 후](https://github.com/progresshans/nuages/tree/c409e925af6df8948861e63558e5fcd60c4565dc)에 같은 파일 규칙으로 다시 비교했다.
+
+| 범위 | 이전 | 이후 |
+|---|---:|---:|
+| 여섯 앱과 모듈의 `examples/*/src/` 아래 Rust 소스 | 53개 | 56개 |
+| 해당 소스에서 직접 `QuerySet::new`를 사용한 줄, 타입을 지정한 호출 포함 | 13곳 | 0곳 |
+| 해당 소스에서 JSON 객체의 `"properties"`를 직접 적은 줄 | 15곳 | 2곳 |
+| 추가 실행 예제와 최상위 Rust 파일까지 포함한 수동 `"properties"` | 18곳 | 5곳 |
+
+테스트 디렉터리는 제외했다. 남은 두 위치는 [Desk Kit 읽음 영수증](../examples/desk-kit/src/acknowledgment.rs)의 요청·응답 계약이다. 모듈은 `dto` 기능 없이도 같은 버전과 시각 표현을 사용한다. 실행 예제에 남은 세 위치는 [Books의 세션 선호 설정](../examples/books/examples/preferences/app.rs)이다. 선언 위치의 개수는 실행 SQL 수나 전체 앱의 코드 감소율을 뜻하지 않는다.
+
+[Supply의 부족 재고 내보내기](../examples/supply/src/inventory.rs)는 반복하던 조회 조건과 열 선택을 `view.objects().low_stock_lines()`에 모았다. [Board의 토론 요약](../examples/board/examples/discussion/tags.rs)은 이름 있는 중간 결과를 사용하면서 소스가 늘었다. 부모와 각각의 미리보기, 전체 건수의 구분 및 가려진 열의 생략을 유지한다. [Lantern](../dev/lantern/src/lib.rs)은 최상위 함수의 길이를 그대로 두고 직원 화면 설정을 분리했다.
 
 [현재 제품 범위](ROADMAP.md#지금) · [리팩토링 결정](DECISIONS.md#전면-리팩토링의-제품-결정) · [비밀번호 방식 비교](#비밀번호-저장-방식을-고른-근거) · [P66 이전의 비교](#p58-이후-조회와-변경을-직접-비교한-결과)
 
