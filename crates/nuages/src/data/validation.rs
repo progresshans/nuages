@@ -70,6 +70,29 @@ impl ValidatedValue for bool {
         Ok(*v)
     }
 }
+macro_rules! parsed {
+    ($($ty:ty),+) => {$(
+        impl ValidatedValue for $ty {
+            fn from_scalar(value:&Scalar)->std::result::Result<Self,&'static str>{
+                let Scalar::Text(text)=value else {return Err("invalid_type");};
+                text.parse().map_err(|_|"invalid_value")
+            }
+        }
+    )+}
+}
+parsed!(
+    super::Uuid,
+    super::IpAddr,
+    super::Slug,
+    super::UnicodeSlug,
+    super::Url,
+    super::Email
+);
+impl ValidatedValue for super::TimeDelta {
+    fn from_scalar(value: &Scalar) -> std::result::Result<Self, &'static str> {
+        Ok(Self::from_micros(i64::from_scalar(value)?))
+    }
+}
 impl<T: ValidatedValue> ValidatedValue for Option<T> {
     fn from_scalar(value: &Scalar) -> std::result::Result<Self, &'static str> {
         if matches!(value, Scalar::Null) {
