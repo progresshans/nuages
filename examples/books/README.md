@@ -425,6 +425,8 @@ NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 
 [저자 코드](src/authors.rs)는 `#[model_field(trim)]`을 선언한 문자열 타입이다. 입력 폼, 직접 저장과 동등 조회에서 양끝 공백을 제거하고 대소문자는 그대로 둔다. `" R-1 "`과 `"R-1"`을 여러 번 전송해도 같은 저자와 연결되며, `"r-1"`은 별도 코드다. 이 규칙은 기존 폼이 사용하던 공백 처리와 같다. 이전에 DB에 직접 입력한 값이 있으면 도입 전에 [표준값과 충돌 여부](../../docs/WEB.md#모델-문자열의-입력과-저장)를 확인한다.
 
+HTML을 활성화하면 [직원용 저자 관리](src/admin.rs)에 `site.register::<Author>();` 한 줄로 편집기를 추가한다. `/admin/library/author/`에서 이름을 수정하면 그 저자를 공유하는 책에 반영된다. 저자 코드는 생성할 때만 입력할 수 있다. 교정 담당자에게는 직원 자격과 `library.Author.view`·`library.Author.change`를 부여한다. 비공개 도서를 보는 권한과 도서에 저자를 연결하는 업무 권한은 따로 유지된다. 관리자의 교정은 `admin.library.Author` 이력에, 기존 등록과 도서별 연결 작업은 각각 `library.Author`와 `library.Credit`에 기록한다. [권한 회수와 이력 확인](tests/library/reading.rs)
+
 기존 도서 화면과 공개 API는 그대로 유지한다. 아래 추가 경로는 로그인해야 사용할 수 있다. 먼저 `library.manage` 권한을 가진 도서 담당자로 로그인한 뒤 4절의 `bookRequest`를 사용한다. `1`은 실제 도서 ID로 바꾼다.
 
 ```js
