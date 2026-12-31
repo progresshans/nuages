@@ -1,6 +1,61 @@
 use nuages::prelude::*;
 use serde_json::{Value, json};
 
+fn consent(value: &bool) -> std::result::Result<(), &'static str> {
+    if *value { Ok(()) } else { Err("must_agree") }
+}
+
+#[derive(Model)]
+#[model(name = "desk.Consent", table = "form_consent")]
+#[schema(fields(id, agreed, phrase(write_only)))]
+struct Consent {
+    id: Key<Self>,
+    #[column(validate=consent)]
+    agreed: bool,
+    #[column(help = "At least two words")]
+    phrase: String,
+}
+impl Policy for Consent {
+    const STAFF_PERMISSIONS: bool = true;
+}
+
+#[test]
+fn synthetic_controls_and_transport_overrides_keep_the_field_contract() -> Result<()> {
+    let check = Form::new().field(Input::for_value(Consent::AGREED));
+    for result in [
+        check.encoded(b""),
+        check.encoded(b"agreed=0"),
+        check.json(br#"{"agreed":false}"#),
+    ] {
+        let Err(Error::Validation(errors)) = result else {
+            panic!("unchecked consent accepted");
+        };
+        assert_eq!(errors[0].code, "must_agree");
+    }
+    assert!(check.encoded(b"agreed=on")?.boolean("agreed")?);
+    for input in [
+        Input::for_create(Settings::NOTE).empty_as_null(),
+        Input::for_create(Settings::NOTE).trim().empty_as_null(),
+    ] {
+        let f = Form::new().field(input);
+        assert_eq!(f.json(br#"{"note":""}"#)?.get("note"), Some(&Value::Null));
+        let shape = f.schema()?;
+        let note = &shape["properties"]["note"];
+        assert!(note.get("minLength").is_none() && note.pointer("/else/minLength").is_none());
+    }
+    let root = tempfile::tempdir()?;
+    let project = App::new("Desk")
+        .accounts(Accounts::username())
+        .mount(Resource::<Consent>::new().api("/consent/"))
+        .project(root.path())?;
+    let api = project.describe();
+    let field = &api["paths"]["/consent/"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        ["properties"]["phrase"];
+    assert_eq!(field["description"], "At least two words");
+    assert_eq!(field["writeOnly"], true);
+    Ok(())
+}
+
 fn pairs(value: &u16) -> std::result::Result<(), &'static str> {
     if value % 2 == 0 { Ok(()) } else { Err("pairs") }
 }
