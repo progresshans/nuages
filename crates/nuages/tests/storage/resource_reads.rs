@@ -1,5 +1,7 @@
 mod columns;
 mod first;
+#[cfg(feature = "sqlite")]
+mod generated;
 mod independent;
 mod leaf;
 mod measurement;

@@ -34,7 +34,7 @@ const DETAIL: &str = "/staff/manuals/1/";
 const PATH: &str = "/staff/manuals/1/files/";
 const ORIGIN: &str = "http://localhost:8000";
 
-async fn submit(
+pub(super) async fn submit(
     editor: &mut Client,
     path: &str,
     revision: u8,

@@ -588,6 +588,31 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         M::FIELDS.iter().find(|f| f.kind == Kind::Revision)
     }
 
+    // A URL or submitted selection identifies its owner even when a
+    // restricted projection omits the key from the visible table columns.
+    fn visible_identity(&self, access: &FieldAccess<M>) -> bool {
+        let visible = |field: &Field| self.readable(field) && access.permits(field);
+        M::field("id").is_ok_and(visible) && Self::revision().is_none_or(visible)
+    }
+
+    #[cfg(any(feature = "images", feature = "files"))]
+    fn media_revision(&self, row: &M, actor: Option<&Actor>) -> Result<crate::data::Revision> {
+        if !self.visible_identity(&Self::access(actor, Some(row))) {
+            return Err(Error::NotFound);
+        }
+        row.revision().ok_or(Error::Internal)
+    }
+
+    #[cfg(any(feature = "images", feature = "files"))]
+    fn hidden_media_reply(&self, ctx: &Context, admin: bool) -> Result<crate::Response> {
+        if ctx.form {
+            let area = if admin { "admin" } else { "page" };
+            crate::Response::redirect(&self.link(ctx, area, "list", None)?)
+        } else {
+            Ok(crate::Response::empty())
+        }
+    }
+
     fn audited(&self) -> bool {
         self.audit || M::AUDIT_REQUIRED || M::STAFF_PERMISSIONS
     }

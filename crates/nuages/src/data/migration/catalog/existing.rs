@@ -86,6 +86,29 @@ impl Existing<'_> {
         self.include::<M>(true)
     }
 
+    /// Compare every column and the complete ordered primary key of an
+    /// external natural-key table. This never acquires write authority.
+    pub fn composite<M: crate::data::CompositeModel>(self) -> Self {
+        self.include_composite::<M>(false)
+    }
+
+    /// Allow omitted payload columns while requiring the whole primary key.
+    pub fn partial_composite<M: crate::data::CompositeModel>(self) -> Self {
+        self.include_composite::<M>(true)
+    }
+
+    fn include_composite<M: crate::data::CompositeModel>(mut self, partial: bool) -> Self {
+        self.models.push(Mapping {
+            partial,
+            label: M::NAME,
+            table: M::TABLE,
+            model: TypeId::of::<M>(),
+            audited: false,
+            declaration: Table::from_composite::<M>,
+        });
+        self
+    }
+
     fn include<M: Model>(mut self, partial: bool) -> Self {
         self.models.push(Mapping {
             partial,

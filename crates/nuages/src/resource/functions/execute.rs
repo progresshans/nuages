@@ -309,9 +309,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let target = M::field(field.name)?;
                 if target.column != field.column
                     || target.kind != field.kind
-                    || target.kind.is_key()
-                    || target.kind == crate::data::Kind::Revision
-                    || target.timestamp.is_some()
+                    || target.managed_value()
                     || target.from_actor
                     || values
                         .insert(self.input_name(target).to_string(), value)

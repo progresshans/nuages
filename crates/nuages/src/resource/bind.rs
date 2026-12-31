@@ -339,11 +339,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 });
                 result.and_then(|v| {
                     field.check_input(&v, M::validator(f.name))?;
-                    crate::forms::Control::check(
-                        name,
-                        v,
-                        options.control.options(Some(actor)).as_deref(),
-                    )
+                    options.control.allowed(Some(actor))(name, v)
                 })
             } else if form
                 && columns.is_none()

@@ -227,8 +227,8 @@ async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -
                 .with_schema(
                     Schema::new()
                         .field(Repair::NOTE, intake)
-                        .field(Repair::TAG, redisplay)
-                        .field(Repair::VISIT, redisplay)
+                        .field(Repair::TAG, redisplay.clone())
+                        .field(Repair::VISIT, redisplay.clone())
                         .field(
                             Repair::CODE,
                             FieldOptions::new().write_only().redisplay_input(),

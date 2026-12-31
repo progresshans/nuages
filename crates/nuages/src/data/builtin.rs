@@ -109,6 +109,11 @@ label!(
     /// Stored slug with Unicode alphanumerics. Route matching is configured separately.
     UnicodeSlug
 );
+label!(
+    /// A relative UTF-8 file name, optionally with slash-separated components.
+    /// This value does not open the file or grant access to a storage object.
+    FilePath
+);
 stored_text!(IpAddr, IpAddr);
 
 /// An ordinary UUID value. It carries no model identity or foreign key.

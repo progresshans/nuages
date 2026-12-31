@@ -57,6 +57,7 @@ pub(super) fn steps(
     }
     let mysql = dialect == Dialect::MySql;
     if mysql {
+        super::metadata::preserve_marker(before, source)?;
         validate_mysql_keys(after)?;
     }
     let table = ident(&after.name);

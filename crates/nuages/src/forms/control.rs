@@ -6,12 +6,13 @@ use std::collections::BTreeSet;
 type Choices = &'static [(&'static str, &'static str)];
 type Provider = fn(Option<&Actor>) -> Vec<(String, String)>;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Control {
     pub help: Option<&'static str>,
     pub widget: Option<&'static str>,
     pub choices: Option<Choices>,
     pub provider: Option<Provider>,
+    pub files: Option<crate::FileChoices>,
 }
 
 impl Control {
@@ -27,11 +28,11 @@ impl Control {
         }
     }
 
-    pub fn select(self) -> bool {
-        self.choices.is_some() || self.provider.is_some()
+    pub fn select(&self) -> bool {
+        self.choices.is_some() || self.provider.is_some() || self.files.is_some()
     }
 
-    pub fn validate(self, field: &Field, trim: bool, rule: Option<TextRule>) -> Result<()> {
+    pub fn validate(&self, field: &Field, trim: bool, rule: Option<TextRule>) -> Result<()> {
         let invalid = |reason: &str| Error::Schema(format!("{}: {reason}", field.name));
         if self.help.is_some_and(|s| s.trim().is_empty()) {
             return Err(invalid("expected nonempty help text"));
@@ -49,6 +50,21 @@ impl Control {
         }
         if self.select() && (!matches!(field.kind, Kind::Text | Kind::Integer) || field.multiline) {
             return Err(invalid("choices need a single-line text or integer input"));
+        }
+        if let Some(files) = &self.files {
+            if self.choices.is_some()
+                || self.provider.is_some()
+                || field.text_format != Some(crate::data::TextFormat::FilePath)
+                || files.paths().is_empty()
+                || files
+                    .paths()
+                    .iter()
+                    .any(|p| field.validate_text(p.as_str()).is_err())
+            {
+                return Err(invalid(
+                    "file_choices requires a nonempty, exclusive set of FilePath values within max_len",
+                ));
+            }
         }
         if let Some(choices) = self.choices {
             if choices.is_empty() || self.provider.is_some() {
@@ -76,8 +92,18 @@ impl Control {
         Ok(())
     }
 
-    // Evaluate a dynamic list once per field, even for repeated controls.
-    pub fn options(self, actor: Option<&Actor>) -> Option<Vec<(String, String)>> {
+    // Rendering owns its labels. Binding needs only membership and should
+    // never clone the entire file catalog to check a single submission.
+    fn options(&self, actor: Option<&Actor>) -> Option<Vec<(String, String)>> {
+        if let Some(files) = &self.files {
+            return Some(
+                files
+                    .paths()
+                    .iter()
+                    .map(|p| (p.to_string(), p.to_string()))
+                    .collect(),
+            );
+        }
         if let Some(provider) = self.provider {
             return Some(provider(actor));
         }
@@ -89,24 +115,41 @@ impl Control {
         })
     }
 
-    pub fn check(
-        name: &str,
-        value: Value,
-        options: Option<&[(String, String)]>,
-    ) -> std::result::Result<Value, FieldError> {
-        if let Some(options) = options
-            && !value.is_null()
-        {
+    // Evaluate a dynamic provider once even for repeated controls.
+    pub fn allowed(
+        &self,
+        actor: Option<&Actor>,
+    ) -> impl Fn(&str, Value) -> std::result::Result<Value, FieldError> {
+        let provided = self.provider.map(|get| get(actor));
+        move |name, value| {
+            if !self.select() || value.is_null() {
+                return Ok(value);
+            }
             let number = value.as_i64().map(|n| n.to_string());
-            let wire = value.as_str().or(number.as_deref());
-            if !options.iter().any(|(key, _)| wire == Some(key.as_str())) {
-                return Err(FieldError::new(name, "invalid_value"));
+            let wire = value
+                .as_str()
+                .or(number.as_deref())
+                .ok_or_else(|| FieldError::new(name, "invalid_value"))?;
+            let ok = if let Some(files) = &self.files {
+                files
+                    .paths()
+                    .binary_search_by(|p| p.as_str().cmp(wire))
+                    .is_ok()
+            } else if let Some(options) = provided.as_ref() {
+                options.iter().any(|(key, _)| key == wire)
+            } else {
+                self.choices
+                    .is_some_and(|choices| choices.iter().any(|(key, _)| *key == wire))
+            };
+            if ok {
+                Ok(value)
+            } else {
+                Err(FieldError::new(name, "invalid_value"))
             }
         }
-        Ok(value)
     }
 
-    pub fn render(self, actor: Option<&Actor>, field: &mut Value) {
+    pub fn render(&self, actor: Option<&Actor>, field: &mut Value) {
         if let Some(help) = self.help {
             field["help"] = help.into();
         }
@@ -126,7 +169,7 @@ impl Control {
         }
     }
 
-    pub fn describe(self, schema: &mut Value, nullable: bool) {
+    pub fn describe(&self, schema: &mut Value, nullable: bool) {
         if let Some(help) = self.help {
             schema["description"] = help.into();
         }
@@ -150,7 +193,7 @@ impl Control {
             schema["enum"] = keys.into();
         }
         // Never call a request-specific provider when generating public docs.
-        if self.provider.is_some() {
+        if self.provider.is_some() || self.files.is_some() {
             schema["x-dynamic-choices"] = true.into();
         }
     }

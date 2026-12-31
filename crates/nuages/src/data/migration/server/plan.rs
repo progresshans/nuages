@@ -3,6 +3,7 @@
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
 mod account;
 mod identity;
+pub(super) mod metadata;
 mod removal;
 mod rename;
 #[cfg(feature = "mysql")]
@@ -50,6 +51,8 @@ pub(super) struct Batch {
     pub ddl_checksum: String,
     pub join: bool,
     pub app: Option<super::super::graph::Event>,
+    #[cfg(feature = "postgres")]
+    pub annotations: Vec<metadata::Annotation>,
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
     pub owners: Vec<super::super::identity::OwnerMove>,
@@ -193,6 +196,13 @@ impl Plan {
             for op in &entry.operations {
                 match op {
                     Change::Data { .. } => continue,
+                    Change::ColumnMetadata { model, column } => metadata::change(
+                        &mut steps,
+                        dialect,
+                        &entry.before.models[model],
+                        &schema.models[model],
+                        column,
+                    )?,
                     Change::DropTable { model } => {
                         let old = &entry.before.models[model];
                         if !live.remove(&old.name) {
@@ -397,7 +407,8 @@ impl Plan {
                         let mut fields = Vec::new();
                         let mut checks = Vec::new();
                         for c in &t.columns {
-                            let (definition, check) = definition(dialect, t, c)?;
+                            let (mut definition, check) = definition(dialect, t, c)?;
+                            metadata::creation(&mut definition, dialect, t, c)?;
                             fields.push(definition);
                             checks.extend(check);
                             if c.kind.is_ref() {
@@ -426,6 +437,9 @@ impl Plan {
                         );
                         let checks = t.checks.iter().map(|c| c.name(t)).collect();
                         steps.push(Step::new(dialect, &t.name, Target::Table(checks), &sql, ""));
+                        for column in &t.columns {
+                            metadata::created(&mut steps, dialect, t, column);
+                        }
                         for (index, sql) in t.index_sql_for(dialect) {
                             // MySQL installs an exact supporting index and FK
                             // atomically. Avoid creating a second copy here.
@@ -441,6 +455,9 @@ impl Plan {
                     Change::AddColumn { model, column } => {
                         let t = &schema.models[model];
                         let c = t.column(column)?;
+                        if dialect == Dialect::MySql {
+                            metadata::preserve_marker(t, c)?;
+                        }
                         let (definition, check) = definition(dialect, t, c)?;
                         let head =
                             format!("ALTER TABLE {} ADD COLUMN {definition}", ident(&t.name));
@@ -454,6 +471,7 @@ impl Plan {
                             &head,
                             &tail,
                         ));
+                        metadata::created(&mut steps, dialect, t, c);
                         if c.kind.is_ref() {
                             foreign_keys.push(foreign(
                                 dialect,
@@ -571,6 +589,8 @@ impl Plan {
                 ddl_checksum,
                 join: entry.operations.is_empty(),
                 app,
+                #[cfg(feature = "postgres")]
+                annotations: metadata::annotations(schema, dialect),
                 minimum_checks,
                 steps,
                 inverse,
@@ -985,6 +1005,9 @@ pub(super) fn column_definition(
         }
     };
     let mut definition = format!("{name} {ty}");
+    if let Some(expr) = &c.generated {
+        definition.push_str(&format!(" GENERATED ALWAYS AS {} STORED", expr.sql()));
+    }
     if !c.nullable && !c.kind.is_key() {
         definition.push_str(" NOT NULL");
     }
@@ -1156,6 +1179,7 @@ fn alter_foreign(
         ident(&parent.name)
     );
     let (head, tail) = if dialect == Dialect::MySql {
+        metadata::preserve_marker(t, column)?;
         // Stamp the unchanged column in the same atomic ALTER. A dropped
         // constraint cannot carry its own completion marker.
         let definition = definition(dialect, t, column)?.0;
@@ -1215,6 +1239,9 @@ fn transform(
 ) -> Result<()> {
     let table = ident(&t.name);
     let column = t.column(edit.destination())?;
+    if dialect == Dialect::MySql {
+        metadata::preserve_marker(t, column)?;
+    }
     let new = ident(&column.name);
     let target = Target::Transform {
         edit: edit.clone(),
@@ -1278,6 +1305,7 @@ fn transform(
                 format!("ALTER TABLE {table} MODIFY COLUMN {definition}")
             };
             steps.push(Step::new(dialect, &t.name, target, &enforce, &tail));
+            metadata::created(steps, dialect, t, column);
         }
         Edit::BoolDefault { .. } | Edit::LiteralDefault { .. } if dialect == Dialect::Postgres => {
             let operation = match column.default_sql(dialect) {
@@ -1471,7 +1499,10 @@ fn key_steps(
                 (true, true) => {
                     format!("ALTER TABLE {table} ADD CONSTRAINT {quoted} UNIQUE ({columns})")
                 }
-                (true, false) => format!("CREATE INDEX {quoted} ON {table} ({columns})"),
+                (true, false) => format!(
+                    "CREATE INDEX {quoted} ON {table} ({columns}){}",
+                    after.index_placement(&key.columns, dialect)
+                ),
                 (false, true) => format!("ALTER TABLE {table} DROP CONSTRAINT {quoted}"),
                 (false, false) => format!("DROP INDEX {quoted}"),
             };

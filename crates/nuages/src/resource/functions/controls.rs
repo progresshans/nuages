@@ -36,9 +36,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> bool {
         // Links already identify staff records even if their key is not a
         // list column. Never make that implicit for a masked key or version.
-        M::field("id").is_ok_and(|key| fields.permits(key) && self.readable(key))
-            && Self::revision().is_none_or(|rev| self.readable(rev) && fields.permits(rev))
-            && (!cb.writable || row.allows(actor, Action::Edit))
+        self.visible_identity(fields) && (!cb.writable || row.allows(actor, Action::Edit))
     }
 
     pub(in crate::resource) fn callback_checkbox(

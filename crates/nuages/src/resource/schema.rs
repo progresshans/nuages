@@ -9,7 +9,7 @@ use std::{
 };
 
 /// Per-resource input and display options. They never modify stored metadata.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct FieldOptions {
     pub(crate) control: crate::forms::Control,
     alias: Option<&'static str>,
@@ -74,6 +74,11 @@ impl FieldOptions {
         self.control.provider = Some(provider);
         self
     }
+    /// Limit a FilePath to a trusted set of existing relative names.
+    pub fn file_choices(mut self, files: crate::FileChoices) -> Self {
+        self.control.files = Some(files);
+        self
+    }
     pub fn label(mut self, label: &'static str) -> Self {
         self.label = Some(label);
         self
@@ -130,7 +135,7 @@ impl FieldOptions {
         self
     }
 
-    pub(super) fn may_redisplay(self, field: &Field, name: &str) -> bool {
+    pub(super) fn may_redisplay(&self, field: &Field, name: &str) -> bool {
         let reserved = |key: &str| {
             matches!(
                 key,
@@ -152,7 +157,7 @@ impl FieldOptions {
             && !matches!(field.kind, Kind::Bool | Kind::Document)
     }
 
-    pub(super) fn plain_entry(self, field: &Field) -> bool {
+    pub(super) fn plain_entry(&self, field: &Field) -> bool {
         self.omit_response
             && !self.no_read
             && field.readable
@@ -169,20 +174,20 @@ impl FieldOptions {
         self
     }
 
-    pub(crate) fn trims(self) -> bool {
+    pub(crate) fn trims(&self) -> bool {
         self.trim
     }
-    pub(crate) fn readable(self, f: &Field) -> bool {
+    pub(crate) fn readable(&self, f: &Field) -> bool {
         (f.readable || self.editor_reference) && !self.no_read && !self.omit_response
     }
-    pub(crate) fn writable(self, f: &Field, create: bool) -> bool {
+    pub(crate) fn writable(&self, f: &Field, create: bool) -> bool {
         if create {
             (f.create || self.editor_reference) && !self.no_create
         } else {
             (f.update || self.editor_reference) && !self.no_update
         }
     }
-    pub(crate) fn required(self, create: bool) -> bool {
+    pub(crate) fn required(&self, create: bool) -> bool {
         if create {
             self.require_create
         } else {
@@ -191,7 +196,7 @@ impl FieldOptions {
     }
     // This copy is only used to validate/display external data. Keep the
     // logical model name for value access and the original Field for SQL.
-    pub(crate) fn descriptor(self, f: &Field, read: bool, nested: bool) -> Field {
+    pub(crate) fn descriptor(&self, f: &Field, read: bool, nested: bool) -> Field {
         let mut field = f.clone();
         // The scalar key is input only. Never prefill an edit form from
         // the stored FK when a nested read might hide the target or its id.
@@ -310,7 +315,7 @@ impl Rules {
         let mut options = self
             .columns
             .get(f.name)
-            .map(|(_, r)| *r)
+            .map(|(_, r)| r.clone())
             .unwrap_or_default();
         if options.writable(f, true) || options.writable(f, false) {
             options.control.help = options.control.help.or(f.help);
@@ -371,7 +376,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(invalid(name, "has duplicate schema declarations"));
         }
         let mut names: BTreeSet<_> = M::FIELDS.iter().flat_map(|f| [f.name, f.column]).collect();
-        for &(field, options) in rules.columns.values() {
+        for (field, options) in rules.columns.values() {
+            let field = *field;
             let f = M::field(field.name)?;
             let bad = |why: &str| invalid(f.name, why);
             if options.editor_reference

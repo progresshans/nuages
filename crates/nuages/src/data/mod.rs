@@ -3,7 +3,9 @@
 mod binary;
 pub use binary::Binary;
 mod builtin;
-pub use builtin::{Email, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+mod file_path;
+pub use builtin::{Email, FilePath, IpAddr, Slug, TimeDelta, UnicodeSlug, Url, Uuid};
+pub use file_path::FileChoices;
 mod calendar;
 pub(crate) mod current;
 pub use current::atomic;
@@ -273,6 +275,31 @@ pub enum LiteralDefault<T = &'static str> {
     Text(T),
 }
 
+/// A deterministic, same-row operation for a stored generated column.
+/// References use logical names on a model and physical names in history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeneratedExpression<T = &'static str> {
+    pub left: GeneratedOperand<T>,
+    pub right: GeneratedOperand<T>,
+    pub operator: GeneratedOperator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedOperand<T> {
+    Column(T),
+    Integer(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedOperator {
+    Add,
+    Subtract,
+    Multiply,
+}
+
 /// Storage and request metadata produced from one field declaration.
 /// The public read/write flags are upper bounds that policy may narrow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +319,10 @@ pub struct Field {
     pub factory: bool,
     pub text_format: Option<TextFormat>,
     pub max_len: Option<usize>,
+    /// Public physical column description. Separate from a form label or help text.
+    pub db_comment: Option<&'static str>,
+    /// PostgreSQL placement of this column's explicit single-column index.
+    pub db_tablespace: Option<&'static str>,
     pub min: Option<i64>,
     pub max: Option<i64>,
     /// Exact, bounded integer values use JSON numbers. Wide integers use strings.
@@ -302,6 +333,8 @@ pub struct Field {
     pub from_actor: bool,
     /// Set by the ORM clock. This does not install a database default.
     pub timestamp: Option<AutoTimestamp>,
+    /// Computed by the database after each write and omitted from assignments.
+    pub generated: Option<GeneratedExpression>,
     pub label: &'static str,
     pub help: Option<&'static str>,
     pub blank: Option<bool>,
@@ -407,6 +440,8 @@ impl Field {
             factory: false,
             text_format: None,
             max_len: None,
+            db_comment: None,
+            db_tablespace: None,
             min: None,
             max: None,
             numeric_integer: false,
@@ -415,6 +450,7 @@ impl Field {
             on_delete: None,
             from_actor: false,
             timestamp: None,
+            generated: None,
             label: name,
             help: None,
             blank: None,
@@ -483,6 +519,15 @@ impl Field {
         self.factory || matches!(self.literal_default, Some(LiteralDefault::Now))
     }
 
+    // These values are always supplied by the ORM or the database. A
+    // default can be overridden by a normal assignment.
+    pub(crate) fn managed_value(&self) -> bool {
+        self.kind.is_key()
+            || self.kind == Kind::Revision
+            || self.timestamp.is_some()
+            || self.generated.is_some()
+    }
+
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
         !self.nullable
@@ -490,6 +535,7 @@ impl Field {
             && self.literal_default.is_none()
             && !self.factory
             && self.timestamp.is_none()
+            && self.generated.is_none()
     }
 
     /// The declared insert default in its wire representation. Respect field

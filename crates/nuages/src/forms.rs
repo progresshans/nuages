@@ -306,6 +306,11 @@ impl Input {
         self.field.name = name;
         self
     }
+    /// Limit a FilePath to a trusted set of existing relative names.
+    pub fn file_choices(mut self, files: crate::FileChoices) -> Self {
+        self.control.files = Some(files);
+        self
+    }
     pub fn label(mut self, label: &'static str) -> Self {
         self.field.label = label;
         self
@@ -721,13 +726,13 @@ impl Form {
                 {
                     continue;
                 }
-                let options = input.control.options(actor);
+                let allowed = input.control.allowed(actor);
                 let clean = |value: &Value| {
                     input
                         .clean(value, html)
                         .and_then(|value| {
                             f.check_input(&value, input.validator)?;
-                            Control::check(f.name, value, options.as_deref())
+                            allowed(f.name, value)
                         })
                         .map_err(|e| f.input_error(e))
                 };

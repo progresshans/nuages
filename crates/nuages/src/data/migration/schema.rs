@@ -47,6 +47,10 @@ pub(super) enum Change {
         model: String,
         column: String,
     },
+    ColumnMetadata {
+        model: String,
+        column: String,
+    },
     AlterKeys {
         model: String,
         add: Vec<super::keys::Key>,
@@ -121,7 +125,13 @@ pub(super) struct Column {
     pub default: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub literal_default: Option<LiteralDefault<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<crate::data::GeneratedExpression<String>>,
     pub max_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_tablespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<i64>,
     pub target: Option<String>,
@@ -198,6 +208,15 @@ impl Column {
                 }
             }
         };
+        if let Some(expression) = &self.generated {
+            // SQLite promotes overflowing integer arithmetic to floating
+            // point. Inspect the expression before INTEGER affinity can
+            // round it back into the stored range, including MIN - 1.
+            let value = expression.sql();
+            sql.push_str(&format!(
+                " GENERATED ALWAYS AS {value} STORED CHECK (typeof({value}) IN ('integer','null'))"
+            ));
+        }
         if !self.nullable && self.kind != Kind::Key {
             sql.push_str(" NOT NULL");
         }
@@ -361,6 +380,18 @@ impl Table {
         // Materialize upper bounds as ordinary named checks. Old snapshots
         // and databases without an upper bound keep their original digest.
         for field in fields {
+            if field.generated.is_some()
+                && (field.factory
+                    || field.create
+                    || field.update
+                    || field.timestamp.is_some()
+                    || (model.validator)(field.name).is_some())
+            {
+                return Err(Error::Schema(format!(
+                    "generated field {name}.{} cannot accept input",
+                    field.name
+                )));
+            }
             if let Some(max) = field.max {
                 if field.kind != Kind::Integer
                     || field.min.is_some_and(|min| min > max)
@@ -447,12 +478,18 @@ impl Table {
                 nullable: field.nullable,
                 unique: field.unique,
                 default: field.default,
+                generated: field
+                    .generated
+                    .map(|expr| expr.physical(physical))
+                    .transpose()?,
                 literal_default: field.literal_default.map(|v| match v {
                     LiteralDefault::Now => LiteralDefault::Now,
                     LiteralDefault::Integer(n) => LiteralDefault::Integer(n),
                     LiteralDefault::Text(s) => LiteralDefault::Text(s.to_owned()),
                 }),
                 max_len: field.max_len,
+                db_comment: field.db_comment.map(str::to_owned),
+                db_tablespace: field.db_tablespace.map(str::to_owned),
                 min: field.min,
                 target: field.target.map(Into::into),
                 on_delete: field.on_delete,
@@ -499,6 +536,7 @@ impl Table {
             for name in &self.primary {
                 let column = self.column(name)?;
                 if column.nullable
+                    || column.generated.is_some()
                     || column.default.is_some()
                     || column.literal_default.is_some()
                     || !matches!(
@@ -559,7 +597,9 @@ impl Table {
             }
         }
         for column in &self.columns {
+            self.validate_metadata(column)?;
             column.validate_default(&self.name)?;
+            column.validate_generated(self)?;
             if column.native && !column.kind.supports_native() {
                 return Err(Error::Schema(format!(
                     "unsupported native type on {}.{}",
@@ -648,13 +688,14 @@ impl Table {
     ) -> impl Iterator<Item = (String, String)> + '_ {
         self.indexes
             .iter()
-            .map(|key| {
+            .map(move |key| {
                 let name = self.index_name(key);
                 let sql = format!(
-                    "CREATE INDEX {} ON {} ({})",
+                    "CREATE INDEX {} ON {} ({}){}",
                     ident(&name),
                     ident(&self.name),
-                    column_list(key)
+                    column_list(key),
+                    self.index_placement(key, dialect)
                 );
                 (name, sql)
             })
@@ -979,11 +1020,15 @@ impl Schema {
                     "model removal or rename is ambiguous for {name}"
                 )));
             };
+            // A change to a comment or a secondary index location is
+            // independent of tuple identity. Adjust only those annotations
+            // before comparing key members, just as for ordinary columns.
+            let previous = after.metadata_changes(name, before, &mut steps);
             if before.primary != after.primary
                 || before
                     .primary
                     .iter()
-                    .any(|name| before.column(name).ok() != after.column(name).ok())
+                    .any(|name| previous.column(name).ok() != after.column(name).ok())
             {
                 return Err(Error::Schema(format!(
                     "changing primary key fields or their order on {name} requires a separate table and data migration"
@@ -999,7 +1044,7 @@ impl Schema {
                     "changing scope on {name} needs an explicit migration"
                 )));
             }
-            if let Some(change) = after.key_change(name, before)? {
+            if let Some(change) = after.key_change(name, &previous)? {
                 steps.push(change);
             }
             if before.checks != after.checks {
@@ -1044,10 +1089,31 @@ impl Schema {
                 col.name
             )));
         }
-        if let Some(error) = super::upgrade::missing_fill(name, after, col) {
+        if col.generated.is_some() {
+            // A generated addition computes existing rows. Server ADD COLUMN
+            // statements run in physical column order.
+            col.validate_generated(after)?;
+            for field in after
+                .columns
+                .iter()
+                .skip_while(|f| f.name != col.name)
+                .skip(1)
+            {
+                if col
+                    .generated
+                    .as_ref()
+                    .is_some_and(|expr| expr.uses(&field.name))
+                {
+                    return Err(Error::Schema(format!(
+                        "add {}.{} before generated column {}",
+                        name, field.name, col.name
+                    )));
+                }
+            }
+        } else if let Some(error) = super::upgrade::missing_fill(name, after, col) {
             return Err(error);
         }
-        if !col.nullable
+        if (!col.nullable && col.generated.is_none())
             || col.unique
             || col.default.is_some()
             || col.literal_default.is_some()
@@ -1055,7 +1121,7 @@ impl Schema {
             || col.kind == Kind::Revision
         {
             return Err(Error::Schema(format!(
-                "only nullable additions without a default or unique constraint are supported ({name}.{})",
+                "automatic additions require a nullable or generated column without a default or unique constraint ({name}.{})",
                 col.name
             )));
         }
@@ -1071,6 +1137,11 @@ impl Schema {
         let mut sql = Vec::new();
         for change in changes {
             match change {
+                Change::ColumnMetadata { .. } => {
+                    return Err(Error::Schema(
+                        "column metadata requires migration format 2".into(),
+                    ));
+                }
                 Change::AlterChecks { .. } => {
                     return Err(Error::Schema(
                         "model CHECK changes require migration format 5".into(),
@@ -1115,6 +1186,11 @@ impl Schema {
                 Change::AddColumn { model, column } => {
                     let table = &self.models[model];
                     let col = table.column(column)?;
+                    if col.generated.is_some() {
+                        return Err(Error::Schema(
+                            "stored generated additions require a table rebuild".into(),
+                        ));
+                    }
                     sql.push(format!(
                         "ALTER TABLE {} ADD COLUMN {}",
                         ident(&table.name),

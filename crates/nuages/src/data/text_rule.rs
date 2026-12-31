@@ -11,6 +11,7 @@ pub enum TextFormat {
     Email,
     Slug,
     UnicodeSlug,
+    FilePath,
     Uuid,
     IpAddr,
     /// Absolute HTTP(S) link with a host and no embedded credentials.
@@ -76,6 +77,7 @@ impl TextFormat {
             {
                 Err("invalid_value")
             }
+            Self::FilePath if !super::file_path::valid(value) => Err("invalid_value"),
             Self::Slug if !crate::input::valid_slug(value) => Err("invalid_value"),
             Self::Url if !web_url(value) => Err("invalid_url"),
             Self::Choices(entries) if !entries.iter().any(|(key, _)| *key == value) => {

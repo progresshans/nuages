@@ -384,6 +384,7 @@ pub(super) fn compile(
                 "longtext".into()
             }
         };
+        super::plan::metadata::preserve_marker(after, c)?;
         alter.text.push(Text {
             name: c.name.clone(),
             old: ty(was),

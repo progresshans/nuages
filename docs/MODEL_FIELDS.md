@@ -24,6 +24,35 @@ struct Entry {
 - [복합 기본 키가 있는 저장 모델](MODELS.md#여러-열을-기본-키로-쓰는-저장-모델)도 일반 열에 상수·함수·DB 기본값과 `check`를 사용할 수 있다. 기본 키의 모든 구성 값은 직접 전달한다. [창고 선반 검사](../crates/nuages/tests/storage/query_flow/composite.rs)는 함수로 정한 값과 명시한 NULL을 구분하고, 변경 시 저장 시각과 기존 값을 유지한다.
 - 기존 시각 열에는 `Upgrade::literal_default::<Entry>("issued")`를 사용한다. 과거 데이터에 대한 값 채우기는 별도 결정이다. [기존 값 보존](../crates/nuages/tests/storage/defaults.rs)과 [충돌·일괄 삽입](../crates/nuages/tests/storage/query_flow/automatic.rs)을 함께 확인한다.
 
+## 열 설명과 인덱스 위치
+
+```rust
+#[derive(Model)]
+#[model(name = "library.Shelf", table = "library_shelf")]
+struct Shelf {
+    id: Key<Self>,
+    #[column(
+        max_len = 32,
+        db_comment = "Shelf code within a room",
+        index,
+        db_tablespace = "pg_default"
+    )]
+    code: String,
+}
+```
+
+`db_comment`는 마이그레이션에 기록할 물리 열 설명이다. 화면의 `label`, 입력 안내인 `help`와 독립적이다. 주석은 DB 사용자와 마이그레이션 파일을 읽을 수 있는 사람에게 보인다. 자격 증명이나 개인 데이터는 넣지 않는다. 빈 설명과 NUL은 허용하지 않는다. 기존 설명을 지울 때는 속성을 제거한다.
+
+`db_tablespace`는 같은 열의 `index`로 선언한 단일 인덱스에 적용한다. PostgreSQL에 준비된 테이블스페이스 이름 한 개를 쓴다. 이름은 영문자나 밑줄로 시작하고 이어서 영문자·숫자·밑줄을 쓸 수 있다. PostgreSQL 기본 식별자 한도인 63바이트까지 허용한다. 모델 등록이나 마이그레이션이 테이블스페이스를 생성하거나 권한을 부여하지 않는다.
+
+| 엔진 | 열 설명 | 인덱스 위치 |
+|---|---|---|
+| PostgreSQL | 처음 만들거나 열을 추가하고, 기존 설명을 바꾸거나 삭제할 수 있다. | 명시한 위치에 만들고 기존 단일 열 인덱스의 위치를 변경한다. 위치 설정을 제거하면 `pg_default`로 이동한다. |
+| MySQL | 테이블 최초 생성 시 사용한다. ADD·MODIFY가 열 주석을 복구 표식으로 써야 하는 경우에는 계획을 거절한다. | 위치 설정을 이력에만 기록하고 진단에 표시한다. |
+| SQLite | 이력에만 기록하고 진단에 표시한다. | 인덱스 자체는 생성하고 위치 설정은 이력에만 기록한다. |
+
+[서가 관리 소비 앱](../examples/books/src/shelves.rs) · [엔진별 변경과 실패 복구](DATABASES.md#열-설명과-인덱스-위치의-변경)
+
 ## 생성 시각과 수정 시각
 
 ```rust
@@ -93,6 +122,34 @@ struct Seats {
 - `i16`, `i32`, `u16`, `u32`는 JSON 정수, HTML에서 십진 정수 입력을 받는다. `i64`의 외부 표현은 계속 문자열이다. 모델 타입에 맞는 범위에 `min`·`max`로 추가 제약을 줄 수 있다. NULL은 `Option`으로 정한다. 좁은 열의 합계는 i64로 받는다.
 - SQLite INTEGER, 서버 BIGINT에 범위 제약을 저장한다. `u32::MAX`도 부호 있는 BIGINT에 들어간다. 물리적인 열 너비를 16비트로 줄이지 않는다. 기존 열에 좁은 타입을 적용하기 전에 기존 최솟값·최댓값과 기본값을 확인한다. 상한은 기존 마이그레이션의 CHECK로 저장한다. 범위를 벗어난 값을 자르거나 새 값으로 바꾸지 않는다.
 - `db_column`은 모델의 이름과 다른 기존 열을 지정한다. 위 예에서 조회·폼·명세는 seats, SQL과 제약은 capacity를 사용한다. `index`는 단일 열 인덱스다. 복합 인덱스는 `#[model(index(...))]`를 쓴다. 기존 열의 이름을 실제로 바꾸려면 마이그레이션에서 이름 변경을 지정한다.
+
+## DB가 계산하는 저장 열
+
+[Shop 주문 항목](../examples/shop/src/models.rs)은 상품의 현재 가격 대신 결제 당시 저장한 단가와 수량으로 소계를 계산한다.
+
+```rust
+#[derive(Model)]
+#[model(name = "shop.Cost", table = "shop_cost")]
+#[schema(fields(id, unit_price, quantity, subtotal))]
+struct Cost {
+    id: Key<Self>,
+    #[column(db_column = "unit_price_minor", min = 0)]
+    unit_price: i64,
+    #[column(min = 1)]
+    quantity: i64,
+    #[column(generated = unit_price * quantity, min = 0)]
+    subtotal: i64,
+}
+
+let item = Cost::create([Cost::UNIT_PRICE.set(450), Cost::QUANTITY.set(2)]).await?;
+assert_eq!(item.subtotal, 900);
+let item = Cost::update(item.id, None, [Cost::QUANTITY.set(3)]).await?;
+assert_eq!(item.subtotal, 1350);
+```
+
+- DB는 행을 저장하거나 변경할 때마다 계산한 값을 저장한다. 조회, 조건, 정렬과 집계에서는 다른 정수 열처럼 사용할 수 있다. `#[schema]`에서 선택해도 생성·수정 입력이나 편집 대상으로 사용하지 않는다. 직접 대입과 일괄 쓰기, 과거 모델의 입력도 거절한다.
+- 같은 행의 저장된 정수 열과 다른 정수 열 또는 정수 리터럴에 `+`, `-`, `*` 중 하나를 적용한다. 참조에는 Rust 필드 이름을 쓴다. 입력 중 NULL이 가능하면 결과도 `Option`이어야 한다. 복합 기본 키의 정수 열은 식의 입력으로 쓸 수 있다. 계산 열 자체를 키 구성 요소로 지정할 수 없다. 식의 피연산자나 결과로 자동 발급 키·UUID·다른 계산 열·고정 소수점은 지원하지 않는다. 다른 모델의 값, 여러 단계 연산이나 DB 함수가 필요하면 조회 식이나 서비스 로직을 사용한다.
+- 기존 값에 한 번 적용하는 기본값과 달리 이후 행 변경에도 계속 적용된다. 계산 열에는 상수·함수·DB 기본값, 검증 함수, 날짜별 고유성 검사 또는 자동 시각을 함께 지정할 수 없다. 외부 DB의 임의 생성 식은 자동 추론하지 않는다. [이전, 범위 초과와 복구](DATABASES.md#저장-계산-열을-추가할-때)
 
 ## PostgreSQL 전용 배열과 구간
 

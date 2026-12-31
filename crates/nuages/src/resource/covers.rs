@@ -123,7 +123,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx: &Context,
         id: ObjectId,
         file: &str,
-        rev: Option<Revision>,
+        rev: Revision,
         admin: bool,
     ) -> Result<Value> {
         let area = if admin { "admin_" } else { "" };
@@ -164,10 +164,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         .key_query(Some(actor))?
                         .get_on(read.connection(), id)
                         .await?;
+                    let revision = self.media_revision(&row, Some(actor))?;
                     if (admin && !self.manages(Some(actor))) || !row.allows(actor, Action::Edit) {
                         return Err(Error::Forbidden);
                     }
-                    if bind::expected(&ctx.data, true, Some("version"))? != row.revision() {
+                    if bind::expected(&ctx.data, true, Some("version"))? != Some(revision) {
                         return Err(Error::StaleVersion);
                     }
                 }
@@ -176,13 +177,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     .change(&ctx, Some(id), Mutation::Attach(&stage), admin)
                     .await
                 {
-                    Ok(result) => ctx.json(self.cover_metadata(
-                        &ctx,
-                        id.object_id(),
-                        &stage.id,
-                        result.revision,
-                        admin,
-                    )?)?,
+                    Ok(result) => {
+                        let Some(version) = result.visible_revision else {
+                            return self.hidden_media_reply(&ctx, admin);
+                        };
+                        ctx.json(self.cover_metadata(
+                            &ctx,
+                            id.object_id(),
+                            &stage.id,
+                            version,
+                            admin,
+                        )?)?
+                    }
                     Err(e) => {
                         if !matches!(e, Error::CommitUnknown) && media.abort(&stage).await.is_ok() {
                             let _ = media.cleanup().await;
@@ -192,7 +198,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
             Route::Detach => {
-                self.change(&ctx, Some(id), Mutation::Detach, admin).await?;
+                let result = self.change(&ctx, Some(id), Mutation::Detach, admin).await?;
+                if result.visible_revision.is_none() {
+                    return self.hidden_media_reply(&ctx, admin);
+                }
                 Response::empty()
             }
             _ => {
@@ -208,6 +217,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     .key_query(ctx.actor())?
                     .get_on(tx.connection_mut(), id)
                     .await?;
+                let revision = self.media_revision(&row, ctx.actor())?;
                 let file = media
                     .current(tx.connection_mut(), M::TABLE, id.object_id())
                     .await?
@@ -218,7 +228,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         &ctx,
                         id.object_id(),
                         &file,
-                        row.revision(),
+                        revision,
                         admin,
                     )?);
                 }

@@ -4,6 +4,35 @@
 
 P0의 [Board](../examples/board/src/lib.rs)는 글 한 건에 **현재 대표 이미지 한 장**을 연결한다. 서버에는 화면용 이미지와 축소본을 저장한다. 업로드 원문은 공개하거나 영구 보관하지 않는다. 이미지 조회는 해당 글의 읽기 권한을, 교체와 해제는 글의 편집 권한을 따른다.
 
+## 기존 파일을 선택하는 입력
+
+이미 등록한 인쇄용 템플릿에서 하나를 선택할 때는 `FilePath`와 `FileChoices`를 사용할 수 있다. 파일의 내용이나 서버의 전체 경로를 응답에 포함하지 않는다.
+
+```rust
+#[derive(Model)]
+#[model(name = "print.Layout", table = "print_layout")]
+#[schema(fields(id, template))]
+struct Layout {
+    id: Key<Self>,
+    #[column(max_len = 60)]
+    template: FilePath,
+}
+
+let files = FileChoices::read_dir("templates")?
+    .matching(|path| path.ends_with(".html"));
+let input = Input::for_create(Layout::TEMPLATE).file_choices(files.clone());
+let form = Form::new().field(input);
+let editor = FieldOptions::new().file_choices(files);
+let app = App::new("Print").accounts(Accounts::username()).admin(|admin| {
+    admin.register::<Layout>().field(Layout::TEMPLATE, editor);
+});
+```
+
+- 목록은 앱을 시작할 때 신뢰하는 폴더에서 한 번 읽는다. 직속 일반 파일을 모으고 숨김 파일·하위 폴더·심볼릭 링크는 건너뛴다. 정렬한 상대 경로만 보유하며 폼마다 디렉터리를 다시 열지 않는다. 직접 만든 목록에는 `FileChoices::new`를 쓴다. 비어 있거나 필드 조건에 맞지 않는 목록은 구성 오류다.
+- 파일명은 상위 경로·절대 경로·역슬래시를 허용하지 않는다. [폼·리소스·관리자](../crates/nuages/tests/storage/forms/file_paths.rs)에서 제출값이 해당 목록에 있는지 확인한다. 공개 명세에는 파일 목록을 넣지 않는다. 사용 주체마다 목록이 다르면 기존 `choices_for`를 쓴다.
+- `FilePath` 자체는 이름의 표현만 검사한다. 파일을 열 권한, 디렉터리 변경, 삭제·교체와 심볼릭 링크 처리는 실제 파일을 사용하는 서비스 책임이다. 업로드와 저장소의 수명 주기는 아래 파일·이미지 필드에서 관리한다.
+- `FieldOptions`는 카탈로그를 공유하기 위해 Clone을 구현한다. 같은 설정을 여러 열에 넘길 때는 두 번째 사용 전까지 `.clone()`한다.
+
 ## 모델에서 파일과 이미지를 선언하기
 
 [Board 게시글](../examples/board/src/articles.rs)의 대표 이미지와 [Agenda 예약](../examples/agenda/src/reservations.rs)의 문서처럼 소유 모델에 필드를 선언한다. 문서는 `files`, 이미지는 `images` 기능을 선택한다. 아래 문서는 한 번에 두 개까지, 파일당 2 MiB까지 받는 앱의 예다.
@@ -44,6 +73,12 @@ let app = App::new("Manuals")
 - `#[file]`에는 앱에 맞춘 `max_bytes`가 필요하다. `max_count`의 기본값은 1이다. `slot = "documents"`를 쓰면 Rust 필드 이름을 바꿔도 저장된 연결과 multipart 이름을 유지할 수 있다. `read`와 `write`는 소유 행의 권한을 추가로 좁히며 `validate`와 `validate_reader`는 각각 바이트와 스트림을 검사한다. [행사 포스터와 신청서](../examples/agenda/src/lib.rs)는 같은 소유 행에서도 서로 다른 공개 범위를 사용한다.
 - 한 모델에는 대표 이미지 한 장을 선언한다. `#[image(options = image_options)]`처럼 `fn() -> ImageOptions`를 지정할 수 있다. 이미지 필드의 Rust 이름을 바꿔도 기존 `cover` 경로와 multipart의 `file` 이름은 유지된다. 파일의 실제 저장 경로와 객체 이름은 저장소가 관리한다.
 
+## 소유 레코드의 공개 범위
+
+공개 화면과 관리자 모두 리소스가 소유 행의 ID와 버전을 보여 줄 때만 첨부·미리보기·교체 메뉴를 표시한다. 행별 접근 규칙으로 둘 중 하나가 가려지면 해당 행의 파일 목록·다운로드·이미지·교체·연결 해제 요청도 404다. 문서는 각 첨부 항목의 읽기·쓰기 규칙을 추가로 확인한다.
+
+교체 시 업로드를 처리하기 전에 한 번, 저장 직전 잠근 행에서 한 번 더 권한과 버전을 확인한다. 새 버전에서 소유 행이나 ID·버전, 교체한 문서 중 하나의 읽기 권한이 사라질 수 있다. 이때 [허용된 변경과 감사 기록은 유지하고](../crates/nuages/tests/storage/attachments/visibility.rs) API는 파일 이름·주소·버전 없이 204를 반환한다. HTML 폼은 해당 화면의 목록으로 돌아간다.
+
 ## 앱에서 켜기
 
 [Nuages 크레이트](../crates/nuages/Cargo.toml)의 `images` 기능을 켠 뒤 버전 필드가 있는 리소스에 모델의 대표 이미지를 연결한다. 모델에 가상 필드를 두지 않는 앱은 기존 `.cover(ImageOptions::default())` 등록도 사용할 수 있다. Board 예제는 `html`과 `images`를 기본으로 켠다. HTML 없이 JSON API와 이미지만 사용하는 구성도 가능하다. `images`를 끄면 이미지 코덱이 빠지고 `files`도 끄면 객체 저장소 의존성이 빠진다. `tempfile`은 마이그레이션과 개발용 메일함에도 사용한다.
@@ -56,7 +91,7 @@ let app = App::new("Manuals")
 
 | 경로 | 요청과 성공 응답 |
 | --- | --- |
-| `POST /api/articles/{id}/cover/` | multipart에 `file` 한 개와 기대 `version`을 보낸다. 생성·교체 성공 시 200과 새 메타데이터를 반환한다. |
+| `POST /api/articles/{id}/cover/` | multipart에 `file` 한 개와 기대 `version`을 보낸다. 저장 후 읽을 수 있으면 200과 새 메타데이터를 반환한다. 읽기 권한이 사라지면 204다. |
 | `GET /api/articles/{id}/cover/` | 200과 현재 연결의 메타데이터를 반환한다. 연결이 없으면 404다. |
 | `DELETE /api/articles/{id}/cover/?version=3` | 현재 연결을 해제한다. 204 응답 후 다음 변경 전 글 버전을 다시 읽는다. |
 | `GET /articles/{id}/cover/{file_id}/display/` | 현재 연결된 화면용 이미지를 반환한다. |
@@ -141,7 +176,7 @@ let events = Resource::<Event>::new()
 | 요청 | 결과 |
 | --- | --- |
 | `GET /api/events/{id}/files/` | 현재 `version`과 허용된 `files` 목록을 반환한다. 각 파일에는 `id`, `slot`, `name`, 바이트 수 `size`, 내려받기 주소 `url`이 있다. |
-| `POST /api/events/{id}/files/` | multipart에 `version`과 한 개 이상의 파일을 보낸다. 신청서 두 개는 `application`을 두 번 보내고 포스터는 `poster`로 보낸다. **전송한 항목의 기존 파일을 모두 교체**하고 생략한 항목은 유지한다. 200 응답은 새 버전과 이번에 저장한 파일만 담는다. |
+| `POST /api/events/{id}/files/` | multipart에 `version`과 한 개 이상의 파일을 보낸다. 신청서 두 개는 `application`을 두 번 보내고 포스터는 `poster`로 보낸다. **전송한 항목의 기존 파일을 모두 교체**하고 생략한 항목은 유지한다. 200 응답은 새 버전과 이번에 저장한 파일만 담는다. 저장한 결과를 읽을 수 없으면 204다. |
 | `GET /api/events/{id}/files/{file_id}/` | 현재 연결된 파일을 `application/octet-stream`과 `Content-Disposition: attachment`로 내려받는다. 교체된 주소나 숨겨진 파일은 404다. |
 | `DELETE /api/events/{id}/files/{file_id}/?version=2` | 지정한 파일 한 개만 해제한다. 204 응답 후 다음 쓰기 전에 버전을 다시 읽는다. |
 

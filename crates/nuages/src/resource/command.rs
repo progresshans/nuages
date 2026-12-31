@@ -35,6 +35,17 @@ pub(super) enum Mutation<'a> {
 }
 
 impl Mutation<'_> {
+    #[cfg(any(feature = "images", feature = "files"))]
+    fn is_media(&self) -> bool {
+        match self {
+            #[cfg(feature = "images")]
+            Self::Attach(_) | Self::Detach => true,
+            #[cfg(feature = "files")]
+            Self::Files(_) => true,
+            _ => false,
+        }
+    }
+
     fn is_edit(&self) -> bool {
         matches!(
             self,
@@ -53,7 +64,7 @@ pub(super) struct Changed {
     #[cfg(feature = "images")]
     media_changed: bool,
     #[cfg(any(feature = "images", feature = "files"))]
-    pub revision: Option<crate::data::Revision>,
+    pub visible_revision: Option<crate::data::Revision>,
 }
 
 impl Changed {
@@ -64,7 +75,7 @@ impl Changed {
             #[cfg(feature = "images")]
             media_changed: false,
             #[cfg(any(feature = "images", feature = "files"))]
-            revision: row.revision(),
+            visible_revision: None,
         }
     }
 }
@@ -269,6 +280,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let query = self.key_query(Some(&actor))?;
         #[cfg(feature = "images")]
         let mut media_changed = matches!(mutation, Mutation::Attach(_) | Mutation::Detach);
+        #[cfg(any(feature = "images", feature = "files"))]
+        let mut disclose_media = false;
         let signup = matches!(mutation, Mutation::Signup(_));
         let staff = matches!(mutation, Mutation::Staff(..));
         let audit = staff || self.audited();
@@ -332,6 +345,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     query
                 };
                 let current = query.get_for_update(tx.connection_mut(), id).await?;
+                #[cfg(any(feature = "images", feature = "files"))]
+                if mutation.is_media() {
+                    self.media_revision(&current, Some(&actor))?;
+                }
                 if child.is_some() || matches!(mutation, Mutation::ParentEdit(_)) {
                     let access = Self::access(Some(&actor), Some(&current));
                     if child.is_some_and(|(via, _)| !access.permits(via))
@@ -568,6 +585,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         }
                         (action_name, submitted, updated, notify)
                     };
+                    // The new revision can change the row mask or the
+                    // document's policy. Commit the authorized mutation and
+                    // keep its audit, but don't return newly hidden metadata.
+                    #[cfg(any(feature = "images", feature = "files"))]
+                    if mutation.is_media() {
+                        disclose_media =
+                            self.visible_identity(&Self::access(Some(&actor), Some(&updated)));
+                        #[cfg(feature = "files")]
+                        if let Mutation::Files(super::files::Change::Set(batch)) = mutation {
+                            disclose_media &= self.batch_visible(&updated, &actor, batch)?;
+                        }
+                    }
                     self.check_periods(&mut tx, &actor, &updated, Some(&current))
                         .await?;
                     // Compare the locked row against the actual stored values,
@@ -637,9 +666,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 #[cfg(feature = "images")]
                 media_changed,
                 id: key.object_id(),
-                data,
                 #[cfg(any(feature = "images", feature = "files"))]
-                revision: rev,
+                visible_revision: rev.filter(|_| disclose_media && !data.is_null()),
+                data,
             },
         ))
     }
