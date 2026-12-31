@@ -1,4 +1,5 @@
 //! An independent confirmation form with one set of fields for both transports.
+mod choices;
 mod contracts;
 mod formset;
 mod guest;

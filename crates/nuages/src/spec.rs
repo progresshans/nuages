@@ -325,6 +325,8 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
     }
 }
 
+const SLUG_PATTERN: &str = "^[A-Za-z0-9_-]+$";
+
 pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
         Kind::Ref | Kind::UuidRef if read && !field.related.is_empty() => {
@@ -341,6 +343,22 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
         result["x-minimum"] = min.to_string().into();
     }
     if field.kind == Kind::Text {
+        use crate::data::TextFormat;
+        match field.text_format {
+            Some(TextFormat::Email) => result["format"] = "email".into(),
+            Some(TextFormat::Slug) => result["pattern"] = SLUG_PATTERN.into(),
+            Some(TextFormat::Choices(choices)) if read => {
+                let mut values = choices
+                    .iter()
+                    .map(|(wire, _)| json!(wire))
+                    .collect::<Vec<_>>();
+                if field.nullable {
+                    values.push(Value::Null);
+                }
+                result["enum"] = values.into();
+            }
+            _ => {}
+        }
         if let Some(limit) = field.max_len {
             result["maxLength"] = limit.into();
         }
@@ -387,7 +405,14 @@ pub(crate) fn normalized_text(schema: &mut Value, trim: bool, rule: Option<TextR
     }
     if trim || custom {
         let mut canonical = Map::new();
-        for key in ["minLength", "maxLength", "pattern", "enum"] {
+        for key in [
+            "minLength",
+            "maxLength",
+            "pattern",
+            "enum",
+            "format",
+            "allOf",
+        ] {
             if key == "minLength" && !custom {
                 continue;
             }
@@ -733,7 +758,7 @@ fn path_schema(kind: PathKind) -> Value {
         PathKind::Key => key(),
         PathKind::Uuid => uuid(),
         PathKind::FileId => file_id(),
-        PathKind::Slug => json!({"type":"string","pattern":"^[A-Za-z0-9_-]+$"}),
+        PathKind::Slug => json!({"type":"string","pattern":SLUG_PATTERN}),
         PathKind::Segment => json!({
             "type":"string",
             "pattern":r"^[^/\\\u0000-\u001F\u007F-\u009F]+$",
