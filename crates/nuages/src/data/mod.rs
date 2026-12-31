@@ -21,6 +21,9 @@ pub(crate) mod measurement;
 pub mod media_fields;
 mod migration;
 mod named;
+mod period;
+#[doc(hidden)]
+pub use period::{CalendarPart, PeriodRule};
 mod native;
 #[cfg(feature = "dto")]
 #[doc(hidden)]
@@ -693,6 +696,19 @@ pub trait Model: Entity + Sized {
     const SCOPE: Option<&'static str> = None;
     /// Ordered groups of logical field names, independent of SQL identifiers.
     const UNIQUE: &'static [&'static [&'static str]] = &[];
+    #[doc(hidden)]
+    const PERIODS: &'static [PeriodRule] = &[];
+    /// Check calendar-scoped uniqueness for a stored model on the active
+    /// snapshot. Use database uniqueness to arbitrate concurrent writes.
+    fn validate_unique_periods(&self) -> impl Future<Output = Result<()>> + Send {
+        current::access(crate::db::TxMode::Snapshot, async |tx| {
+            let query = Self::query();
+            let prepared = tx.prepare(&query)?;
+            prepared
+                .validate_periods(tx.connection_mut(), self, None, |f, _| Ok(f.name))
+                .await
+        })
+    }
     const INDEXES: &'static [&'static [&'static str]] = &[];
     /// Simple many-to-many declarations own a separate storage model.
     #[doc(hidden)]

@@ -492,6 +492,7 @@ struct Column {
     help: Option<LitStr>,
     messages: Vec<(String, LitStr)>,
     validate: Option<Path>,
+    periods: Vec<(Ident, Ident)>,
     unique: bool,
     multiline: bool,
     native: bool,
@@ -537,6 +538,9 @@ impl Column {
                     "max" => col.max = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?),
                     "index" => col.index = true,
                     "db_column" => col.db_column = Some(meta.value()?.parse()?),
+                    "unique_for_date"|"unique_for_month"|"unique_for_year" => {
+                        col.periods.push((meta.path.require_ident()?.clone(),meta.value()?.parse()?));
+                    }
                     "unique" => col.unique = true,
                     "multiline" => col.multiline = true,
                     "native" => col.native = true,
@@ -563,7 +567,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `help`, `blank`, `editable`, `validate`, `error_messages`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Choose from `label`, `help`, `blank`, `editable`, `validate`, `error_messages`, `max_len`, `min`, `max`, `index`, `db_column`, `unique`, `unique_for_date`, `unique_for_month`, `unique_for_year`, `multiline`, `native`, `from_actor`, `auto_now`, `auto_now_add`, `private`, `default` and `on_delete`"
                     ))),
                 }
                 Ok(())
@@ -743,6 +747,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
     let mut read = Vec::new();
     let mut readers = Vec::new();
     let mut text_rules = Vec::new();
+    let mut periods = Vec::new();
     let mut validators = Vec::new();
     let mut values = Vec::new();
     let mut revisions = Vec::new();
@@ -805,6 +810,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             help,
             messages,
             validate,
+            periods: period_rules,
             unique,
             multiline,
             native,
@@ -814,6 +820,35 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             on_delete,
             private,
         } = Column::parse(field)?;
+        for (rule, other) in period_rules {
+            let Some(date_index) = fields
+                .named
+                .iter()
+                .position(|f| f.ident.as_ref() == Some(&other))
+            else {
+                return Err(Error::new_spanned(
+                    &other,
+                    unknown_field("calendar constraint", &other.to_string(), fields),
+                ));
+            };
+            if date_index == index {
+                return Err(Error::new_spanned(
+                    &other,
+                    "the calendar source must be a separate field",
+                ));
+            }
+            let part = match rule.to_string().as_str() {
+                "unique_for_date" => quote!(#rt::CalendarPart::Date),
+                "unique_for_month" => quote!(#rt::CalendarPart::Month),
+                _ => quote!(#rt::CalendarPart::Year),
+            };
+            let date_name = other.to_string();
+            checks.push(quote_spanned!{rule.span()=>const _:()={
+                assert!(matches!(<#model as #rt::Model>::FIELDS[#date_index].kind,#rt::Kind::Date|#rt::Kind::UtcDateTime),"unique_for requires a date or UTC instant");
+                assert!(matches!(<#model as #rt::Model>::FIELDS[#index].kind,#rt::Kind::Integer|#rt::Kind::Text),"unique_for requires a text or integer value");
+            };});
+            periods.push(quote!(#rt::PeriodRule{field:#key,calendar:#date_name,part:#part}));
+        }
         let selected = schema.as_mut().and_then(|s| s.remove(&key)).map(|(_, s)| s);
         if private && selected.is_some() {
             return Err(Error::new_spanned(
@@ -1134,6 +1169,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
             #link_entries
+            const PERIODS:&'static [#rt::PeriodRule]=&[#(#periods),*];
             #default_order
             #model_checks
             #partial_keys
