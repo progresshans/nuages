@@ -1,6 +1,6 @@
 # ORM·마이그레이션 검수표
 
-[공개 QuerySet 재설계 목표와 예시](QUERYSET.md) · [진행 단계](ROADMAP.md#지금) · [이전 안내](UPGRADING.md)
+[공개 QuerySet 사용 예](QUERYSET.md) · [진행 단계](ROADMAP.md#지금) · [이전 안내](UPGRADING.md)
 
 [개발 순서](ROADMAP.md#orm과-마이그레이션) · [연구 기준](RESEARCH.md#queryset-공통화-전-조사) · [공통화 결정](DECISIONS.md#조회와-저장의-공통-규칙) · [책임 분리](ARCHITECTURE.md#조건부터-실행까지)
 
@@ -66,6 +66,20 @@
 | Q33 | 베타 공개 기준 | 공개 경로의 추가·삭제·시그니처·매크로 명명 충돌과 실제 컴파일을 점검한다. 기능별 PR에 전체 행렬을 반복하지 않는다 | [외부 설치](PACKAGING.md) · 개발판 |
 
 ## 검증 결과
+
+### 공개 QuerySet에 맞춘 검수
+
+[후보와 설치 검사](RELEASE.md#queryset-공개-api-통합-검사)에서 실행한 범위와 이전 측정 결과를 구분한다. 기존 표의 건수를 현재 통과 수에 더하지 않는다.
+
+| 항목 | 변경한 경로와 확인할 결과 |
+| --- | --- |
+| Q01~05 | [모델·카드의 시작 메서드](../crates/nuages/tests/storage/query_flow/current.rs), [독립 앱의 사용자 정의 조회](../dev/lantern/src/models.rs). 이름 충돌은 선언 위치를 보고하고 권한 조회에서 원래 조건을 유지한다. |
+| Q06~16·Q34 | [열·튜플 단건](../crates/nuages/tests/storage/reports/resource/values.rs), [결과 접근](../crates/nuages/tests/storage/relations/named/cardinality.rs), [조건·범위](../crates/nuages/tests/storage/query_flow/bounds.rs). 가린 키, 누락 행, NULL, 중복, 정렬과 커서 방향을 구별한다. |
+| Q17~22 | [관계 경로](../crates/nuages/tests/storage/relations/paths.rs), [자식 조건·제한](../crates/nuages/tests/storage/relations/loaded/queries.rs), [지연 조회](../crates/nuages/tests/storage/relations/deferred.rs), [독립 집계](../crates/nuages/tests/storage/relations/annotations.rs)와 [실제 구매자 순위](../examples/shop/src/approval.rs). 컬렉션 수가 부모나 형제의 집계를 늘리지 않는다. |
+| Q23~30 | [커밋·중단 뒤 읽기](../crates/nuages/tests/storage/expr_update/deferred.rs), [주문과 영수증](../examples/shop/tests/commerce/concurrency.rs), [앱별 이력과 복구](RECOVERY.md#queryset-이전-이후-orchard-검증). 기존 데이터와 감사·권한 경계를 대조한다. |
+| Q31~33 | [관계 비용 측정](../crates/nuages/tests/storage/peer_cost.rs)과 [설치 후 실행](../dev/standalone.py). 실제 결과를 소비해 확인하고, 수동 검사는 기능별 PR에서 반복하지 않는다. |
+
+### 앞선 ORM·마이그레이션 검수 기록
 
 [통합한 소스와 실행 기록](RELEASE.md#orm과-마이그레이션-통합-검사) · [앱별 비용](ORM_PERFORMANCE.md#권한-조회와-묶음-쓰기-실측) · [호출식과 빌드](RESEARCH.md#조회와-변경-초안의-재검증) · [결과표 내려받기](reference/orm-checks.csv)
 

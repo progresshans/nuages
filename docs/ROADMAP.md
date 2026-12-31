@@ -4,16 +4,16 @@
 
 ### 공개 QuerySet 재설계
 
-**구현 통합 · 후보 검증 중** · [공개 문법과 검증 경계](QUERYSET.md) · [관계 전략 비교](ORM_PERFORMANCE.md) · [기존 34개 항목](ORM_CHECKLIST.md)
+**구현·소비 앱 이전·통합 검증 완료** · [공개 문법과 검증 경계](QUERYSET.md) · [관계 전략 비교](ORM_PERFORMANCE.md) · [기존 34개 항목](ORM_CHECKLIST.md)
 
-| 순서 | 병렬 개발과 합류 | 실제 결과로 확인할 일 |
-| --- | --- | --- |
-| 1 | 현재 사용법과 변경안을 대조하고 QuerySet·실행·권한의 책임을 정한다. | 이름과 문법, 거절해야 하는 연산 및 이전 경로가 서로 맞는가 |
-| 2 | 공통 타입과 범위 실행, 결과 타입의 시작 메서드, 관계 경로와 표현식을 나누어 개발한다. | Shop·Books의 명명된 조건, 잘못된 열과 결과 타입, 로그인 사용자·조직 격리 |
-| 3 | 조건·정렬·열 선택·페이지 문법을 합치고 앱·생성기·테스트를 이전한다. | Supply 복수 키, Agenda 날짜·커서, Desk Kit와 Orchard 공통 함수 |
-| 4 | 관계 로딩·중첩 결과를 통합하고 지연 조회·묶음 접근의 비용을 실험한다. | Board 댓글 제한·전체 건수, Shop 순위·관계·권한, 단건·목록의 SQL과 메모리 |
-| 5 | 고급 보고서와 사용자 함수, 저장·트랜잭션 경계를 확인하고 대체된 API를 정리한다. | 외부 앱에서 실제 결과를 소비하고 잘못된 호출을 거절하는지, 기존 DB 이력과 복구 경로가 유지되는지 |
-| 6 | 통합한 후보에 필요한 엔진과 독립 앱 검사를 모으고 공개 예제·이전 안내·검증 범위를 갱신한다. | 경량 PR 검사와 집중 검증의 커밋을 구분한다. 기존 API를 유지하기 위한 검증 수치를 목표로 두지 않는다. |
+| 개발 단위 | 확인한 결과 |
+| --- | --- |
+| 공통 계획과 실행 | `QuerySet`을 실제 구조체로 사용하고 이전 `Query` 별칭을 제거했다. 입력 소스와 결과 형태를 보존한다. |
+| 공개 문법과 생성기 | 모델과 단일 원본 결과 타입에서 조회를 시작한다. 조건·정렬·범위·페이지·값 선택과 명명한 조건의 호출을 통일했다. |
+| 관계와 집계 | 단일·다중 관계 경로, 부모별 조건·미리보기·한도, 별도 집계와 순위, SQL 함수 선언을 확인했다. 같은 실행에서 자식 조건을 재평가하지 않는다. |
+| 실제 앱 | Shop·Books·Board·Agenda·Supply·Desk Kit, 외부 Lantern과 Orchard에서 호출을 이전했다. 권한과 감사, 주문·재고·영수증 무결성을 검증했다. |
+| 비용과 개발 피드백 | [48개 관계 조회 비교](ORM_PERFORMANCE.md#실제-queryset에서-관계를-읽는-비용)로 자동 일괄 지연 조회를 기본값에서 제외했다. [큰 측정 Future](ORM_PERFORMANCE.md#조회를-측정할-때의-호출-비용)와 [로컬 스왑](LOCAL_DEVELOPMENT.md#queryset-재설계-때의-로컬-메모리와-쓰기)을 다뤘다. |
+| 후보 | [커밋별 결과](RELEASE.md#queryset-공개-api-통합-검사)에 기본 검사와 격리 DB, 별도 실행, 설치·복구의 범위를 구분했다. 공개 발행과 운영 배포는 별도 결정이다. |
 
 #### 적용한 동작과 검증 경계
 
@@ -21,7 +21,7 @@
 - [Shop](../examples/shop/src/catalog.rs)은 조직 회원을 확인한 뒤 결과 타입으로 카탈로그를 읽고, [Books](../examples/books/src/authors.rs)는 저자의 페이지를 실제 관계 데이터로 검증한다. [Board](../examples/board/examples/discussion/tags.rs)는 권한 조회에서 미리보기와 전체 집계를 분리한다. 저장 모델의 관계 조회로 등록 정책을 건너뛰지 않는다.
 - [관계 조건과 로딩](RELATION_PATHS.md)은 부모 행과 자식의 개수, 보이는 필드와 관계의 비용을 따로 검사한다. [SQL 비교](ORM_PERFORMANCE.md)는 SQLx 클라이언트의 네트워크 실험과 Nuages를 통해 실제 결과를 읽은 비용을 구분한다.
 
-[통합 소스](https://github.com/progresshans/nuages/tree/3801e88317471cc972f6ec20a48c01776d148873)의 [서버 DB·설치·복구 검증](https://github.com/progresshans/nuages/actions/runs/52737649313)을 시작했다. [실제 주문 목록](../examples/shop/src/orders.rs)은 직접 ID를 모으는 코드를 관계 일괄 조회로 바꿨다. [독립 앱 Lantern](../dev/lantern/src/desk.rs)은 질문의 제목과 ID만 읽는 사용자별 추천 목록을 시험한다. [Orchard](../dev/orchard/README.md)는 원래의 런타임과 앱을 보존하고, 후보 런타임에서는 허용한 조회 호출의 변경만 반영한다.
+[통합 소스](https://github.com/progresshans/nuages/tree/3801e88317471cc972f6ec20a48c01776d148873)의 [서버 DB·설치·복구 검증](https://github.com/progresshans/nuages/actions/runs/52737649313)과 [워크스페이스 재실행](https://github.com/progresshans/nuages/actions/runs/52768071987/job/163325503453)을 구분한다. [실제 주문 목록](../examples/shop/src/orders.rs)은 직접 ID를 모으는 코드를 관계 일괄 조회로 바꿨다. [독립 앱 Lantern](../dev/lantern/src/desk.rs)은 질문의 제목과 ID만 읽는 사용자별 추천 목록을 시험한다. [Orchard](../dev/orchard/README.md)는 원래의 런타임과 앱을 보존하고, 후보 런타임에서는 허용한 조회 호출의 변경만 반영한다.
 
 기능별 브랜치는 검토 가능한 독립 단위부터 함께 열고 경량 CI와 Codex 검토를 확인한 뒤 일반 머지로 통합한다. 서버 DB와 설치 검사, 전체 조합은 관련된 통합 시점에만 실행한다. 다음 집중 분야는 모델·폼·응답 스키마·관리자의 통합 사용성이다.
 
