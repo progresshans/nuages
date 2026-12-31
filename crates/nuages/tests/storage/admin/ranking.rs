@@ -13,6 +13,8 @@ struct Venue {
     version: Revision,
 }
 
+schema!(VenueCard for Venue, fields(id, title), read_only);
+
 impl Policy for Venue {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
@@ -89,7 +91,10 @@ fn app() -> App {
         .view(Route::list("rank.outside", "/outside/", report));
     let writer = Resource::<Booking>::new()
         .name("rank.writer")
-        .nested(Booking::VENUE, Resource::<Venue>::new().read_only())
+        .nested(
+            Booking::VENUE,
+            Resource::<Venue>::new().read_as::<VenueCard>(),
+        )
         .api("/bookings/");
     let staff = BOOKINGS
         .builder()
@@ -98,7 +103,7 @@ fn app() -> App {
         .nested(
             Booking::VENUE,
             Resource::<Venue>::new()
-                .read_only()
+                .read_as::<VenueCard>()
                 .narrow(|_| Venue::TITLE.ne("Sealed")),
         )
         .admin(
