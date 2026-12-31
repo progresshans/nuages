@@ -9,14 +9,23 @@ use crate::{Error, Result, User, auth::Actor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, str::FromStr};
 
+mod sealed {
+    pub trait Target {}
+    impl<M: super::Model> Target for M {}
+    impl Target for super::User {}
+    pub trait Account {}
+}
+
 #[doc(hidden)]
-pub trait OneTarget: Entity {
+pub trait OneTarget: Entity + sealed::Target {
     type Primary: Store + Copy + Eq + fmt::Debug + Serialize + FromStr<Err = Error> + Send + Sync;
+    type Reference: 'static;
     fn actor_id(actor: &Actor) -> Option<Self::Primary>;
 }
 
 impl<M: Model> OneTarget for M {
     type Primary = M::Id;
+    type Reference = <M::Id as RecordKey<M>>::Reference;
     fn actor_id(actor: &Actor) -> Option<Self::Primary> {
         if actor.key_for::<M>().is_some() || actor.uuid_key_for::<M>().is_some() {
             M::Id::from_object_id(actor.public_id()).ok()
@@ -28,9 +37,33 @@ impl<M: Model> OneTarget for M {
 
 impl OneTarget for User {
     type Primary = Key<Self>;
+    type Reference = super::Ref<Self>;
     fn actor_id(actor: &Actor) -> Option<Self::Primary> {
         actor.key_for()
     }
+}
+
+// Account assembly verifies the exact Rust target and optionality, not just
+// the table name. Only the uniqueness marker may differ from a regular FK.
+#[doc(hidden)]
+pub trait AccountColumn: sealed::Account {
+    type Canonical: 'static;
+}
+impl<T: Entity> sealed::Account for super::Ref<T> {}
+impl<T: Entity> AccountColumn for super::Ref<T> {
+    type Canonical = Self;
+}
+impl<T: Entity> sealed::Account for super::UuidRef<T> {}
+impl<T: Entity> AccountColumn for super::UuidRef<T> {
+    type Canonical = Self;
+}
+impl<T: OneTarget> sealed::Account for OneToOne<T> {}
+impl<T: OneTarget> AccountColumn for OneToOne<T> {
+    type Canonical = T::Reference;
+}
+impl<R: AccountColumn> sealed::Account for Option<R> {}
+impl<R: AccountColumn> AccountColumn for Option<R> {
+    type Canonical = Option<R::Canonical>;
 }
 
 /// A foreign key with a database uniqueness constraint. Use `Option<OneToOne<T>>`

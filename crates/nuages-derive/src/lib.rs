@@ -799,7 +799,7 @@ fn expand_model(input: DeriveInput, link: Option<&links::Columns<'_>>) -> Result
         let account_ref = from_actor || !related.is_empty();
         if account_ref {
             // Let Rust resolve aliases, including an optional Ref<T>.
-            account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<#ty>())));
+            account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<<#ty as #rt::AccountColumn>::Canonical>())));
         }
         let server = is_id || is_revision || is_scope || account_ref;
         if (server || timestamp.is_some()) && (write_only || create_only || update_only) {

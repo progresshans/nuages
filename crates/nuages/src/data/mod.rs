@@ -82,9 +82,9 @@ pub use named::{FromQuery, QueryView};
 pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
 pub use nuages_derive::{Annotations, FromQuery, Model, ModelField, projection, schema};
-#[doc(hidden)]
-pub use one::OneTarget;
 pub use one::OneToOne;
+#[doc(hidden)]
+pub use one::{AccountColumn, OneTarget};
 #[doc(hidden)]
 pub use query::SqlFunction;
 pub use query::load::{Loaded, LoadedRow};
